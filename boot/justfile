@@ -1,0 +1,17 @@
+set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
+
+root_dir := ".."
+build_dir := root_dir + "/build/boot"
+
+default: build
+
+build:
+    mkdir -p {{build_dir}}
+    nasm -f bin src/boot1.asm -o {{build_dir}}/boot1.bin
+    nasm -f elf64 src/stage2.asm -o {{build_dir}}/stage2.o
+    x86_64-elf-gcc -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone -mcmodel=kernel -Wall -Wextra -O2 -c src/boot.c -o {{build_dir}}/boot.o
+    x86_64-elf-ld -n -T {{root_dir}}/linker.ld {{build_dir}}/stage2.o {{build_dir}}/boot.o -o {{build_dir}}/loader.elf
+    x86_64-elf-objcopy -O binary {{build_dir}}/loader.elf {{build_dir}}/loader.bin
+
+clean:
+    rm -rf {{build_dir}}
