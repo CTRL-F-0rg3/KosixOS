@@ -1,3 +1,6 @@
+#include <stdbool.h>
+#include <stdint.h>
+#include "mm/caps.h"
 #include <stddef.h>
 #include "mm/caps.h"
 #include "mm/vmm.h"

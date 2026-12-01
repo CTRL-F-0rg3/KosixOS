@@ -1,17 +1,26 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
-root_dir := ".."
-build_dir := root_dir + "/build/boot"
+limine_bin := "usr/bin/limine"
+limine_share := "usr/share/limine"
+build_dir := "../build"
+img := build_dir + "/kosixos.img"
+kernel_elf := build_dir + "/kosixos.elf"
 
-default: build
+default: img
 
-build:
+img:
     mkdir -p {{build_dir}}
-    nasm -f bin src/boot1.asm -o {{build_dir}}/boot1.bin
-    nasm -f elf64 src/stage2.asm -o {{build_dir}}/stage2.o
-    x86_64-elf-gcc -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone -mcmodel=kernel -Wall -Wextra -O2 -c src/boot.c -o {{build_dir}}/boot.o
-    x86_64-elf-ld -n -T {{root_dir}}/linker.ld {{build_dir}}/stage2.o {{build_dir}}/boot.o -o {{build_dir}}/loader.elf
-    x86_64-elf-objcopy -O binary {{build_dir}}/loader.elf {{build_dir}}/loader.bin
-
-clean:
-    rm -rf {{build_dir}}
+    rm -f {{img}}
+    dd if=/dev/zero of={{img}} bs=1M count=64 status=none
+    parted -s {{img}} mklabel gpt
+    parted -s {{img}} mkpart BIOS 1MiB 2MiB
+    parted -s {{img}} set 1 bios_grub on
+    parted -s {{img}} mkpart ESP fat32 2MiB 100%
+    parted -s {{img}} set 2 esp on
+    mformat -i {{img}}@@2M ::
+    mmd -i {{img}}@@2M ::/EFI ::/EFI/BOOT ::/boot
+    mcopy -i {{img}}@@2M {{limine_share}}/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
+    mcopy -i {{img}}@@2M {{limine_share}}/limine-bios.sys ::/boot/limine-bios.sys
+    mcopy -i {{img}}@@2M {{kernel_elf}} ::/boot/kosixos.elf
+    mcopy -i {{img}}@@2M ../limine.conf ::/boot/limine.conf
+    {{limine_bin}} bios-install {{img}}
