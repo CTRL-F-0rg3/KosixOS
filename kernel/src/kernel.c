@@ -1,3 +1,9 @@
+/*
+  *File: kernel.c 
+  * Author: Kacper Kosiński 
+  * Year: 2026 
+  * SPDK-License-Identifier: GPL-3.0-or-later 
+  */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
