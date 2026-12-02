@@ -4,7 +4,16 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
-resorve = "3"
-members = []
+resolver = "2"
+members = ["std"]
 
 [dependencies]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+
