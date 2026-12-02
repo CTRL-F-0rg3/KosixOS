@@ -2,7 +2,7 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
 cc := "gcc"
 ld := "ld"
-cflags := "-ffreestanding -fno-stack-protector -fno-pic -mno-red-zone -mcmodel=kernel -Ikernel/include -Ithird_party -Wall -Wextra -O2"
+cflags := "-ffreestanding -fno-stack-protector -fno-pic -mno-red-zone -mcmodel=kernel -mgeneral-regs-only -Ikernel/include -Ithird_party -Wall -Wextra -O2"
 ldflags := "-n -T linker.ld -z max-page-size=0x1000"
 
 build_dir := "build"

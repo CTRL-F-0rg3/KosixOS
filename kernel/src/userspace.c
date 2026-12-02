@@ -1,3 +1,4 @@
+#include "elf.h"
 #include "userspace.h"
 #include "jump.h"
 

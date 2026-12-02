@@ -251,7 +251,6 @@ bool pmm_self_test(void) {
   return g_pmm.free_pages == free_before;
 } // print
 //
-return (uint32_t)-1;
 
 void simple_test() {
   // TODO
