@@ -1,0 +1,10 @@
+[package]
+name = "userspace"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+resorve = "3"
+members = []
+
+[dependencies]

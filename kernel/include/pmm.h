@@ -1,29 +1,32 @@
-#ifndef KOSIX_MM_PMM_H
-#define KOSIX_MM_PMM_H
+#ifndef PMM_H
+#define PMM_H
 
-#include "limine.h"
+#include <limine.h>
 #include <stdbool.h>
-#include <stddef.h>
 #include <stdint.h>
 
-#ifdef __cplusplus
-extern "C" {
+#ifndef PAGE_SIZE
+#define PAGE_SIZE 4096ULL
 #endif
 
-bool pmm_init(struct limine_memmap_response *memmap, uint64_t hhdm_offset);
+/* Returns false if the memory map is unusable or no room for the bitmap. */
+bool pmm_init(const struct limine_memmap_response *memmap,
+              uint64_t hhdm_offset);
 
+/* Physical address of the first page, or 0 on failure (page 0 is never handed
+ * out). */
 uint64_t pmm_alloc_page(void);
-void pmm_free_page(uint64_t phys_addr);
+uint64_t pmm_alloc_pages(uint64_t count); /* physically contiguous */
+uint64_t
+pmm_alloc_pages_zeroed(uint64_t count); /* same, memset to 0 via HHDM */
 
-uint64_t pmm_alloc_pages(uint64_t count);
+void pmm_free_page(uint64_t phys_addr);
 void pmm_free_pages(uint64_t phys_addr, uint64_t count);
 
+uint64_t pmm_total_bytes(void);
 uint64_t pmm_free_bytes(void);
 uint64_t pmm_used_bytes(void);
-uint64_t pmm_reserved_bytes(void);
 
-#ifdef __cplusplus
-}
+bool pmm_self_test(void);
+
 #endif
-
-#endif /* KOSIX_MM_PMM_H */
