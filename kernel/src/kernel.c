@@ -52,6 +52,6 @@ void kmain(void) {
     hcf();
   }
   if (pmm_free_bytes() == 0ULL) {
-    hcf()
+    hcf();
   }
 }
