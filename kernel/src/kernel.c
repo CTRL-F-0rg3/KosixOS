@@ -18,11 +18,6 @@ static volatile struct limine_framebuffer_request fb_request = {
     .revision = 0
 };
 
-__attribute__((used, section(".limine_requests")))
-static volatile struct limine_memmap_request memmap_request = {
-    .id = LIMINE_MEMMAP_REQUEST_ID,
-    .revision = 0
-};
 
 static void hcf(void) {
     for (;;) {
