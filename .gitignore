@@ -31,7 +31,8 @@ serial.log
 bochsout.txt
 bochsrc.bxrc
 *.ppm
-
+target/
+/target
 # ===== GDB / debugging =====
 .gdb_history
 debug.log
