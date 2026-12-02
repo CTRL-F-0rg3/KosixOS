@@ -4,12 +4,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-static volatile struct limine_memmap_request g_limine_memmap_req = {
+volatile struct limine_memmap_request g_limine_memmap_req = {
     .id = LIMINE_MEMMAP_REQUEST_ID,
     .revision = 0,
 };
 
-static volatile struct limine_hhdm_request g_limine_hhdm_req = {
+volatile struct limine_hhdm_request g_limine_hhdm_req = {
     .id = LIMINE_HHDM_REQUEST_ID,
     .revision = 0,
 };
