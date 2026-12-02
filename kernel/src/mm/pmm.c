@@ -252,7 +252,6 @@ bool pmm_self_test(void) {
 } // print
 //
 return (uint32_t)-1;
-}
 
 void simple_test() {
   // TODO

@@ -1,33 +1,41 @@
-/*
+/* 
  * File: kernel.c
  * Author: Kacper Kosiński
  * Year: 2026
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
+#include "userspace.h"
 #include "limine.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-__attribute__((used, section(".limine_requests"))) static volatile uint64_t
+attribute((used, section(".limine_requests"))) static volatile uint64_t
     limine_base_revision[] = LIMINE_BASE_REVISION(3);
 
-__attribute__((
+attribute((
     used,
     section(
         ".limine_requests"))) static volatile struct limine_framebuffer_request
     fb_request = {.id = LIMINE_FRAMEBUFFER_REQUEST_ID, .revision = 0};
 
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_module_request module_request = {
+    .id = LIMINE_MODULE_REQUEST_ID,
+    .revision = 0
+};
+
+
 static void hcf(void) {
   for (;;) {
-#if defined(__x86_64__)
-    __asm__ volatile("hlt");
-#elif defined(__aarch64__)
-    __asm__ volatile("wfi");
-#elif defined(__riscv)
-    __asm__ volatile("wfi");
+#if defined(x86_64)
+    asm volatile("hlt");
+#elif defined(aarch64)
+    asm volatile("wfi");
+#elif defined(riscv)
+    __asm volatile("wfi");
 #else
-    __asm__ volatile("");
+    asm volatile("");
 #endif
   }
 }
