@@ -1,6 +1,6 @@
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-pub unsafe fn syscall6(nr: usize, a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize) -> isize {
+pub unsafe fn syscall6(nr: usize, a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize) -> isize { unsafe {
     let ret: isize;
     core::arch::asm!(
         "syscall",
@@ -11,7 +11,7 @@ pub unsafe fn syscall6(nr: usize, a0: usize, a1: usize, a2: usize, a3: usize, a4
         options(nostack)
     );
     ret
-}
+}}
 
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]

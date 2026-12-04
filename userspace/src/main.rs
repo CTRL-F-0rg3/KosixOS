@@ -1,11 +1,6 @@
 #![no_std]
 #![no_main]
 
-#[no_mangle]
-pub extern "C" fn _start() -> ! {
-    lo#![no_std]
-#![no_main]
-
 extern crate alloc;
 
 mod heap;
@@ -17,7 +12,6 @@ use alloc::vec::Vec;
 #[global_allocator]
 static HEAP: heap::Bump = heap::Bump::new();
 
-#[no_mangle]
 pub extern "C" fn _start() -> ! {
     let mut v: Vec<u32> = Vec::new();
     for i in 0..8 {
