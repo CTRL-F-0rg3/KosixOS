@@ -14,6 +14,10 @@ extern kret_t sys_yield(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64
 extern kret_t sys_debug_write(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 extern kret_t sys_vm_map(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Woverride-init"
+#endif
 static sys_fn table[SYS_COUNT] = {
     [0 ... SYS_COUNT - 1] = sys_nosys,
     [SYS_EXIT] = sys_exit,
@@ -21,6 +25,9 @@ static sys_fn table[SYS_COUNT] = {
     [SYS_DEBUG_WRITE] = sys_debug_write,
     [SYS_VM_MAP] = sys_vm_map,
 };
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 void syscall_dispatch(struct trapframe *tf) {
     uint64_t nr = tf->rax;

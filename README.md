@@ -26,4 +26,26 @@ KosixOS is currently in early active development from a clean slate.
 
 ## License
 
+USERSPACE EXCEPTION
+
+As an additional permission under section 7 of the GNU GPL
+version 3, the copyright holders grant the following:
+
+Applications and drivers that run in userspace as separate
+programs, and use the kernel or other system components only
+through system calls and documented system protocols, are not
+considered works based on this system by reason of that use.
+They may be distributed under any license, including
+proprietary licenses.
+
+This exception covers only such programs running on top of the
+system's userspace. It does NOT cover the userspace itself:
+daemons, services, system libraries, the compositor and other
+components that are part of this system remain under their own
+licenses (GPLv3 unless stated otherwise).
+
+Linking with a system library is permitted only as allowed by
+that library's license. This exception does not apply to code
+copied or derived from this system.
+
 This project is licensed under the **GNU General Public License v3.0 (GPLv3)**. See the `LICENSE` file for details.

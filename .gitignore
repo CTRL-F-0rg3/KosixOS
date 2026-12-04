@@ -78,7 +78,8 @@ sysroot/
 *~
 tags
 TAGS
-
+tmp/
+/tmp
 # ===== Systemy =====
 .DS_Store
 Thumbs.db

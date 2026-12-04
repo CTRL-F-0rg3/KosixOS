@@ -4,9 +4,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifndef SZ_4K
 #define SZ_4K (4096ULL)
+#endif
+#ifndef SZ_2M
 #define SZ_2M (2ULL * 1024ULL * 1024ULL)
+#endif
+#ifndef SZ_1G
 #define SZ_1G (1024ULL * 1024ULL * 1024ULL)
+#endif
 
 static bool is_aligned(uint64_t val, uint64_t align) {
   return (val & (align - 1ULL)) == 0ULL;

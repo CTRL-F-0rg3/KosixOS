@@ -12,6 +12,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "axolotl_vec.h"
+
 typedef struct {
   volatile uint32_t *addr;
   uint64_t width;
@@ -19,7 +21,81 @@ typedef struct {
   uint64_t pitch;
 } kosix_fb_t;
 
-static kosix_fb_t g_fb = {0};
+static kosix_fb_t g_fb;
+static void fb_put_pixel(uint64_t x, uint64_t y, uint32_t color);
+
+static void fb_draw_axolotl_poly(const int16_t *xs, const int16_t *ys,
+                                 uint16_t count, int32_t ox, int32_t oy,
+                                 uint32_t color) {
+  if (count < 3 || g_fb.width == 0 || g_fb.height == 0) {
+    return;
+  }
+
+  int32_t min_y = (int32_t)ys[0] + oy;
+  int32_t max_y = min_y;
+  for (uint16_t i = 1; i < count; i++) {
+    int32_t py = (int32_t)ys[i] + oy;
+    if (py < min_y) min_y = py;
+    if (py > max_y) max_y = py;
+  }
+
+  if (min_y < 0) min_y = 0;
+  if (max_y >= (int32_t)g_fb.height) max_y = (int32_t)g_fb.height - 1;
+
+  for (int32_t y = min_y; y <= max_y; y++) {
+    int32_t nodes[64];
+    int32_t n_nodes = 0;
+    uint16_t j = count - 1U;
+
+    for (uint16_t i = 0; i < count; i++) {
+      int32_t yi = (int32_t)ys[i] + oy;
+      int32_t yj = (int32_t)ys[j] + oy;
+      if ((yi < y && yj >= y) || (yj < y && yi >= y)) {
+        int32_t xi = (int32_t)xs[i] + ox;
+        int32_t xj = (int32_t)xs[j] + ox;
+        int32_t denom = yj - yi;
+        if (denom != 0 && n_nodes < 64) {
+          nodes[n_nodes++] = xi + ((y - yi) * (xj - xi)) / denom;
+        }
+      }
+      j = i;
+    }
+
+    for (int32_t a = 0; a < n_nodes - 1; a++) {
+      for (int32_t b = a + 1; b < n_nodes; b++) {
+        if (nodes[a] > nodes[b]) {
+          int32_t tmp = nodes[a];
+          nodes[a] = nodes[b];
+          nodes[b] = tmp;
+        }
+      }
+    }
+
+    for (int32_t k = 0; k + 1 < n_nodes; k += 2) {
+      int32_t x0 = nodes[k];
+      int32_t x1 = nodes[k + 1];
+      if (x0 < 0) x0 = 0;
+      if (x1 >= (int32_t)g_fb.width) x1 = (int32_t)g_fb.width - 1;
+      for (int32_t x = x0; x <= x1; x++) {
+        fb_put_pixel((uint64_t)x, (uint64_t)y, color);
+      }
+    }
+  }
+}
+
+static void fb_draw_axolotl_center(int32_t y_shift) {
+  int32_t ox = ((int32_t)g_fb.width - AXOLOTL_VEC_W) / 2;
+  int32_t oy = ((int32_t)g_fb.height - AXOLOTL_VEC_H) / 2 + y_shift;
+
+  for (uint32_t p = 0; p < AXOLOTL_POLY_COUNT; p++) {
+    uint16_t off = g_axolotl_polys[p].offset;
+    uint16_t cnt = g_axolotl_polys[p].count;
+    fb_draw_axolotl_poly(&g_axolotl_x[off], &g_axolotl_y[off], cnt, ox, oy,
+                         g_axolotl_polys[p].color);
+  }
+}
+
+
 
 static const uint8_t *glyph8x8(char c) {
   static const uint8_t g_K[8] = {0x66, 0x6C, 0x78, 0x70, 0x78, 0x6C, 0x66, 0x00};
@@ -94,11 +170,7 @@ static volatile struct limine_module_request module_request = {
 
 extern uintptr_t hhdm_offset;
 
-static void halt_forever(void) {
-  for (;;) {
-    __asm__ volatile("cli; hlt");
-  }
-}
+
 
 static void hcf(void) {
   for (;;) {
@@ -130,10 +202,20 @@ void kmain(void) {
 
     for (uint64_t y = 0; y < g_fb.height; y++) {
       for (uint64_t x = 0; x < g_fb.width; x++) {
-        fb_put_pixel(x, y, 0x00101828);
+        fb_put_pixel(x, y, 0x00000000U);
       }
     }
-    fb_draw_text_scaled(40, 80, "KosixOS", 0x00FFFFFF, 8);
+    fb_draw_axolotl_center(-36);
+
+    uint32_t scale = 6;
+    uint64_t text_w = (7ULL * 9ULL - 1ULL) * scale;
+    uint64_t text_x = (g_fb.width > text_w) ? (g_fb.width - text_w) / 2ULL : 0ULL;
+    uint64_t text_y = (g_fb.height / 2ULL) - 36ULL + (AXOLOTL_VEC_H / 2ULL) + 28ULL;
+    fb_draw_text_scaled(text_x, text_y, "KosixOS", 0x00D8B4FEU, scale);
+
+  for (;;) {
+    __asm__ volatile("cli; hlt");
+  }
   }
 
   for (;;) {

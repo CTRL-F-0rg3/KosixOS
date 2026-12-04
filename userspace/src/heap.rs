@@ -21,7 +21,7 @@ impl Bump {
 }
 
 unsafe impl GlobalAlloc for Bump {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 { unsafe {
         let s = &mut *self.0.get();
         let start = (s.cur + l.align() - 1) & !(l.align() - 1);
         if start + l.size() > s.end {
@@ -36,7 +36,7 @@ unsafe impl GlobalAlloc for Bump {
         }
         s.cur = start + l.size();
         start as *mut u8
-    }
+    }}
 
     unsafe fn dealloc(&self, _: *mut u8, _: Layout) {}
 }
