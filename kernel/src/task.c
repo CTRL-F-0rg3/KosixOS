@@ -1,8 +1,8 @@
 #include "sched.h"
 
-static task_t g_tasks[SCHED_MAX_TASKS];
+task_t g_tasks[SCHED_MAX_TASKS];
 static uint64_t g_next_task_id = 1;
-static task_t *g_current_task = NULL;
+task_t *g_current_task = NULL;
 
 static uintptr_t align_down_16(uintptr_t addr) {
   return addr & ~(uintptr_t)0xFULL;
