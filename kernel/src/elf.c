@@ -1,0 +1,83 @@
+#include "elf.h"
+
+#define PAGE 4096UL
+#define USER_LIMIT 0x0000800000000000UL
+
+#define VMM_READ  (1u << 0)
+#define VMM_WRITE (1u << 1)
+#define VMM_EXEC  (1u << 2)
+#define VMM_USER  (1u << 3)
+
+extern uintptr_t hhdm_offset;
+extern uintptr_t pmm_alloc_page(void);
+extern int vmm_map_user(uintptr_t va, uintptr_t pa, uint32_t flags);
+
+static void sync_icache(void) {
+#if defined(__aarch64__)
+    asm volatile("dsb ish\n ic ialluis\n dsb ish\n isb" ::: "memory");
+#elif defined(__riscv)
+    asm volatile("fence.i" ::: "memory");
+#endif
+}
+
+static uint32_t seg_flags(uint32_t pf) {
+    uint32_t f = VMM_USER;
+    if (pf & PF_R) f |= VMM_READ;
+    if (pf & PF_W) f |= VMM_WRITE;
+    if (pf & PF_X) f |= VMM_EXEC;
+    return f;
+}
+
+static int load_segment(const uint8_t *image, size_t size, const elf64_phdr_t *ph) {
+    if (ph->offset > size || ph->filesz > size - ph->offset) return -1;
+    if (ph->filesz > ph->memsz) return -1;
+    if (ph->vaddr == 0 || ph->vaddr >= USER_LIMIT) return -1;
+    if (ph->memsz > USER_LIMIT - ph->vaddr) return -1;
+
+    uintptr_t start = ph->vaddr & ~(PAGE - 1);
+    uintptr_t end = (ph->vaddr + ph->memsz + PAGE - 1) & ~(PAGE - 1);
+    uintptr_t file_lo = ph->vaddr;
+    uintptr_t file_hi = ph->vaddr + ph->filesz;
+
+    for (uintptr_t va = start; va < end; va += PAGE) {
+        uintptr_t pa = pmm_alloc_page();
+        if (!pa) return -1;
+
+        uint8_t *page = (uint8_t *)(pa + hhdm_offset);
+        for (size_t i = 0; i < PAGE; i++) page[i] = 0;
+
+        uintptr_t lo = va > file_lo ? va : file_lo;
+        uintptr_t hi = (va + PAGE) < file_hi ? (va + PAGE) : file_hi;
+        if (lo < hi) {
+            const uint8_t *src = image + ph->offset + (lo - file_lo);
+            for (uintptr_t i = 0; i < hi - lo; i++)
+                page[(lo - va) + i] = src[i];
+        }
+
+        if (vmm_map_user(va, pa, seg_flags(ph->flags)) != 0) return -1;
+    }
+    return 0;
+}
+
+int elf_load(const void *image, size_t size, uintptr_t *entry) {
+    if (size < sizeof(elf64_ehdr_t)) return -1;
+
+    const elf64_ehdr_t *eh = image;
+    if (*(const uint32_t *)eh->ident != ELF_MAGIC) return -1;
+    if (eh->ident[4] != 2 || eh->ident[5] != 1) return -1;
+    if (eh->type != ET_EXEC || eh->machine != EM_NATIVE) return -1;
+    if (eh->phentsize != sizeof(elf64_phdr_t)) return -1;
+    if (eh->phoff > size) return -1;
+    if ((size_t)eh->phnum * sizeof(elf64_phdr_t) > size - eh->phoff) return -1;
+    if (eh->entry == 0 || eh->entry >= USER_LIMIT) return -1;
+
+    const elf64_phdr_t *ph = (const elf64_phdr_t *)((const uint8_t *)image + eh->phoff);
+    for (uint16_t i = 0; i < eh->phnum; i++) {
+        if (ph[i].type != PT_LOAD) continue;
+        if (load_segment(image, size, &ph[i]) != 0) return -1;
+    }
+
+    sync_icache();
+    *entry = eh->entry;
+    return 0;
+}
