@@ -23,6 +23,7 @@ KosixOS is currently in early active development from a clean slate.
 ## Author
 
 * **Ctrl-F-0rg3**
+* BunkerForge
 
 ## License
 
