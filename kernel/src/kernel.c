@@ -186,6 +186,24 @@ static void hcf(void) {
   }
 }
 
+static void demo_task_a(void *arg) {
+  (void)arg;
+  for (int i = 0; i < 5; ++i) {
+    sched_yield();
+  }
+  sched_exit(0);
+}
+
+static void demo_task_b(void *arg) {
+  (void)arg;
+  for (int i = 0; i < 5; ++i) {
+    (void)arg;
+    sched_yield();
+    
+  }
+  sched_exit(0);
+}
+
 bool kosix_mm_init_from_limine(void);
 void kmain(void) {
   if (LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision) == false) {
@@ -228,4 +246,11 @@ void kmain(void) {
   if (pmm_free_bytes() == 0ULL) {
     hcf();
   }
+  sched_init();
+  task_t *a = sched_task_create(demo_task_a, NULL, 1, TASK_FLAG_KERNEL, 8192U, 0U);
+  task_t *b = sched_task_create(demo_task_b, NULL, 1, TASK_FLAG_KERNEL, 8192U, 0U);
+  sched_enqueue(a);
+  sched_enqueue(b);
+  sched_start();
+
 }
