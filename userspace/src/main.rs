@@ -1,6 +1,14 @@
 #![no_std]
 #![no_main]
 
+<<<<<<< Updated upstream
+=======
+#[no_mangle]
+pub extern "C" fn _start() -> ! {
+    lo #![no_std]
+#![no_main]
+
+>>>>>>> Stashed changes
 extern crate alloc;
 
 mod heap;
