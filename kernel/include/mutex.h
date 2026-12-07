@@ -2,6 +2,7 @@
 #define mutex_H
 
 struct mutex {
- arg,
-}
+    int locked;
+    struct task *owner;
+};
 #endif 
