@@ -5,15 +5,18 @@ edition = "2024"
 
 [workspace]
 resolver = "2"
-members = ["std"]
+members = ["rt", "vise", "vise-macros", "luaconf", "kfat", "kosixfs", "svgvec", "vgpu", "loom", "intel-gpu", "amd-gpu", "alsa", "wire", "fsd", "sysd", "titanus_de"]
+default-members = ["vgpu", "loom", "fsd", "sysd"]
 
 [dependencies]
+rt = { path = "rt" }
 
 [profile.dev]
 panic = "abort"
+opt-level = 1
 
 [profile.release]
 panic = "abort"
-opt-level = "s"
+opt-level = 3
 lto = true
-
+codegen-units = 1
