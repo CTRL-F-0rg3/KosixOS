@@ -1,0 +1,5 @@
+Plan prac:
+- mikrojadro: IPC, pamiec wspoldzielona
+- USB: xHCI + HID
+- dyski: AHCI
+- grafika: vgpu, vise, loom
