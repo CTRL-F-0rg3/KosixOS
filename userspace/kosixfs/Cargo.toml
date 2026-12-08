@@ -1,0 +1,10 @@
+[package]
+name = "kosixfs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+
+[[bin]]
+name = "mkkosixfs"
+path = "src/main.rs"

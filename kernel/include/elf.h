@@ -7,6 +7,7 @@
 #define ELF_MAGIC 0x464C457Fu
 #define ET_EXEC 2
 #define PT_LOAD 1
+#define PT_PHDR 6
 #define PF_X 1u
 #define PF_W 2u
 #define PF_R 4u
@@ -47,6 +48,15 @@ typedef struct {
     uint64_t align;
 } elf64_phdr_t;
 
+struct elf_info {
+    uintptr_t entry;
+    uintptr_t phdr;
+    uint16_t phnum;
+    uint16_t phent;
+    uintptr_t end;
+};
+
 int elf_load(const void *image, size_t size, uintptr_t *entry);
+int elf_load_info(const void *image, size_t size, struct elf_info *info);
 
 #endif

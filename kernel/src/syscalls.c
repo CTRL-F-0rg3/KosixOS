@@ -1,5 +1,7 @@
 #include "syscall_nr.h"
 #include "kerr.h"
+#include "ksys.h"
+#include "proc.h"
 #include "trapframe.h"
 
 typedef kret_t (*sys_fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -9,10 +11,58 @@ static kret_t sys_nosys(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t
     return K_ENOSYS;
 }
 
-extern kret_t sys_exit(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
-extern kret_t sys_yield(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
-extern kret_t sys_debug_write(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
-extern kret_t sys_vm_map(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+#define SYSCALL(name) extern kret_t name(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t)
+
+SYSCALL(sys_exit);
+SYSCALL(sys_yield);
+SYSCALL(sys_debug_write);
+SYSCALL(sys_getpid);
+SYSCALL(sys_sleep_ns);
+SYSCALL(sys_time_ns);
+SYSCALL(sys_vm_map);
+SYSCALL(sys_vm_unmap);
+SYSCALL(sys_ep_create);
+SYSCALL(sys_ep_lookup);
+SYSCALL(sys_ipc_send);
+SYSCALL(sys_ipc_recv);
+SYSCALL(sys_ipc_call);
+SYSCALL(sys_ipc_reply);
+SYSCALL(sys_shm_create);
+SYSCALL(sys_shm_map);
+SYSCALL(sys_fb_info);
+SYSCALL(sys_fb_map);
+SYSCALL(sys_input_read);
+SYSCALL(sys_blk_info);
+SYSCALL(sys_blk_read);
+SYSCALL(sys_clock_realtime);
+SYSCALL(sys_sysinfo);
+SYSCALL(sys_blk_write);
+SYSCALL(sys_blk_flush);
+SYSCALL(sys_power);
+SYSCALL(sys_proc_info);
+SYSCALL(sys_scheme_create);
+SYSCALL(sys_scheme_recv);
+SYSCALL(sys_scheme_reply);
+SYSCALL(sys_scheme_list);
+SYSCALL(sys_open);
+SYSCALL(sys_read);
+SYSCALL(sys_write);
+SYSCALL(sys_seek);
+SYSCALL(sys_close);
+SYSCALL(sys_fstat);
+SYSCALL(sys_fsync);
+SYSCALL(sys_unlink);
+SYSCALL(sys_mkdir);
+SYSCALL(sys_rename);
+SYSCALL(sys_dup);
+SYSCALL(sys_scheme_fd);
+SYSCALL(sys_fcall);
+SYSCALL(sys_ftruncate);
+SYSCALL(sys_fs_base);
+SYSCALL(sys_proc_spawn);
+SYSCALL(sys_proc_wait);
+SYSCALL(sys_proc_kill);
+SYSCALL(sys_vm_protect);
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -23,7 +73,53 @@ static sys_fn table[SYS_COUNT] = {
     [SYS_EXIT] = sys_exit,
     [SYS_YIELD] = sys_yield,
     [SYS_DEBUG_WRITE] = sys_debug_write,
+    [SYS_GETPID] = sys_getpid,
+    [SYS_SLEEP_NS] = sys_sleep_ns,
+    [SYS_TIME_NS] = sys_time_ns,
     [SYS_VM_MAP] = sys_vm_map,
+    [SYS_VM_UNMAP] = sys_vm_unmap,
+    [SYS_EP_CREATE] = sys_ep_create,
+    [SYS_EP_LOOKUP] = sys_ep_lookup,
+    [SYS_IPC_SEND] = sys_ipc_send,
+    [SYS_IPC_RECV] = sys_ipc_recv,
+    [SYS_IPC_CALL] = sys_ipc_call,
+    [SYS_IPC_REPLY] = sys_ipc_reply,
+    [SYS_SHM_CREATE] = sys_shm_create,
+    [SYS_SHM_MAP] = sys_shm_map,
+    [SYS_FB_INFO] = sys_fb_info,
+    [SYS_FB_MAP] = sys_fb_map,
+    [SYS_INPUT_READ] = sys_input_read,
+    [SYS_BLK_INFO] = sys_blk_info,
+    [SYS_BLK_READ] = sys_blk_read,
+    [SYS_CLOCK_REALTIME] = sys_clock_realtime,
+    [SYS_SYSINFO] = sys_sysinfo,
+    [SYS_BLK_WRITE] = sys_blk_write,
+    [SYS_BLK_FLUSH] = sys_blk_flush,
+    [SYS_POWER] = sys_power,
+    [SYS_PROC_INFO] = sys_proc_info,
+    [SYS_SCHEME_CREATE] = sys_scheme_create,
+    [SYS_SCHEME_RECV] = sys_scheme_recv,
+    [SYS_SCHEME_REPLY] = sys_scheme_reply,
+    [SYS_SCHEME_LIST] = sys_scheme_list,
+    [SYS_OPEN] = sys_open,
+    [SYS_READ] = sys_read,
+    [SYS_WRITE] = sys_write,
+    [SYS_SEEK] = sys_seek,
+    [SYS_CLOSE] = sys_close,
+    [SYS_FSTAT] = sys_fstat,
+    [SYS_FSYNC] = sys_fsync,
+    [SYS_UNLINK] = sys_unlink,
+    [SYS_MKDIR] = sys_mkdir,
+    [SYS_RENAME] = sys_rename,
+    [SYS_DUP] = sys_dup,
+    [SYS_SCHEME_FD] = sys_scheme_fd,
+    [SYS_FCALL] = sys_fcall,
+    [SYS_FTRUNCATE] = sys_ftruncate,
+    [SYS_FS_BASE] = sys_fs_base,
+    [SYS_PROC_SPAWN] = sys_proc_spawn,
+    [SYS_PROC_WAIT] = sys_proc_wait,
+    [SYS_PROC_KILL] = sys_proc_kill,
+    [SYS_VM_PROTECT] = sys_vm_protect,
 };
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
@@ -35,5 +131,11 @@ void syscall_dispatch(struct trapframe *tf) {
         tf->rax = (uint64_t)K_ENOSYS;
         return;
     }
-    tf->rax = (uint64_t)table[nr](tf->rdi, tf->rsi, tf->rdx, tf->r10, tf->r8, tf->r9);
+    kret_t r = table[nr](tf->rdi, tf->rsi, tf->rdx, tf->r10, tf->r8, tf->r9);
+    if (r == K_RETRY) {
+        tf->rip -= 2;
+        return;
+    }
+    proc_current()->deadline = 0;
+    tf->rax = (uint64_t)r;
 }

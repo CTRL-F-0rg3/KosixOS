@@ -1,0 +1,114 @@
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include "kosix_impl.h"
+
+#define BLOCK_CAP 65536
+
+static long read_image(const char *path, void **out, size_t *size)
+{
+	long fd = __kosix_open(AT_FDCWD, path, O_RDONLY);
+	if (fd < 0) return fd;
+	struct kosix_stat st = {0};
+	long r = KS2(K_FSTAT, fd, &st);
+	if (r < 0 || st.kind != KIND_FILE || st.size < 4) {
+		KS1(K_CLOSE, fd);
+		__kosix_fd_closed(fd);
+		return r < 0 ? __kosix_errno(r, 1) : -EACCES;
+	}
+	long va = KS3(K_VM_MAP, 0, st.size, 3);
+	if (va < 0) {
+		KS1(K_CLOSE, fd);
+		__kosix_fd_closed(fd);
+		return -ENOMEM;
+	}
+	size_t got = 0;
+	while (got < st.size) {
+		long n = KS3(K_READ, fd, va + got, st.size - got);
+		if (n <= 0) break;
+		got += n;
+	}
+	KS1(K_CLOSE, fd);
+	__kosix_fd_closed(fd);
+	if (got != st.size || memcmp((void *)va, "\177ELF", 4)) {
+		KS2(K_VM_UNMAP, va, st.size);
+		return got != st.size ? -EIO : -ENOEXEC;
+	}
+	*out = (void *)va;
+	*size = st.size;
+	return 0;
+}
+
+static int put(char *block, size_t *pos, const char *s)
+{
+	size_t n = strlen(s) + 1;
+	if (*pos + n > BLOCK_CAP) return -E2BIG;
+	memcpy(block + *pos, s, n);
+	*pos += n;
+	return 0;
+}
+
+static long build_block(char *block, size_t *len, char *const argv[], char *const envp[], const char *cwd)
+{
+	uint32_t argc = 0, envc = 0;
+	size_t pos = 8;
+	for (; argv && argv[argc]; argc++) {
+		if (put(block, &pos, argv[argc]) < 0) return -E2BIG;
+	}
+	for (size_t i = 0; envp && envp[i]; i++) {
+		if (!strncmp(envp[i], "PWD=", 4)) continue;
+		if (put(block, &pos, envp[i]) < 0) return -E2BIG;
+		envc++;
+	}
+	if (pos + 4 + strlen(cwd) + 1 > BLOCK_CAP) return -E2BIG;
+	memcpy(block + pos, "PWD=", 4);
+	strcpy(block + pos + 4, cwd);
+	pos += 4 + strlen(cwd) + 1;
+	envc++;
+	memcpy(block, &argc, 4);
+	memcpy(block + 4, &envc, 4);
+	*len = pos;
+	return 0;
+}
+
+long __kosix_spawn_cwd(const char *path, char *const argv[], char *const envp[], const int stdio[3], const char *cwd)
+{
+	void *image;
+	size_t size;
+	long r = read_image(path, &image, &size);
+	if (r < 0) return r;
+	long block = KS3(K_VM_MAP, 0, BLOCK_CAP, 3);
+	if (block < 0) {
+		KS2(K_VM_UNMAP, image, size);
+		return -ENOMEM;
+	}
+	size_t len;
+	const char *const fallback[] = {path, 0};
+	r = build_block((char *)block, &len, argv && argv[0] ? argv : (char *const *)fallback, envp, cwd);
+	if (r == 0) {
+		int32_t map[3] = {stdio ? stdio[0] : 0, stdio ? stdio[1] : 1, stdio ? stdio[2] : 2};
+		r = KS5(K_PROC_SPAWN, image, size, block, len, map);
+		if (r == -11) r = -E2BIG;
+		else if (r < 0) r = r == -3 ? -ENOMEM : -ENOEXEC;
+	}
+	KS2(K_VM_UNMAP, block, BLOCK_CAP);
+	KS2(K_VM_UNMAP, image, size);
+	return r;
+}
+
+long __kosix_spawn_path(const char *path, char *const argv[], char *const envp[], const int stdio[3])
+{
+	return __kosix_spawn_cwd(path, argv, envp, stdio, __kosix_cwd());
+}
+
+long __kosix_execve(const char *path, char *const argv[], char *const envp[])
+{
+	long pid = __kosix_spawn_path(path, argv, envp, 0);
+	if (pid < 0) return pid;
+	int32_t code = 0;
+	while (KS3(K_PROC_WAIT, pid, &code, 0) == -6) {
+	}
+	KS1(K_EXIT, code);
+	for (;;) KS0(K_YIELD);
+}

@@ -1,0 +1,4 @@
+Witaj w KosixOS!
+
+To jest plik zapisany na dysku FAT obrazu systemu.
+Pliki czyta loom przez sterownik AHCI w jadrze.

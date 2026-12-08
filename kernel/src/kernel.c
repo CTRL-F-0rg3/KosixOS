@@ -4,10 +4,18 @@
  * Year: 2026
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-#include "userspace.h"
+#include "arch.h"
+#include "console.h"
+#include "dev/acpi.h"
+#include "dev/blk.h"
+#include "dev/fb.h"
+#include "dev/usb.h"
+#include "kstring.h"
 #include "limine.h"
 #include "pmm.h"
 #include "mm/vmm.h"
+#include "ksys.h"
+#include "proc.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -24,51 +32,57 @@ typedef struct {
 static kosix_fb_t g_fb;
 static void fb_put_pixel(uint64_t x, uint64_t y, uint32_t color);
 
-static void fb_draw_axolotl_poly(const int16_t *xs, const int16_t *ys,
-                                 uint16_t count, int32_t ox, int32_t oy,
-                                 uint32_t color) {
-  if (count < 3 || g_fb.width == 0 || g_fb.height == 0) {
+static void fb_draw_axolotl_poly(const axolotl_poly_t *poly, int32_t ox,
+                                 int32_t oy) {
+  if (g_fb.width == 0 || g_fb.height == 0 || poly->count == 0) {
     return;
   }
 
-  int32_t min_y = (int32_t)ys[0] + oy;
-  int32_t max_y = min_y;
-  for (uint16_t i = 1; i < count; i++) {
-    int32_t py = (int32_t)ys[i] + oy;
-    if (py < min_y) min_y = py;
-    if (py > max_y) max_y = py;
+  int32_t min_y = INT32_MAX;
+  int32_t max_y = INT32_MIN;
+  for (uint16_t k = 0; k < poly->count; k++) {
+    const axolotl_contour_t *ct = &g_axolotl_contours[poly->first + k];
+    for (uint16_t i = 0; i < ct->count; i++) {
+      int32_t py = (int32_t)g_axolotl_y[ct->offset + i] + oy;
+      if (py < min_y) min_y = py;
+      if (py > max_y) max_y = py;
+    }
   }
 
   if (min_y < 0) min_y = 0;
   if (max_y >= (int32_t)g_fb.height) max_y = (int32_t)g_fb.height - 1;
 
   for (int32_t y = min_y; y <= max_y; y++) {
-    int32_t nodes[64];
+    int32_t nodes[128];
     int32_t n_nodes = 0;
-    uint16_t j = count - 1U;
 
-    for (uint16_t i = 0; i < count; i++) {
-      int32_t yi = (int32_t)ys[i] + oy;
-      int32_t yj = (int32_t)ys[j] + oy;
-      if ((yi < y && yj >= y) || (yj < y && yi >= y)) {
-        int32_t xi = (int32_t)xs[i] + ox;
-        int32_t xj = (int32_t)xs[j] + ox;
-        int32_t denom = yj - yi;
-        if (denom != 0 && n_nodes < 64) {
-          nodes[n_nodes++] = xi + ((y - yi) * (xj - xi)) / denom;
+    for (uint16_t k = 0; k < poly->count; k++) {
+      const axolotl_contour_t *ct = &g_axolotl_contours[poly->first + k];
+      const int16_t *xs = &g_axolotl_x[ct->offset];
+      const int16_t *ys = &g_axolotl_y[ct->offset];
+      uint16_t j = ct->count - 1U;
+      for (uint16_t i = 0; i < ct->count; i++) {
+        int32_t yi = (int32_t)ys[i] + oy;
+        int32_t yj = (int32_t)ys[j] + oy;
+        if ((yi < y && yj >= y) || (yj < y && yi >= y)) {
+          int32_t xi = (int32_t)xs[i] + ox;
+          int32_t xj = (int32_t)xs[j] + ox;
+          if (n_nodes < 128) {
+            nodes[n_nodes++] = xi + ((y - yi) * (xj - xi)) / (yj - yi);
+          }
         }
+        j = i;
       }
-      j = i;
     }
 
-    for (int32_t a = 0; a < n_nodes - 1; a++) {
-      for (int32_t b = a + 1; b < n_nodes; b++) {
-        if (nodes[a] > nodes[b]) {
-          int32_t tmp = nodes[a];
-          nodes[a] = nodes[b];
-          nodes[b] = tmp;
-        }
+    for (int32_t a = 1; a < n_nodes; a++) {
+      int32_t v = nodes[a];
+      int32_t b = a - 1;
+      while (b >= 0 && nodes[b] > v) {
+        nodes[b + 1] = nodes[b];
+        b--;
       }
+      nodes[b + 1] = v;
     }
 
     for (int32_t k = 0; k + 1 < n_nodes; k += 2) {
@@ -77,7 +91,7 @@ static void fb_draw_axolotl_poly(const int16_t *xs, const int16_t *ys,
       if (x0 < 0) x0 = 0;
       if (x1 >= (int32_t)g_fb.width) x1 = (int32_t)g_fb.width - 1;
       for (int32_t x = x0; x <= x1; x++) {
-        fb_put_pixel((uint64_t)x, (uint64_t)y, color);
+        fb_put_pixel((uint64_t)x, (uint64_t)y, poly->color);
       }
     }
   }
@@ -88,10 +102,7 @@ static void fb_draw_axolotl_center(int32_t y_shift) {
   int32_t oy = ((int32_t)g_fb.height - AXOLOTL_VEC_H) / 2 + y_shift;
 
   for (uint32_t p = 0; p < AXOLOTL_POLY_COUNT; p++) {
-    uint16_t off = g_axolotl_polys[p].offset;
-    uint16_t cnt = g_axolotl_polys[p].count;
-    fb_draw_axolotl_poly(&g_axolotl_x[off], &g_axolotl_y[off], cnt, ox, oy,
-                         g_axolotl_polys[p].color);
+    fb_draw_axolotl_poly(&g_axolotl_polys[p], ox, oy);
   }
 }
 
@@ -169,8 +180,7 @@ static volatile struct limine_module_request module_request = {
 
 
 extern uintptr_t hhdm_offset;
-
-
+struct fb_info g_fb_info;
 
 static void hcf(void) {
   for (;;) {
@@ -186,29 +196,71 @@ static void hcf(void) {
   }
 }
 
-static void demo_task_a(void *arg) {
-  (void)arg;
-  for (int i = 0; i < 5; ++i) {
-    sched_yield();
+static void draw_splash(void) {
+  for (uint64_t y = 0; y < g_fb.height; y++) {
+    for (uint64_t x = 0; x < g_fb.width; x++) {
+      fb_put_pixel(x, y, 0x00000000U);
+    }
   }
-  sched_exit(0);
+  fb_draw_axolotl_center(-36);
+
+  uint32_t scale = 6;
+  uint64_t text_w = (7ULL * 9ULL - 1ULL) * scale;
+  uint64_t text_x = (g_fb.width > text_w) ? (g_fb.width - text_w) / 2ULL : 0ULL;
+  uint64_t text_y = (g_fb.height / 2ULL) - 36ULL + (AXOLOTL_VEC_H / 2ULL) + 28ULL;
+  fb_draw_text_scaled(text_x, text_y, "KosixOS", 0x00D8B4FEU, scale);
 }
 
-static void demo_task_b(void *arg) {
-  (void)arg;
-  for (int i = 0; i < 5; ++i) {
-    (void)arg;
-    sched_yield();
-    
+static uint32_t parse_caps(const char *s) {
+  uint32_t caps = 0;
+  if (s == NULL) return 0;
+  for (const char *p = s; *p; p++) {
+    if (strncmp(p, "fb", 2) == 0) caps |= CAP_FB;
+    if (strncmp(p, "input", 5) == 0) caps |= CAP_INPUT;
+    if (strncmp(p, "blk", 3) == 0) caps |= CAP_BLK;
+    if (strncmp(p, "power", 5) == 0) caps |= CAP_POWER;
   }
-  sched_exit(0);
+  return caps;
+}
+
+static const char *basename(const char *path) {
+  const char *name = path;
+  for (const char *p = path; *p; p++) {
+    if (*p == '/') name = p + 1;
+  }
+  return name;
+}
+
+static void spawn_modules(void) {
+  if (module_request.response == NULL) {
+    kprintf("[boot] no modules\n");
+    return;
+  }
+  for (uint64_t i = 0; i < module_request.response->module_count; i++) {
+    struct limine_file *f = module_request.response->modules[i];
+    char name[16] = {0};
+    const char *base = basename(f->path);
+    for (size_t n = 0; n < sizeof(name) - 1 && base[n] && base[n] != '.'; n++) name[n] = base[n];
+    if (proc_spawn_elf(name, f->address, f->size, parse_caps(f->string)) < 0) {
+      kprintf("[boot] failed to start %s\n", f->path);
+    }
+  }
 }
 
 bool kosix_mm_init_from_limine(void);
 void kmain(void) {
+  console_init();
   if (LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision) == false) {
     hcf();
   }
+  kprintf("\nKosixOS booting\n");
+
+  if (!kosix_mm_init_from_limine() || pmm_free_bytes() == 0ULL) {
+    panic("memory init failed");
+  }
+  vmm_config_t vcfg = {.hhdm_offset = hhdm_offset, .phys_addr_bits = 40, .virt_addr_bits = 48};
+  vmm_init(&vcfg);
+  kprintf("[mm] %lu MiB free\n", pmm_free_bytes() >> 20);
 
   if (fb_request.response != NULL &&
       fb_request.response->framebuffer_count > 0) {
@@ -217,40 +269,27 @@ void kmain(void) {
     g_fb.width = fb->width;
     g_fb.height = fb->height;
     g_fb.pitch = fb->pitch;
-
-    for (uint64_t y = 0; y < g_fb.height; y++) {
-      for (uint64_t x = 0; x < g_fb.width; x++) {
-        fb_put_pixel(x, y, 0x00000000U);
-      }
-    }
-    fb_draw_axolotl_center(-36);
-
-    uint32_t scale = 6;
-    uint64_t text_w = (7ULL * 9ULL - 1ULL) * scale;
-    uint64_t text_x = (g_fb.width > text_w) ? (g_fb.width - text_w) / 2ULL : 0ULL;
-    uint64_t text_y = (g_fb.height / 2ULL) - 36ULL + (AXOLOTL_VEC_H / 2ULL) + 28ULL;
-    fb_draw_text_scaled(text_x, text_y, "KosixOS", 0x00D8B4FEU, scale);
-
-  for (;;) {
-    __asm__ volatile("cli; hlt");
-  }
+    g_fb_info.phys = (uint64_t)fb->address - hhdm_offset;
+    g_fb_info.width = fb->width;
+    g_fb_info.height = fb->height;
+    g_fb_info.pitch = fb->pitch;
+    g_fb_info.bpp = fb->bpp;
+    draw_splash();
+    kprintf("[fb] %lux%lu pitch=%lu bpp=%u\n", fb->width, fb->height, fb->pitch, fb->bpp);
   }
 
-  for (;;) {
-    __asm__ volatile("cli; hlt");
-  }
+  gdt_init();
+  idt_init();
+  syscall_init();
+  pic_init();
+  pit_init(PROC_TICK_HZ);
+  pic_unmask(0);
+  sys_init(rtc_unix_time());
+  acpi_init();
+  proc_init();
 
-  if (!kosix_mm_init_from_limine()) {
-    hcf();
-  }
-  if (pmm_free_bytes() == 0ULL) {
-    hcf();
-  }
-  sched_init();
-  task_t *a = sched_task_create(demo_task_a, NULL, 1, TASK_FLAG_KERNEL, 8192U, 0U);
-  task_t *b = sched_task_create(demo_task_b, NULL, 1, TASK_FLAG_KERNEL, 8192U, 0U);
-  sched_enqueue(a);
-  sched_enqueue(b);
-  sched_start();
-
+  usb_init();
+  ahci_init();
+  spawn_modules();
+  proc_start();
 }

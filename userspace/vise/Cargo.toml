@@ -1,0 +1,10 @@
+[package]
+name = "vise"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+vise-macros = { path = "../vise-macros" }
+ab_glyph = { version = "0.2", default-features = false, features = ["libm"] }
+ab_glyph_rasterizer = { version = "0.1", default-features = false, features = ["libm"] }
+libm = "0.2"
