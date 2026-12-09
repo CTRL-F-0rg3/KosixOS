@@ -16,11 +16,15 @@ pub struct GpuClient {
 
 impl GpuClient {
     pub fn connect() -> Option<Self> {
+        Self::connect_vt(1 << crate::dev::VT_GRAPHICS)
+    }
+
+    pub fn connect_vt(vt_mask: u32) -> Option<Self> {
         let ep = Endpoint::wait_for(ENDPOINT);
         let mode = ep.call(&Msg::new(OP_MODE, &[])).ok()?;
         let (width, height) = (mode.regs[0] as usize, mode.regs[1] as usize);
         let shm = Shm::create(width * height * 4)?;
-        let r = ep.call(&Msg::new(OP_ATTACH, &[shm.id])).ok()?;
+        let r = ep.call(&Msg::new(OP_ATTACH, &[shm.id, vt_mask as u64])).ok()?;
         (r.label == OP_OK).then_some(GpuClient { ep, width, height, shm })
     }
 

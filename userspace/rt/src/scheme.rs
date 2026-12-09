@@ -249,3 +249,67 @@ pub fn normalize(path: &str) -> String {
     out.push_str(&parts.join("/"));
     out
 }
+
+#[derive(Default)]
+pub struct Tree {
+    files: alloc::collections::BTreeMap<String, Vec<u8>>,
+    handles: Handles<(String, Vec<u8>, usize)>,
+}
+
+impl Tree {
+    pub fn set(&mut self, name: &str, data: impl Into<Vec<u8>>) {
+        self.files.insert(name.into(), data.into());
+    }
+
+    fn listing(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for name in self.files.keys() {
+            out.extend_from_slice(name.as_bytes());
+            out.push(b'\n');
+        }
+        out
+    }
+}
+
+impl Scheme for Tree {
+    fn open(&mut self, path: &str, flags: usize, _pid: usize) -> Result<usize> {
+        if flags & crate::fs::O_WRITE != 0 {
+            return Err(Error::ReadOnly);
+        }
+        let name = String::from(normalize(path).trim_start_matches('/'));
+        let data = if name.is_empty() { self.listing() } else { self.files.get(&name).cloned().ok_or(Error::NotFound)? };
+        Ok(self.handles.insert((name, data, 0)))
+    }
+
+    fn read(&mut self, id: usize, buf: &mut [u8]) -> Result<usize> {
+        let (_, data, pos) = self.handles.get(id)?;
+        let start = (*pos).min(data.len());
+        let n = buf.len().min(data.len() - start);
+        buf[..n].copy_from_slice(&data[start..start + n]);
+        *pos += n;
+        Ok(n)
+    }
+
+    fn seek(&mut self, id: usize, offset: i64, whence: usize) -> Result<u64> {
+        let (_, data, pos) = self.handles.get(id)?;
+        let base = match whence {
+            crate::fs::SEEK_SET => 0,
+            crate::fs::SEEK_CUR => *pos as i64,
+            crate::fs::SEEK_END => data.len() as i64,
+            _ => return Err(Error::Invalid),
+        };
+        let target = base.checked_add(offset).filter(|t| *t >= 0).ok_or(Error::Invalid)?;
+        *pos = target as usize;
+        Ok(target as u64)
+    }
+
+    fn close(&mut self, id: usize) -> Result<()> {
+        self.handles.remove(id).map(|_| ())
+    }
+
+    fn fstat(&mut self, id: usize) -> Result<Stat> {
+        let (name, data, _) = self.handles.get(id)?;
+        let kind = if name.is_empty() { crate::fs::KIND_DIR } else { crate::fs::KIND_FILE };
+        Ok(Stat { kind, mode: 0o444, size: data.len() as u64, nlink: 1, ..Stat::default() })
+    }
+}

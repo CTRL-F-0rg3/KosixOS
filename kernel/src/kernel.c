@@ -7,6 +7,7 @@
 #include "arch.h"
 #include "console.h"
 #include "dev/acpi.h"
+#include "dev/devio.h"
 #include "dev/blk.h"
 #include "dev/fb.h"
 #include "dev/usb.h"
@@ -219,6 +220,7 @@ static uint32_t parse_caps(const char *s) {
     if (strncmp(p, "input", 5) == 0) caps |= CAP_INPUT;
     if (strncmp(p, "blk", 3) == 0) caps |= CAP_BLK;
     if (strncmp(p, "power", 5) == 0) caps |= CAP_POWER;
+    if (strncmp(p, "dev", 3) == 0) caps |= CAP_DEV;
   }
   return caps;
 }
@@ -280,12 +282,14 @@ void kmain(void) {
 
   gdt_init();
   idt_init();
+  fpu_init();
   syscall_init();
   pic_init();
   pit_init(PROC_TICK_HZ);
   pic_unmask(0);
   sys_init(rtc_unix_time());
   acpi_init();
+  devio_init();
   proc_init();
 
   usb_init();

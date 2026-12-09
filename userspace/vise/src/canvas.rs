@@ -1,4 +1,4 @@
-use crate::color::{Color, blend, mul_alpha};
+use crate::color::{Color, blend, mul_alpha, over};
 use crate::corner::Shape;
 use crate::geom::{Radii, Rect};
 use crate::image::{Image, Mask};
@@ -27,11 +27,42 @@ pub struct Canvas<'a> {
     clip: Rect,
     backdrop: Option<&'a Image>,
     alpha: u8,
+    layer: bool,
 }
 
 impl<'a> Canvas<'a> {
     pub fn new(px: &'a mut [u32], width: i32, height: i32) -> Self {
-        Canvas { px, width, height, clip: Rect::new(0, 0, width, height), backdrop: None, alpha: 255 }
+        Canvas { px, width, height, clip: Rect::new(0, 0, width, height), backdrop: None, alpha: 255, layer: false }
+    }
+
+    pub fn layer(mut self) -> Self {
+        self.layer = true;
+        self
+    }
+
+    pub fn row_mut(&mut self, y: i32, x: i32, w: i32) -> &mut [u32] {
+        let base = (y * self.width + x) as usize;
+        &mut self.px[base..base + w as usize]
+    }
+
+    pub fn clear(&mut self, rect: Rect) {
+        let area = rect.intersect(&self.clip);
+        for y in area.y..area.bottom() {
+            let base = (y * self.width) as usize;
+            self.px[base + area.x as usize..base + area.right() as usize].fill(0);
+        }
+    }
+
+    pub fn blit_raw(&mut self, src: &[u32], stride: usize, rect: Rect) {
+        let area = rect.intersect(&self.clip);
+        for py in area.y..area.bottom() {
+            let base = (py * self.width) as usize;
+            let row = (py - rect.y) as usize * stride;
+            for px in area.x..area.right() {
+                let Some(&c) = src.get(row + (px - rect.x) as usize) else { return };
+                self.put(base + px as usize, c, 255);
+            }
+        }
     }
 
     pub fn with_backdrop(mut self, backdrop: &'a Image) -> Self {
@@ -75,7 +106,7 @@ impl<'a> Canvas<'a> {
         if a >= 255 {
             self.px[idx] = color | 0xFF00_0000;
         } else if a > 0 {
-            self.px[idx] = blend(self.px[idx], color, a);
+            self.px[idx] = if self.layer { over(self.px[idx], color, a) } else { blend(self.px[idx], color, a) };
         }
     }
 

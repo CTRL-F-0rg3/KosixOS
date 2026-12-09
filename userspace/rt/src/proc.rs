@@ -23,7 +23,7 @@ pub fn spawn(image: &[u8], args: &[&str], env: &[&str], stdio: Option<[i32; 3]>)
 
 pub fn wait(pid: Option<usize>, nonblock: bool) -> Result<Option<Exit>> {
     let mut code: i32 = 0;
-    let target = pid.map_or(usize::MAX, |p| p);
+    let target = pid.unwrap_or(usize::MAX);
     let r = call3(SYS_PROC_WAIT, target, &mut code as *mut i32 as usize, nonblock as usize);
     match r {
         E_AGAIN => Ok(None),

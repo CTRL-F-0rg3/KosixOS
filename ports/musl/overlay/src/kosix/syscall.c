@@ -345,7 +345,6 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_madvise:
 	case SYS_mlock:
 	case SYS_munlock:
-	case SYS_mprotect:
 	case SYS_rt_sigaction:
 	case SYS_rt_sigprocmask:
 	case SYS_sigaltstack:
@@ -358,6 +357,9 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_setresuid:
 	case SYS_setresgid:
 	case SYS_rt_sigreturn:
+	case SYS_rt_sigsuspend:
+	case SYS_setitimer:
+	case SYS_alarm:
 	case SYS_membarrier:
 		return 0;
 	case SYS_dup: return dup_fd(a, -1L, 0);
@@ -381,6 +383,7 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 		return __kosix_select(a, (void *)b, (void *)c, (void *)d, ts ? ts->tv_sec * 1000 + ts->tv_nsec / 1000000 : -1);
 	}
 	case SYS_mmap: return do_mmap((void *)a, b, c, d, e, f);
+	case SYS_mprotect: return KS3(K_VM_PROTECT, a, b, c) < 0 ? -ENOMEM : 0;
 	case SYS_munmap: return KS2(K_VM_UNMAP, a, b) < 0 ? -EINVAL : 0;
 	case SYS_mremap: return -ENOMEM;
 	case SYS_brk: return 0;
@@ -414,6 +417,13 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 		*(unsigned *)a = *(unsigned *)b = *(unsigned *)c = 0;
 		return 0;
 	case SYS_getgroups: return 0;
+	case SYS_rt_sigpending:
+		if (a) memset((void *)a, 0, b ? b : 8);
+		return 0;
+	case SYS_getitimer:
+		if (b) memset((void *)b, 0, 32);
+		return 0;
+	case SYS_rt_sigtimedwait: return -EAGAIN;
 	case SYS_umask: return 022;
 	case SYS_uname: return do_uname((struct utsname *)a);
 	case SYS_sysinfo: return do_sysinfo((struct sysinfo *)a);

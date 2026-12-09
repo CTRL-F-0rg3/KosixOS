@@ -72,6 +72,13 @@ enum syscall_nr {
     SYS_FCALL,
     SYS_FTRUNCATE,
     SYS_FS_BASE,
+    SYS_VT,
+    SYS_PCI_LIST,
+    SYS_PCI_CFG,
+    SYS_DEV_MAP,
+    SYS_PIO,
+    SYS_IRQ,
+    SYS_INPUT_PUSH,
 
     SYS_COUNT,
     SYS_FUTEX_WAIT,

@@ -3,9 +3,12 @@
 extern crate alloc;
 
 pub mod dev;
+pub mod env;
 pub mod fs;
 pub mod gpu;
 pub mod heap;
+pub mod hw;
+pub mod io;
 pub mod ipc;
 pub mod proc;
 pub mod scheme;
@@ -48,7 +51,13 @@ macro_rules! println {
 macro_rules! entry {
     ($main:path) => {
         #[unsafe(no_mangle)]
-        pub extern "C" fn _start_userspace(_pid: usize) -> ! {
+        #[unsafe(naked)]
+        pub extern "C" fn _start_userspace() -> ! {
+            core::arch::naked_asm!("mov rdi, rsp", "and rsp, -16", "call {start}", "ud2", start = sym __rt_start)
+        }
+
+        extern "C" fn __rt_start(sp: *const u64) -> ! {
+            unsafe { $crate::env::init(sp) };
             $main();
             $crate::sys::exit(0)
         }

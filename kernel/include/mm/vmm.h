@@ -39,6 +39,7 @@ uint64_t vmm_space_create(void);
 void vmm_space_destroy(uint64_t space);
 bool vmm_map_in(uint64_t space, uint64_t virt_addr, uint64_t phys_addr, uint64_t size, uint64_t flags);
 void vmm_unmap_in(uint64_t space, uint64_t virt_addr, uint64_t size);
+bool vmm_protect_in(uint64_t space, uint64_t virt_addr, uint64_t size, uint64_t flags);
 uint64_t vmm_translate(uint64_t space, uint64_t virt_addr);
 void *vmm_map_mmio(uint64_t phys_addr, uint64_t size);
 void *phys_to_virt(uint64_t phys_addr);

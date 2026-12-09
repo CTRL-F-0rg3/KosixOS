@@ -1,5 +1,8 @@
 #include "proc.h"
+#include "dev/input.h"
 #include "kscheme.h"
+#include "kipc.h"
+#include "dev/devio.h"
 #include "arch.h"
 #include "console.h"
 #include "elf.h"
@@ -64,6 +67,8 @@ static proc_t *alloc_slot(void) {
   for (int i = 0; i < PROC_MAX; i++) {
     if (g_procs[i].state == P_FREE) {
       memset(&g_procs[i], 0, sizeof(proc_t));
+      fpu_reset(g_procs[i].fpu);
+      g_procs[i].vt_mask = 1u << VT_GRAPHICS;
       g_procs[i].pid = g_next_pid++;
       return &g_procs[i];
     }
@@ -125,7 +130,7 @@ static proc_t *spawn_image(const char *name, const void *image, size_t size, uin
   tf->rip = info->entry;
   tf->cs = GDT_UCODE;
   tf->ss = GDT_UDATA;
-  tf->rsp = PROC_USER_STACK_TOP - 8;
+  tf->rsp = PROC_USER_STACK_TOP - 64;
   tf->rflags = 0x202;
   tf->rdi = (uint64_t)p->pid;
   p->tf = tf;
@@ -260,6 +265,10 @@ void proc_wake_waiting(enum proc_wait wait, uint64_t obj) {
 }
 
 static void release(proc_t *p) {
+  for (int i = 0; i < PROC_SHM_MAX; i++) {
+    if (p->shm[i].id != 0) shm_unref(p->shm[i].id);
+    p->shm[i].id = 0;
+  }
   vmm_space_destroy(p->space);
   pmm_free_pages(p->kstack, KSTACK_PAGES);
   p->space = 0;
@@ -273,6 +282,8 @@ static void terminate(proc_t *p, int code) {
   p->exit_code = code;
   p->state = P_ZOMBIE;
   scheme_proc_exit(p);
+  ep_proc_exit(p->pid);
+  irq_proc_exit(p->pid);
   for (int i = 0; i < PROC_MAX; i++) {
     proc_t *c = &g_procs[i];
     if (c->state == P_FREE || c->parent != p->pid) continue;
@@ -289,10 +300,18 @@ void proc_kill_current(int code) {
   terminate(p, code);
 }
 
+static bool is_ancestor(const proc_t *anc, const proc_t *p) {
+  for (int depth = 0; p != NULL && depth < PROC_MAX; depth++) {
+    if (p->parent == anc->pid) return true;
+    p = p->parent > 0 ? proc_alive(p->parent) : NULL;
+  }
+  return false;
+}
+
 int proc_kill(int pid, int code) {
   proc_t *p = proc_alive(pid);
   if (p == NULL || p == g_idle) return -1;
-  if (p != g_current && p->parent != g_current->pid) return -2;
+  if (p != g_current && !is_ancestor(g_current, p)) return -2;
   if (p == g_current) {
     terminate(p, code);
     return 0;
@@ -327,7 +346,7 @@ void proc_set_fs_base(uint64_t base) {
 }
 
 void proc_poke(proc_t *p) {
-  if (p->state == P_BLOCKED && p->wait == W_INPUT) {
+  if (p->state == P_BLOCKED && (p->wait == W_INPUT || p->wait == W_IPC_RECV)) {
     p->poked = true;
     proc_wake(p);
   }
@@ -366,6 +385,10 @@ struct trapframe *proc_schedule(struct trapframe *tf) {
 
   next->state = P_RUNNING;
   next->slice = 0;
+  if (prev != next) {
+    fpu_save(prev->fpu);
+    fpu_restore(next->fpu);
+  }
   g_current = next;
   arch_set_kernel_stack(next->kstack_top);
   if ((read_cr3() & 0x000FFFFFFFFFF000ULL) != next->space) write_cr3(next->space);

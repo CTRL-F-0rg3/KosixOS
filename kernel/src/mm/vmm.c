@@ -157,6 +157,22 @@ void vmm_unmap_in(uint64_t space, uint64_t virt_addr, uint64_t size) {
   }
 }
 
+bool vmm_protect_in(uint64_t space, uint64_t virt_addr, uint64_t size, uint64_t flags) {
+  bool current = (read_cr3() & PTE_ADDR) == space;
+  bool all = true;
+  for (uint64_t off = 0; off < size; off += SZ_4K) {
+    uint64_t *pte = walk(space, virt_addr + off, 1, false, 0);
+    if (pte == NULL || !(*pte & PTE_P) || !(*pte & PTE_U)) {
+      all = false;
+      continue;
+    }
+    uint64_t keep = *pte & (PTE_ADDR | PTE_OWNED | PTE_PCD | PTE_PWT);
+    *pte = keep | leaf_bits((flags & (VMM_WRITE | VMM_EXEC)) | VMM_USER);
+    if (current) invlpg(virt_addr + off);
+  }
+  return all;
+}
+
 bool vmm_unmap_range(uint64_t virt_addr, uint64_t size) {
   vmm_unmap_in(read_cr3() & PTE_ADDR, virt_addr, size);
   return true;

@@ -59,6 +59,15 @@ SYSCALL(sys_scheme_fd);
 SYSCALL(sys_fcall);
 SYSCALL(sys_ftruncate);
 SYSCALL(sys_fs_base);
+SYSCALL(sys_vt);
+SYSCALL(sys_shm_unmap);
+SYSCALL(sys_ep_destroy);
+SYSCALL(sys_pci_list);
+SYSCALL(sys_pci_cfg);
+SYSCALL(sys_dev_map);
+SYSCALL(sys_pio);
+SYSCALL(sys_irq);
+SYSCALL(sys_input_push);
 SYSCALL(sys_proc_spawn);
 SYSCALL(sys_proc_wait);
 SYSCALL(sys_proc_kill);
@@ -116,6 +125,15 @@ static sys_fn table[SYS_COUNT] = {
     [SYS_FCALL] = sys_fcall,
     [SYS_FTRUNCATE] = sys_ftruncate,
     [SYS_FS_BASE] = sys_fs_base,
+    [SYS_VT] = sys_vt,
+    [SYS_SHM_UNMAP] = sys_shm_unmap,
+    [SYS_EP_DESTROY] = sys_ep_destroy,
+    [SYS_PCI_LIST] = sys_pci_list,
+    [SYS_PCI_CFG] = sys_pci_cfg,
+    [SYS_DEV_MAP] = sys_dev_map,
+    [SYS_PIO] = sys_pio,
+    [SYS_IRQ] = sys_irq,
+    [SYS_INPUT_PUSH] = sys_input_push,
     [SYS_PROC_SPAWN] = sys_proc_spawn,
     [SYS_PROC_WAIT] = sys_proc_wait,
     [SYS_PROC_KILL] = sys_proc_kill,

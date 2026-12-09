@@ -3,6 +3,8 @@
 #include "dev/blk.h"
 #include "dev/fb.h"
 #include "dev/input.h"
+#include "dev/devio.h"
+#include "dev/pci.h"
 #include "dev/acpi.h"
 #include "kipc.h"
 #include "kscheme.h"
@@ -156,8 +158,13 @@ kret_t sys_ipc_send(ARGS) {
 kret_t sys_ipc_recv(ARGS) {
   UNUSED_ARGS;
   if (!user_ok(a1, sizeof(struct ipc_msg))) return K_EFAULT;
-  kret_t r = ipc_try_recv(a0, proc_current()->pid, (struct ipc_msg *)a1);
+  proc_t *p = proc_current();
+  kret_t r = ipc_try_recv(a0, p->pid, (struct ipc_msg *)a1);
   if (r != K_EAGAIN || (a2 & IPC_NONBLOCK)) return r;
+  if (p->poked) {
+    p->poked = false;
+    return K_EAGAIN;
+  }
   return block_until(W_IPC_RECV, a0, (a2 & IPC_TIMEOUT) ? a3 : UINT64_MAX);
 }
 
@@ -197,8 +204,38 @@ kret_t sys_shm_map(ARGS) {
   uint64_t phys, size;
   kret_t r = shm_info(a0, &phys, &size);
   if (r != K_OK) return r;
+  proc_t *p = proc_current();
+  struct proc_shm *slot = NULL;
+  for (int i = 0; i < PROC_SHM_MAX && slot == NULL; i++) {
+    if (p->shm[i].id == 0) slot = &p->shm[i];
+  }
+  if (slot == NULL) return K_ENOMEM;
   uint64_t va = map_phys(phys, size, VMM_WRITE);
-  return va ? (kret_t)va : K_ENOMEM;
+  if (va == 0) return K_ENOMEM;
+  slot->id = (uint16_t)a0;
+  slot->va = va;
+  slot->size = size;
+  shm_ref(a0);
+  return (kret_t)va;
+}
+
+kret_t sys_shm_unmap(ARGS) {
+  UNUSED_ARGS;
+  proc_t *p = proc_current();
+  for (int i = 0; i < PROC_SHM_MAX; i++) {
+    struct proc_shm *s = &p->shm[i];
+    if (s->id == 0 || s->id != a0 || (a1 != 0 && s->va != a1)) continue;
+    vmm_unmap_in(p->space, s->va, (s->size + 4095) & ~4095ULL);
+    shm_unref(s->id);
+    s->id = 0;
+    return K_OK;
+  }
+  return K_EBADCAP;
+}
+
+kret_t sys_ep_destroy(ARGS) {
+  UNUSED_ARGS;
+  return ep_destroy(a0, proc_current()->pid);
 }
 
 kret_t sys_fb_info(ARGS) {
@@ -222,14 +259,98 @@ kret_t sys_input_read(ARGS) {
   UNUSED_ARGS;
   if (!has_cap(CAP_INPUT)) return K_EPERM;
   if (a1 == 0 || !user_ok(a0, a1 * sizeof(struct input_event))) return K_EFAULT;
-  size_t n = input_pop((struct input_event *)a0, a1);
   proc_t *p = proc_current();
+  size_t n = input_pop(p->vt_mask, (struct input_event *)a0, a1);
   if (n > 0 || a2 == 0 || p->poked) {
     p->poked = false;
     return (kret_t)n;
   }
   kret_t r = block_until(W_INPUT, 0, a2);
   return r == K_ETIMEDOUT ? 0 : r;
+}
+
+kret_t sys_vt(ARGS) {
+  UNUSED_ARGS;
+  switch (a0) {
+  case VT_GET:
+    return (kret_t)vt_active();
+  case VT_SWITCH:
+    if (!has_cap(CAP_INPUT)) return K_EPERM;
+    return vt_switch((unsigned)a1) == 0 ? K_OK : K_EINVAL;
+  case VT_BIND: {
+    if (!has_cap(CAP_INPUT)) return K_EPERM;
+    uint32_t mask = (uint32_t)a1 & ((1u << VT_COUNT) - 1) & ~((1u << VT_FIRST) - 1);
+    if (mask == 0) return K_EINVAL;
+    proc_current()->vt_mask = mask;
+    return K_OK;
+  }
+  default:
+    return K_EINVAL;
+  }
+}
+
+kret_t sys_pci_list(ARGS) {
+  UNUSED_ARGS;
+  if (!has_cap(CAP_DEV)) return K_EPERM;
+  if (a1 > DEV_MAX || !user_ok(a0, a1 * sizeof(struct dev_info))) return K_EFAULT;
+  return (kret_t)devio_list((struct dev_info *)a0, a1);
+}
+
+kret_t sys_pci_cfg(ARGS) {
+  UNUSED_ARGS;
+  if (!has_cap(CAP_DEV)) return K_EPERM;
+  const struct dev_info *d = devio_find((uint32_t)a0);
+  if (d == NULL || a1 > 252 || (a1 & 3)) return K_EINVAL;
+  if (a3 != 0) {
+    pci_write32(d->bus, d->slot, d->func, (uint8_t)a1, (uint32_t)a2);
+    return K_OK;
+  }
+  return (kret_t)pci_read32(d->bus, d->slot, d->func, (uint8_t)a1);
+}
+
+kret_t sys_dev_map(ARGS) {
+  UNUSED_ARGS;
+  if (!has_cap(CAP_DEV)) return K_EPERM;
+  const struct dev_info *d = devio_find((uint32_t)a0);
+  if (d == NULL || a1 >= DEV_BARS || (d->bar_io & (1U << a1)) || d->bar[a1] == 0 || d->bar_size[a1] == 0) return K_EINVAL;
+  uint64_t va = map_phys(d->bar[a1], d->bar_size[a1], VMM_WRITE | VMM_NOCACHE);
+  return va ? (kret_t)va : K_ENOMEM;
+}
+
+kret_t sys_pio(ARGS) {
+  UNUSED_ARGS;
+  if (!has_cap(CAP_DEV)) return K_EPERM;
+  int64_t r = devio_pio((unsigned)a0, (uint32_t)a1, (uint32_t)a2);
+  return r < 0 ? K_EPERM : (kret_t)r;
+}
+
+kret_t sys_irq(ARGS) {
+  UNUSED_ARGS;
+  if (!has_cap(CAP_DEV)) return K_EPERM;
+  proc_t *p = proc_current();
+  switch (a0) {
+  case IRQ_CLAIM:
+    return irq_claim((unsigned)a1, p->pid) == 0 ? K_OK : K_EINVAL;
+  case IRQ_RELEASE:
+    return irq_release((unsigned)a1, p->pid) == 0 ? K_OK : K_EINVAL;
+  case IRQ_WAIT: {
+    uint32_t fired = irq_take(p->pid, (uint32_t)a1);
+    if (fired != 0 || a2 == 0) return (kret_t)fired;
+    kret_t r = block_until(W_IRQ, (uint64_t)p->pid, a2);
+    if (r != K_OK && r != K_ETIMEDOUT) return r;
+    return (kret_t)irq_take(p->pid, (uint32_t)a1);
+  }
+  default:
+    return K_EINVAL;
+  }
+}
+
+kret_t sys_input_push(ARGS) {
+  UNUSED_ARGS;
+  if (!has_cap(CAP_DEV)) return K_EPERM;
+  if (a0 < INPUT_KEY || a0 > INPUT_BTN) return K_EINVAL;
+  input_push((uint8_t)a0, (uint16_t)a1, (int32_t)a2);
+  return K_OK;
 }
 
 kret_t sys_blk_info(ARGS) {
@@ -511,7 +632,9 @@ kret_t sys_proc_kill(ARGS) {
 
 kret_t sys_vm_protect(ARGS) {
   UNUSED_ARGS;
-  return user_ok(a0, a1) ? K_OK : K_EINVAL;
+  if ((a0 & 4095) || a1 == 0 || !user_ok(a0, a1)) return K_EINVAL;
+  uint64_t flags = ((a2 & 2) ? VMM_WRITE : 0) | ((a2 & 4) ? VMM_EXEC : 0);
+  return vmm_protect_in(proc_current()->space, a0, (a1 + 4095) & ~4095ULL, flags) ? K_OK : K_ENOMEM;
 }
 
 kret_t sys_fs_base(ARGS) {

@@ -1,0 +1,12 @@
+set nocompatible
+set encoding=utf-8
+set backspace=indent,eol,start
+set ruler showcmd laststatus=2
+set number
+set incsearch hlsearch
+set mouse=
+set t_Co=256
+set background=dark
+set noswapfile
+syntax on
+filetype plugin indent on

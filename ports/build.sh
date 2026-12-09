@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/common.sh"
 
-order=(musl toolchain rust-unwind ncurses vim tinycc)
+order=(musl toolchain ncurses vim tinycc)
 
 want=("$@")
 [ ${#want[@]} -eq 0 ] && want=("${order[@]}")

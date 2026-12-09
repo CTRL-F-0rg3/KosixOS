@@ -1,3 +1,4 @@
+#include "dev/devio.h"
 #include "arch.h"
 #include "console.h"
 #include "dev/usb.h"
@@ -45,6 +46,8 @@ struct trapframe *trap_dispatch(struct trapframe *tf) {
     if (irq == 0) {
       proc_tick();
       usb_poll();
+    } else {
+      irq_fire(irq);
     }
     pic_eoi(irq);
   } else {

@@ -1,0 +1,9 @@
+[package]
+name = "ttyd"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rt = { path = "../rt" }
+vise = { path = "../vise" }
+term = { path = "../term" }

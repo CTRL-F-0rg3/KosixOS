@@ -20,11 +20,12 @@ enum proc_cap {
   CAP_INPUT = 1u << 1,
   CAP_BLK = 1u << 2,
   CAP_POWER = 1u << 3,
+  CAP_DEV = 1u << 4,
 };
 
 enum proc_state { P_FREE = 0, P_READY, P_RUNNING, P_BLOCKED, P_ZOMBIE };
 
-enum proc_wait { W_NONE = 0, W_SLEEP, W_IPC_RECV, W_IPC_REPLY, W_INPUT, W_SCHEME_RECV, W_SCHEME_REPLY, W_CHILD };
+enum proc_wait { W_NONE = 0, W_SLEEP, W_IPC_RECV, W_IPC_REPLY, W_INPUT, W_SCHEME_RECV, W_SCHEME_REPLY, W_CHILD, W_IRQ };
 
 #define PROC_FD_MAX 64
 #define PROC_STDIO 3
@@ -32,6 +33,14 @@ enum proc_wait { W_NONE = 0, W_SLEEP, W_IPC_RECV, W_IPC_REPLY, W_INPUT, W_SCHEME
 struct proc_fd {
   bool used;
   uint16_t file;
+};
+
+#define PROC_SHM_MAX 32
+
+struct proc_shm {
+  uint16_t id;
+  uint64_t va;
+  uint64_t size;
 };
 
 struct spawn_args {
@@ -43,10 +52,12 @@ struct spawn_args {
 };
 
 typedef struct proc {
+  uint8_t fpu[512] __attribute__((aligned(16)));
   int pid;
   enum proc_state state;
   char name[16];
   uint32_t caps;
+  uint32_t vt_mask;
   uint64_t space;
   uint64_t kstack;
   uint64_t kstack_top;
@@ -65,6 +76,7 @@ typedef struct proc {
   bool poked;
   uint64_t fs_base;
   struct proc_fd fds[PROC_FD_MAX];
+  struct proc_shm shm[PROC_SHM_MAX];
   uint32_t sreq;
   bool sdone;
   int64_t sresult;

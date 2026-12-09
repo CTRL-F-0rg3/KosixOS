@@ -33,6 +33,24 @@ pub const INPUT_KEY: u8 = 1;
 pub const INPUT_REL: u8 = 2;
 pub const INPUT_ABS: u8 = 3;
 pub const INPUT_BTN: u8 = 4;
+pub const INPUT_VT: u8 = 5;
+
+pub const VT_FIRST: usize = 1;
+pub const VT_GRAPHICS: usize = 7;
+pub const VT_TEXT_MASK: u32 = 0x7e;
+
+pub fn vt_active() -> usize {
+    let r = call1(SYS_VT, 0);
+    if r > 0 { r as usize } else { VT_GRAPHICS }
+}
+
+pub fn vt_switch(vt: usize) -> bool {
+    call2(SYS_VT, 1, vt) == 0
+}
+
+pub fn vt_bind(mask: u32) -> bool {
+    call2(SYS_VT, 2, mask as usize) == 0
+}
 
 pub fn input_read(buf: &mut [InputEvent], timeout_ns: u64) -> usize {
     let r = call3(SYS_INPUT_READ, buf.as_mut_ptr() as usize, buf.len(), timeout_ns as usize);

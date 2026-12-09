@@ -6,8 +6,6 @@ edition = "2024"
 [dependencies]
 rt = { path = "../rt" }
 vise = { path = "../vise" }
-luaconf = { path = "../luaconf" }
+term = { path = "../term" }
+wire = { path = "../wire" }
 libm = "0.2"
-
-[build-dependencies]
-svgvec = { path = "../svgvec" }

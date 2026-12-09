@@ -1,0 +1,182 @@
+use alloc::vec::Vec;
+
+use crate::sys::*;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct PciDev {
+    pub bus: u8,
+    pub slot: u8,
+    pub func: u8,
+    pub irq: u8,
+    pub vendor: u16,
+    pub device: u16,
+    pub class: u8,
+    pub subclass: u8,
+    pub prog_if: u8,
+    pub revision: u8,
+    pub bar_io: u32,
+    pub bar: [u64; 6],
+    pub bar_size: [u64; 6],
+}
+
+impl PciDev {
+    pub fn bdf(&self) -> usize {
+        (self.bus as usize) << 8 | (self.slot as usize) << 3 | self.func as usize
+    }
+
+    pub fn is_io(&self, bar: usize) -> bool {
+        self.bar_io & (1 << bar) != 0
+    }
+
+    pub fn read(&self, off: u8) -> Option<u32> {
+        let r = call4(SYS_PCI_CFG, self.bdf(), off as usize, 0, 0);
+        (r >= 0).then_some(r as u32)
+    }
+
+    pub fn write(&self, off: u8, value: u32) -> bool {
+        call4(SYS_PCI_CFG, self.bdf(), off as usize, value as usize, 1) == 0
+    }
+
+    pub fn enable(&self, memory: bool, io: bool, bus_master: bool) {
+        let Some(cmd) = self.read(4) else { return };
+        let bits = (io as u32) | (memory as u32) << 1 | (bus_master as u32) << 2;
+        self.write(4, (cmd & 0xFFFF) | bits);
+    }
+
+    pub fn map(&self, bar: usize) -> Option<Mmio> {
+        let r = call2(SYS_DEV_MAP, self.bdf(), bar);
+        (r > 0).then(|| Mmio { base: r as usize, len: self.bar_size[bar] as usize })
+    }
+
+    pub fn capabilities(&self) -> Vec<(u8, u8)> {
+        let mut caps = Vec::new();
+        if self.read(4).is_none_or(|v| v & (1 << 20) == 0) {
+            return caps;
+        }
+        let mut ptr = self.read(0x34).map_or(0, |v| (v & 0xFC) as u8);
+        while ptr != 0 && caps.len() < 48 {
+            let Some(head) = self.read(ptr) else { break };
+            caps.push((ptr, head as u8));
+            ptr = ((head >> 8) & 0xFC) as u8;
+        }
+        caps
+    }
+
+    pub fn virtio_cap(&self, cfg_type: u8) -> Option<VirtioRegion> {
+        self.capabilities().into_iter().filter(|c| c.1 == PCI_CAP_VENDOR).find_map(|(ptr, _)| {
+            let head = self.read(ptr)?;
+            ((head >> 24) as u8 == cfg_type).then_some(())?;
+            Some(VirtioRegion { bar: (self.read(ptr + 4)? & 0xFF) as usize, offset: self.read(ptr + 8)? as usize, len: self.read(ptr + 12)? as usize })
+        })
+    }
+
+    pub fn location(&self) -> alloc::string::String {
+        alloc::format!("{:02x}:{:02x}.{}", self.bus, self.slot, self.func)
+    }
+}
+
+pub const PCI_CAP_VENDOR: u8 = 0x09;
+pub const VIRTIO_COMMON_CFG: u8 = 1;
+pub const VIRTIO_NOTIFY_CFG: u8 = 2;
+pub const VIRTIO_ISR_CFG: u8 = 3;
+pub const VIRTIO_DEVICE_CFG: u8 = 4;
+
+#[derive(Clone, Copy, Debug)]
+pub struct VirtioRegion {
+    pub bar: usize,
+    pub offset: usize,
+    pub len: usize,
+}
+
+pub fn pci_devices() -> Vec<PciDev> {
+    let mut buf = alloc::vec![PciDev::default(); 64];
+    let r = call2(SYS_PCI_LIST, buf.as_mut_ptr() as usize, buf.len());
+    buf.truncate(if r > 0 { (r as usize).min(64) } else { 0 });
+    buf
+}
+
+pub struct Mmio {
+    pub base: usize,
+    pub len: usize,
+}
+
+impl Mmio {
+    pub fn read8(&self, off: usize) -> u8 {
+        if off >= self.len {
+            return 0xFF;
+        }
+        unsafe { core::ptr::read_volatile((self.base + off) as *const u8) }
+    }
+
+    pub fn read16(&self, off: usize) -> u16 {
+        if off + 2 > self.len {
+            return 0xFFFF;
+        }
+        unsafe { core::ptr::read_volatile((self.base + off) as *const u16) }
+    }
+
+    pub fn read32(&self, off: usize) -> u32 {
+        if off + 4 > self.len {
+            return 0xFFFF_FFFF;
+        }
+        unsafe { core::ptr::read_volatile((self.base + off) as *const u32) }
+    }
+
+    pub fn write16(&self, off: usize, v: u16) {
+        if off + 2 <= self.len {
+            unsafe { core::ptr::write_volatile((self.base + off) as *mut u16, v) }
+        }
+    }
+
+    pub fn write32(&self, off: usize, v: u32) {
+        if off + 4 <= self.len {
+            unsafe { core::ptr::write_volatile((self.base + off) as *mut u32, v) }
+        }
+    }
+
+    pub fn bytes(&self, off: usize, len: usize) -> Vec<u8> {
+        (off..off + len).map(|i| self.read8(i)).collect()
+    }
+}
+
+pub fn inb(port: u16) -> u8 {
+    call3(SYS_PIO, 0, port as usize, 0) as u8
+}
+
+pub fn inw(port: u16) -> u16 {
+    call3(SYS_PIO, 1, port as usize, 0) as u16
+}
+
+pub fn inl(port: u16) -> u32 {
+    call3(SYS_PIO, 2, port as usize, 0) as u32
+}
+
+pub fn outb(port: u16, v: u8) {
+    call3(SYS_PIO, 3, port as usize, v as usize);
+}
+
+pub fn outw(port: u16, v: u16) {
+    call3(SYS_PIO, 4, port as usize, v as usize);
+}
+
+pub fn outl(port: u16, v: u32) {
+    call3(SYS_PIO, 5, port as usize, v as usize);
+}
+
+pub fn irq_claim(irq: u8) -> bool {
+    call2(SYS_IRQ, 0, irq as usize) == 0
+}
+
+pub fn irq_release(irq: u8) {
+    call2(SYS_IRQ, 2, irq as usize);
+}
+
+pub fn irq_wait(mask: u32, timeout_ns: u64) -> u32 {
+    let r = call3(SYS_IRQ, 1, mask as usize, timeout_ns as usize);
+    if r > 0 { r as u32 } else { 0 }
+}
+
+pub fn input_push(kind: u8, code: u16, value: i32) -> bool {
+    call3(SYS_INPUT_PUSH, kind as usize, code as usize, value as u32 as usize) == 0
+}

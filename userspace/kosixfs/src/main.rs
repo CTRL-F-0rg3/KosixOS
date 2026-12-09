@@ -87,6 +87,11 @@ fn main() {
     put_tree(&mut fs, Path::new(&args[3]), "/");
     for pair in &args[4..] {
         let (host, target) = pair.split_once('=').unwrap_or_else(|| fail(format!("zły argument: {pair}")));
+        if Path::new(host).is_dir() {
+            ensure_dir(&mut fs, target);
+            put_tree(&mut fs, Path::new(host), target);
+            continue;
+        }
         if let Some((dir, _)) = target.rsplit_once('/') {
             ensure_dir(&mut fs, dir);
         }

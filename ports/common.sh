@@ -21,7 +21,7 @@ fetch() {
 	mkdir -p "$SRC"
 	if [ ! -f "$file" ]; then
 		log "pobieranie $url"
-		curl -fL --retry 3 -o "$file.part" "$url"
+		curl -fsSL --retry 3 -o "$file.part" "$url"
 		mv "$file.part" "$file"
 	fi
 	if ! echo "$sum  $file" | sha256sum -c --quiet -; then
