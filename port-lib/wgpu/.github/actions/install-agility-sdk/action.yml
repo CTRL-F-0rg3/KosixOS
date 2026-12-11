@@ -1,0 +1,17 @@
+name: "Install Agility SDK"
+description: "Install the D3D12 Agility SDK and export its environment variables"
+runs:
+  using: "composite"
+  steps:
+    - shell: bash
+      # NOTE: We ignore the `github-env` lint because we trust:
+      #
+      # - Our `install-agility-sdk` task's output
+      # - Otherwise, `WGPU_DX12_AGILITY_SDK_REQUIRE` is a fixed environment variable that is easy
+      #   to audit.
+      run: | # zizmor: ignore[github-env]
+        set -e
+
+        vars=$(cargo xtask install-agility-sdk)
+        # `deno_webgpu` reads the same options with a `DENO_WEBGPU_` prefix, so export both.
+        printf '%s\nWGPU_DX12_AGILITY_SDK_REQUIRE=1\n' "$vars" | sed 'p; s/^WGPU_/DENO_WEBGPU_/' >> "$GITHUB_ENV"
