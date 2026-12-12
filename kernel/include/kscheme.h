@@ -36,6 +36,10 @@ struct scheme_packet {
   uint64_t arg0;
   uint64_t arg1;
   uint64_t len;
+  uint32_t uid;
+  uint32_t gid;
+  uint32_t ngroups;
+  uint32_t groups[CRED_GROUPS];
 };
 
 kret_t scheme_create(const char *name, size_t len, int owner);

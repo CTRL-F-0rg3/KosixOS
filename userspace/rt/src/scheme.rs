@@ -2,6 +2,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::cred::Cred;
 use crate::fs::{Error, Result, Stat};
 use crate::sys::*;
 
@@ -31,6 +32,33 @@ pub struct Packet {
     pub arg0: u64,
     pub arg1: u64,
     pub len: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub ngroups: u32,
+    pub groups: [u32; crate::cred::GROUPS],
+}
+
+impl Packet {
+    pub fn cred(&self) -> Cred {
+        Cred { uid: self.uid, gid: self.gid, ngroups: self.ngroups, groups: self.groups }
+    }
+}
+
+struct CallerCell(core::cell::UnsafeCell<(usize, Cred)>);
+
+unsafe impl Sync for CallerCell {}
+
+static CALLER: CallerCell = CallerCell(core::cell::UnsafeCell::new((0, Cred { uid: 0, gid: 0, ngroups: 0, groups: [0; crate::cred::GROUPS] })));
+
+/// Pid and credentials of the client whose request `Server` is dispatching.
+/// Requests the kernel makes on its own behalf (closing a dropped file) come
+/// from pid 0 with root credentials.
+pub fn caller() -> (usize, Cred) {
+    unsafe { *CALLER.0.get() }
+}
+
+fn set_caller(pkt: &Packet) {
+    unsafe { *CALLER.0.get() = (pkt.pid as usize, pkt.cred()) }
 }
 
 pub trait Scheme {
@@ -89,7 +117,12 @@ pub fn recv(scheme: u64, pkt: &mut Packet, buf: &mut [u8], nonblock: bool) -> is
 }
 
 pub fn reply(id: u64, result: isize, data: &[u8]) {
-    call4(SYS_SCHEME_REPLY, id as usize, result as usize, data.as_ptr() as usize, data.len());
+    deliver(id, result, data);
+}
+
+/// Answers a request; false when its sender is gone and nothing was delivered.
+pub fn deliver(id: u64, result: isize, data: &[u8]) -> bool {
+    call4(SYS_SCHEME_REPLY, id as usize, result as usize, data.as_ptr() as usize, data.len()) >= 0
 }
 
 pub fn handle_fd(scheme: u64, handle: usize) -> Result<usize> {
@@ -159,23 +192,32 @@ impl Server {
 
     pub fn serve(&mut self, schemes: &mut [(&str, &mut dyn Scheme)]) -> ! {
         loop {
-            let mut pkt = Packet::default();
-            let r = recv(0, &mut pkt, &mut self.buf, false);
-            if r < 0 {
+            if !self.serve_once(schemes, false) {
                 crate::time::sleep_ms(10);
-                continue;
-            }
-            let name = self.names.iter().find(|n| n.0 == pkt.scheme).map(|n| n.1.as_str()).unwrap_or("");
-            let Some((_, scheme)) = schemes.iter_mut().find(|s| s.0 == name) else {
-                reply(pkt.id, Error::NoScheme.code(), &[]);
-                continue;
-            };
-            let len = (pkt.len as usize).min(self.buf.len());
-            let (result, out_len) = dispatch(&mut **scheme, &pkt, &mut self.buf[..len], &mut self.out);
-            if pkt.pid != 0 || pkt.op != OP_CLOSE {
-                reply(pkt.id, result, &self.out[..out_len]);
             }
         }
+    }
+
+    /// Handles at most one request. With `nonblock` it returns `false` right
+    /// away when nothing is queued, so a daemon can interleave its own work.
+    pub fn serve_once(&mut self, schemes: &mut [(&str, &mut dyn Scheme)], nonblock: bool) -> bool {
+        let mut pkt = Packet::default();
+        let r = recv(0, &mut pkt, &mut self.buf, nonblock);
+        if r < 0 {
+            return false;
+        }
+        let name = self.names.iter().find(|n| n.0 == pkt.scheme).map(|n| n.1.as_str()).unwrap_or("");
+        let Some((_, scheme)) = schemes.iter_mut().find(|s| s.0 == name) else {
+            reply(pkt.id, Error::NoScheme.code(), &[]);
+            return true;
+        };
+        let len = (pkt.len as usize).min(self.buf.len());
+        set_caller(&pkt);
+        let (result, out_len) = dispatch(&mut **scheme, &pkt, &mut self.buf[..len], &mut self.out);
+        if pkt.pid != 0 || pkt.op != OP_CLOSE {
+            reply(pkt.id, result, &self.out[..out_len]);
+        }
+        true
     }
 }
 
@@ -186,17 +228,32 @@ fn code<T>(r: Result<T>, f: impl FnOnce(T) -> isize) -> isize {
     }
 }
 
+/// arg1 of a read or write: arg0 is the offset to use for this request only.
+pub const AT_OFFSET: u64 = 1;
+
+fn at_offset<T>(s: &mut dyn Scheme, id: usize, offset: u64, io: impl FnOnce(&mut dyn Scheme) -> Result<T>) -> Result<T> {
+    let saved = s.seek(id, 0, crate::fs::SEEK_CUR)?;
+    s.seek(id, offset as i64, crate::fs::SEEK_SET)?;
+    let result = io(s);
+    s.seek(id, saved as i64, crate::fs::SEEK_SET)?;
+    result
+}
+
 fn dispatch(s: &mut dyn Scheme, pkt: &Packet, data: &mut [u8], out: &mut [u8]) -> (isize, usize) {
     let id = pkt.handle as usize;
+    let positional = pkt.arg1 == AT_OFFSET;
     match pkt.op {
         OP_OPEN => (code(text(data).and_then(|p| s.open(p, pkt.arg0 as usize, pkt.pid as usize)), |h| h as isize), 0),
         OP_READ => {
             let want = (pkt.len as usize).min(out.len());
-            match s.read(id, &mut out[..want]) {
+            let buf = &mut out[..want];
+            let result = if positional { at_offset(s, id, pkt.arg0, |s| s.read(id, buf)) } else { s.read(id, buf) };
+            match result {
                 Ok(n) => (n as isize, n),
                 Err(e) => (e.code(), 0),
             }
         }
+        OP_WRITE if positional => (code(at_offset(s, id, pkt.arg0, |s| s.write(id, data)), |n| n as isize), 0),
         OP_WRITE => (code(s.write(id, data), |n| n as isize), 0),
         OP_TRUNCATE => (code(s.truncate(id, pkt.arg0), |_| 0), 0),
         OP_CALL => {
@@ -248,4 +305,68 @@ pub fn normalize(path: &str) -> String {
     let mut out = String::from("/");
     out.push_str(&parts.join("/"));
     out
+}
+
+#[derive(Default)]
+pub struct Tree {
+    files: alloc::collections::BTreeMap<String, Vec<u8>>,
+    handles: Handles<(String, Vec<u8>, usize)>,
+}
+
+impl Tree {
+    pub fn set(&mut self, name: &str, data: impl Into<Vec<u8>>) {
+        self.files.insert(name.into(), data.into());
+    }
+
+    fn listing(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for name in self.files.keys() {
+            out.extend_from_slice(name.as_bytes());
+            out.push(b'\n');
+        }
+        out
+    }
+}
+
+impl Scheme for Tree {
+    fn open(&mut self, path: &str, flags: usize, _pid: usize) -> Result<usize> {
+        if flags & crate::fs::O_WRITE != 0 {
+            return Err(Error::ReadOnly);
+        }
+        let name = String::from(normalize(path).trim_start_matches('/'));
+        let data = if name.is_empty() { self.listing() } else { self.files.get(&name).cloned().ok_or(Error::NotFound)? };
+        Ok(self.handles.insert((name, data, 0)))
+    }
+
+    fn read(&mut self, id: usize, buf: &mut [u8]) -> Result<usize> {
+        let (_, data, pos) = self.handles.get(id)?;
+        let start = (*pos).min(data.len());
+        let n = buf.len().min(data.len() - start);
+        buf[..n].copy_from_slice(&data[start..start + n]);
+        *pos += n;
+        Ok(n)
+    }
+
+    fn seek(&mut self, id: usize, offset: i64, whence: usize) -> Result<u64> {
+        let (_, data, pos) = self.handles.get(id)?;
+        let base = match whence {
+            crate::fs::SEEK_SET => 0,
+            crate::fs::SEEK_CUR => *pos as i64,
+            crate::fs::SEEK_END => data.len() as i64,
+            _ => return Err(Error::Invalid),
+        };
+        let target = base.checked_add(offset).filter(|t| *t >= 0).ok_or(Error::Invalid)?;
+        *pos = target as usize;
+        Ok(target as u64)
+    }
+
+    fn close(&mut self, id: usize) -> Result<()> {
+        self.handles.remove(id).map(|_| ())
+    }
+
+    fn fstat(&mut self, id: usize) -> Result<Stat> {
+        let (name, data, _) = self.handles.get(id)?;
+        let kind = if name.is_empty() { crate::fs::KIND_DIR } else { crate::fs::KIND_FILE };
+        Ok(Stat { kind, mode: 0o444, size: data.len() as u64, nlink: 1, ..Stat::default() })
+    }
 }

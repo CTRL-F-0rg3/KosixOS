@@ -1,11 +1,10 @@
 use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use vise::Rect;
 use vise::anim::{ease_out_cubic, progress};
-
-use crate::apps::{App, AppKind};
 
 pub const TITLE_H: i32 = 38;
 pub const WORKSPACES: usize = 4;
@@ -30,7 +29,10 @@ fn ms(duration: u64) -> u64 {
 
 pub struct Window {
     pub id: WinId,
-    pub app: Box<dyn App>,
+    pub owner: u64,
+    pub title: String,
+    pub size: (i32, i32),
+    pub min: (i32, i32),
     pub workspace: usize,
     pub floating: bool,
     pub maximized: bool,
@@ -55,10 +57,6 @@ impl Window {
 
     pub fn content(&self) -> Rect {
         Rect::new(self.rect.x, self.rect.y + TITLE_H, self.rect.w, self.rect.h - TITLE_H)
-    }
-
-    pub fn title_bar(&self) -> Rect {
-        Rect::new(self.rect.x, self.rect.y, self.rect.w, TITLE_H)
     }
 
     pub fn buttons(&self) -> [(i32, i32); 3] {
@@ -259,13 +257,12 @@ pub struct Wm {
     pub current: usize,
     pub area: Rect,
     pub gap: i32,
-    next_id: WinId,
 }
 
 impl Wm {
     pub fn new(area: Rect, gap: i32, tiling: bool) -> Self {
         let workspaces = (0..WORKSPACES).map(|_| Workspace { tiling, tree: None }).collect();
-        Wm { windows: Vec::new(), order: Vec::new(), workspaces, current: 0, area, gap, next_id: 1 }
+        Wm { windows: Vec::new(), order: Vec::new(), workspaces, current: 0, area, gap }
     }
 
     pub fn get(&self, id: WinId) -> Option<&Window> {
@@ -315,15 +312,16 @@ impl Wm {
         Rect::new(x.clamp(self.area.x, self.area.right() - w), y.clamp(self.area.y, self.area.bottom() - h), w, h)
     }
 
-    pub fn open(&mut self, app: Box<dyn App>, now: u64) -> WinId {
-        let id = self.next_id;
-        self.next_id += 1;
-        let rect = self.cascade_rect(app.default_size());
+    pub fn open(&mut self, id: WinId, owner: u64, size: (i32, i32), min: (i32, i32), now: u64) -> WinId {
+        let rect = self.cascade_rect(size);
         let focused = self.focused();
         let start = rect.inset(rect.w.min(rect.h) / 28);
         self.windows.push(Window {
             id,
-            app,
+            owner,
+            title: String::new(),
+            size,
+            min,
             workspace: self.current,
             floating: false,
             maximized: false,
@@ -585,7 +583,7 @@ impl Wm {
             Dir::Left => Some(Rect::new(a.x, a.y, half_w, a.h)),
             Dir::Right => Some(Rect::new(a.right() - half_w, a.y, half_w, a.h)),
             Dir::Up => None,
-            Dir::Down => self.get(id).map(|w| self.cascade_rect(w.app.default_size())),
+            Dir::Down => self.get(id).map(|w| self.cascade_rect(w.size)),
         };
         if let Some(w) = self.get_mut(id) {
             match target {
@@ -643,10 +641,6 @@ impl Wm {
 
     pub fn tile_at(&self, x: i32, y: i32, except: WinId) -> Option<(WinId, Rect)> {
         self.tile_layout().0.into_iter().find(|(id, r)| *id != except && r.contains(x, y))
-    }
-
-    pub fn running(&self, kind: AppKind) -> Vec<WinId> {
-        self.windows.iter().filter(|w| w.closing.is_none() && w.app.kind() == kind).map(|w| w.id).collect()
     }
 
     pub fn set_area(&mut self, area: Rect, gap: i32, now: u64) {

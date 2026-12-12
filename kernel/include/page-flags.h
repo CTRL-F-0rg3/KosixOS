@@ -1,7 +1,12 @@
-#ifndef page-flags_H
-#define page-flags_H
+#ifndef KOSIX_PAGE_FLAGS_H
+#define KOSIX_PAGE_FLAGS_H
 
-struct page-flags {
- arg,
-}
-#endif 
+enum pageflags {
+  PG_locked = 0,
+  PG_dirty,
+  PG_reserved,
+  PG_owned,
+  PG_mmio,
+};
+
+#endif

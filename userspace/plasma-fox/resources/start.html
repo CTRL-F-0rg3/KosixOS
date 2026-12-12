@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<title>Nowa karta</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: "Noto Sans", sans-serif;
+    color: #ece8ff;
+    background: radial-gradient(circle at 20% 15%, #3b1d6e 0%, transparent 45%),
+                radial-gradient(circle at 85% 80%, #0e3b4a 0%, transparent 50%),
+                linear-gradient(160deg, #120b24, #07060f);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+  }
+  h1 { font-size: 44px; margin: 0 0 6px; letter-spacing: 1px; }
+  h1 span { background: linear-gradient(90deg, #ff4fd8, #ff8a1f); -webkit-background-clip: text; color: transparent; }
+  p.tag { margin: 0 0 32px; color: #a79fc8; }
+  form { display: flex; width: min(620px, 86vw); }
+  input[type=text] {
+    flex: 1; font-size: 17px; padding: 14px 20px; border-radius: 28px 0 0 28px;
+    border: 1px solid #5b4a99; border-right: none; background: #1c1630; color: #fff; outline: none;
+  }
+  button {
+    font-size: 16px; padding: 0 24px; border-radius: 0 28px 28px 0; border: none; cursor: pointer;
+    background: linear-gradient(135deg, #ff4fd8, #6a2cff); color: #fff;
+  }
+  .links { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 40px; justify-content: center; }
+  .links a {
+    display: block; width: 120px; padding: 16px 8px; text-align: center; text-decoration: none;
+    color: #ece8ff; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 16px;
+  }
+  .links a:hover { background: rgba(255,255,255,0.14); }
+  footer { position: fixed; bottom: 14px; font-size: 12px; color: #6f6890; }
+</style>
+</head>
+<body>
+  <h1><span>Plasma Fox</span></h1>
+  <p class="tag">Przeglądarka KosixOS na silniku Servo</p>
+  <form action="https://html.duckduckgo.com/html/" method="get">
+    <input type="text" name="q" placeholder="Szukaj w sieci…" autofocus>
+    <button type="submit">Szukaj</button>
+  </form>
+  <div class="links">
+    <a href="https://servo.org">Servo</a>
+    <a href="https://example.com">Example</a>
+    <a href="https://pl.wikipedia.org">Wikipedia</a>
+    <a href="https://codeberg.org">Codeberg</a>
+    <a href="https://news.ycombinator.com">Hacker News</a>
+  </div>
+  <footer>Ctrl+T nowa karta · Ctrl+W zamknij kartę · Ctrl+L pasek adresu · Ctrl+R odśwież</footer>
+</body>
+</html>

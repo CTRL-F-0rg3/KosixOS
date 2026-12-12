@@ -1,5 +1,9 @@
 #include "console.h"
+#include "smp.h"
+#include "fbcon.h"
 #include "x86.h"
+#include "kstring.h"
+#include "ksyms.h"
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -7,6 +11,16 @@
 #define COM1 0x3F8
 
 static bool g_ready;
+
+/* Everything printed since boot (kernel and userspace debug output), so
+   it can be read back with dmesg and shown when something crashes. */
+#define KLOG_SIZE (128 * 1024)
+static char g_klog[KLOG_SIZE];
+static uint64_t g_klog_pos;
+
+/* While set, vprint formats into this buffer instead of the console. */
+static char *g_cap;
+static size_t g_cap_len, g_cap_max;
 
 void console_init(void) {
   outb(COM1 + 1, 0x00);
@@ -20,6 +34,12 @@ void console_init(void) {
 }
 
 static void put(char c) {
+  if (g_cap != NULL) {
+    if (c != '\r' && g_cap_len + 1 < g_cap_max) g_cap[g_cap_len++] = c;
+    return;
+  }
+  if (c != '\r') g_klog[g_klog_pos++ % KLOG_SIZE] = c;
+  fbcon_putc(c);
   if (!g_ready) return;
   for (int i = 0; i < 100000 && (inb(COM1 + 5) & 0x20) == 0; i++) cpu_relax();
   outb(COM1, (uint8_t)c);
@@ -55,6 +75,11 @@ static void vprint(const char *fmt, va_list ap) {
     fmt++;
     char pad = ' ';
     int width = 0;
+    bool left = false;
+    if (*fmt == '-') {
+      left = true;
+      fmt++;
+    }
     if (*fmt == '0') {
       pad = '0';
       fmt++;
@@ -85,7 +110,11 @@ static void vprint(const char *fmt, va_list ap) {
       case 's': {
         const char *s = va_arg(ap, const char *);
         if (s == 0) s = "(null)";
+        int n = 0;
+        while (s[n]) n++;
+        for (int i = n; !left && i < width; i++) put(' ');
         while (*s) put(*s++);
+        for (int i = n; left && i < width; i++) put(' ');
         break;
       }
       case 'c':
@@ -111,13 +140,78 @@ void kprintf(const char *fmt, ...) {
   irq_restore(f);
 }
 
-void panic(const char *fmt, ...) {
-  __asm__ volatile("cli");
-  kprintf("\n[panic] ");
+size_t ksnprintf(char *buf, size_t max, const char *fmt, ...) {
+  if (max == 0) return 0;
+  uint64_t f = irq_save();
+  g_cap = buf;
+  g_cap_len = 0;
+  g_cap_max = max;
   va_list ap;
   va_start(ap, fmt);
   vprint(fmt, ap);
   va_end(ap);
-  kprintf("\n");
+  size_t n = g_cap_len;
+  buf[n] = 0;
+  g_cap = NULL;
+  irq_restore(f);
+  return n;
+}
+
+size_t klog_read(char *dst, size_t max) {
+  uint64_t f = irq_save();
+  uint64_t avail = g_klog_pos < KLOG_SIZE ? g_klog_pos : KLOG_SIZE;
+  if (max > avail) max = avail;
+  uint64_t start = g_klog_pos - max;
+  for (size_t i = 0; i < max; i++) dst[i] = g_klog[(start + i) % KLOG_SIZE];
+  irq_restore(f);
+  return max;
+}
+
+size_t klog_tail(char *dst, size_t max, unsigned lines) {
+  if (max == 0) return 0;
+  size_t n = klog_read(dst, max - 1);
+  size_t start = n;
+  unsigned seen = 0;
+  /* skip the trailing newline, then walk back over `lines` line breaks */
+  if (start > 0 && dst[start - 1] == '\n') start--;
+  while (start > 0) {
+    if (dst[start - 1] == '\n' && ++seen == lines) break;
+    start--;
+  }
+  /* a cut in the middle of a UTF-8 sequence */
+  while (start < n && ((uint8_t)dst[start] & 0xC0) == 0x80) start++;
+  memmove(dst, dst + start, n - start);
+  dst[n - start] = 0;
+  return n - start;
+}
+
+static volatile int g_panicking;
+
+void panic_begin(void) {
+  __asm__ volatile("cli");
+  /* a second CPU (or a fault inside the panic itself) just stops */
+  if (__atomic_exchange_n(&g_panicking, 1, __ATOMIC_SEQ_CST)) {
+    for (;;) __asm__ volatile("cli; hlt");
+  }
+  g_cap = NULL;
+  smp_halt_others();
+  fbcon_panic_screen();
+  kprintf("\n================ KERNEL PANIC - jądro KosixOS zatrzymane ================\n");
+}
+
+__attribute__((noreturn)) void panic_end(void) {
+  kprintf("\nSystem zatrzymany. Zrób zdjęcie całego ekranu i uruchom ponownie (przytrzymaj zasilanie).\n");
   for (;;) __asm__ volatile("cli; hlt");
+}
+
+void panic(const char *fmt, ...) {
+  panic_begin();
+  kprintf("Powód: ");
+  va_list ap;
+  va_start(ap, fmt);
+  vprint(fmt, ap);
+  va_end(ap);
+  kprintf("\nCPU %u, proces: %s\n", cpu_index(), panic_proc_name());
+  backtrace((uint64_t)__builtin_frame_address(0), 0, 0);
+  panic_end();
 }

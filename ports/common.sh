@@ -21,7 +21,7 @@ fetch() {
 	mkdir -p "$SRC"
 	if [ ! -f "$file" ]; then
 		log "pobieranie $url"
-		curl -fL --retry 3 -o "$file.part" "$url"
+		curl -fsSL --retry 3 -o "$file.part" "$url"
 		mv "$file.part" "$file"
 	fi
 	if ! echo "$sum  $file" | sha256sum -c --quiet -; then
@@ -61,6 +61,26 @@ cross_env() {
 	export STRIP=strip
 	export PKG_CONFIG=false
 	export CFLAGS="-O2 -pipe"
+}
+
+cross_cmake() {
+	local src=$1 dir=$2
+	shift 2
+	cmake -S "$src" -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_TOOLCHAIN_FILE="$TOOLS/lib/kosix.cmake" "$@" >/dev/null
+	cmake --build "$dir" >/dev/null
+	DESTDIR="$SYSROOT" cmake --install "$dir" >/dev/null
+}
+
+compile_archive() {
+	local archive=$1 objdir=$2
+	shift 2
+	mkdir -p "$objdir"
+	local file
+	for file in "$@"; do
+		$CC $CFLAGS -c "$file" -o "$objdir/$(basename "${file%.c}").o"
+	done
+	ar rcs "$archive" "$objdir"/*.o
 }
 
 stamp() {

@@ -13,7 +13,9 @@ build() {
 		"$src"/src/signal/x86_64/restore.s
 	overlay musl "$src"
 	cd "$src"
-	CC=gcc AR=ar RANLIB=ranlib CFLAGS="-O2 -pipe -fno-stack-protector" ./configure --prefix=/usr --target=x86_64 --disable-shared --disable-wrapper >/dev/null
+	CC=gcc AR=ar RANLIB=ranlib CFLAGS="-O2 -pipe -fno-stack-protector" ./configure --prefix=/usr --syslibdir=/lib --target=x86_64 --enable-shared --disable-wrapper >/dev/null
 	make -j"$JOBS" >/dev/null
 	make DESTDIR="$SYSROOT" install >/dev/null
+	install -Dm755 lib/libc.so "$ROOT/build/root/lib/ld-musl-x86_64.so.1"
+	install -Dm755 lib/libc.so "$ROOT/build/root/usr/lib/libc.so"
 }

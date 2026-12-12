@@ -1,8 +1,11 @@
+#include "dev/devio.h"
 #include "arch.h"
 #include "console.h"
-#include "dev/usb.h"
+#include "ksyms.h"
 #include "mm/vmm.h"
 #include "proc.h"
+#include "fault.h"
+#include "smp.h"
 #include "x86.h"
 
 static const char *const g_names[32] = {
@@ -14,41 +17,62 @@ static const char *const g_names[32] = {
     "reserved", "reserved", "reserved", "reserved", "hypervisor injection",
     "vmm communication", "security", "reserved"};
 
-static void dump(const struct trapframe *tf) {
-  kprintf("  rip=%p cs=%lx rflags=%lx rsp=%p err=%lx cr2=%p\n", (void *)tf->rip, tf->cs, tf->rflags,
-          (void *)tf->rsp, tf->err, (void *)read_cr2());
-  kprintf("  rax=%p rbx=%p rcx=%p rdx=%p\n", (void *)tf->rax, (void *)tf->rbx, (void *)tf->rcx,
-          (void *)tf->rdx);
-  kprintf("  rsi=%p rdi=%p rbp=%p\n", (void *)tf->rsi, (void *)tf->rdi, (void *)tf->rbp);
-}
-
 static void exception(struct trapframe *tf) {
   proc_t *p = proc_current();
   bool user = (tf->cs & 3) == 3;
   bool user_fault = tf->vec == 14 && read_cr2() < USER_SPACE_END && p->space != vmm_kernel_space();
+  bool not_present = (tf->err & 1) == 0;
+  if (user_fault && not_present && vmm_fault_in(p->space, read_cr2())) return;
+  if (user && fault_deliver(tf, tf->vec == TRAP_PAGE_FAULT ? read_cr2() : tf->rip)) return;
   if (user || user_fault) {
-    kprintf("[trap] %s in %s pid=%d\n", g_names[tf->vec], p->name, p->pid);
-    dump(tf);
+    crash_process(p, tf, g_names[tf->vec], 0);
     proc_kill_current(-(int)tf->vec - 1);
     return;
   }
-  kprintf("[trap] kernel %s\n", g_names[tf->vec]);
-  dump(tf);
-  panic("unrecoverable kernel exception");
+  crash_kernel(tf, g_names[tf->vec]);
 }
 
 struct trapframe *trap_dispatch(struct trapframe *tf) {
-  if (tf->vec == TRAP_SYSCALL) {
+  uint64_t vec = tf->vec;
+  /* TLB shootdowns and NMIs must not wait for the BKL: the CPU that sent
+     them may be holding it. */
+  if (vec == 2 || vec == VEC_TLB || vec == VEC_HALT) {
+    smp_handle_ipi(vec);
+    this_cpu()->trap_nolock++;
+    return tf;
+  }
+  bkl_lock();
+  proc_t *cur = proc_current();
+  if (cur->state == P_ZOMBIE && (vec == TRAP_SYSCALL || vec < 32)) {
+    /* Killed from another CPU while it was entering the kernel. */
+    return proc_schedule(tf);
+  }
+  if (vec == TRAP_SYSCALL) {
     syscall_dispatch(tf);
-  } else if (tf->vec >= IRQ_BASE && tf->vec < IRQ_BASE + 16) {
-    unsigned irq = (unsigned)(tf->vec - IRQ_BASE);
-    if (irq == 0) {
+  } else if (vec == VEC_TIMER) {
+    proc_tick();
+    apic_eoi();
+  } else if (vec >= IRQ_BASE && vec < IRQ_BASE + IRQ_LINES) {
+    unsigned irq = (unsigned)(vec - IRQ_BASE);
+    if (irq == 0 && !apic_active()) {
       proc_tick();
-      usb_poll();
+    } else if ((irq == 7 || irq == 15) && !apic_active() && irq_spurious(irq)) {
+      return proc_schedule(tf);
+    } else {
+      irq_fire(irq);
     }
-    pic_eoi(irq);
-  } else {
+    irq_line_eoi(irq);
+  } else if (vec == VEC_YIELD) {
+    proc_request_resched();
+  } else if (vec == VEC_RESCHED) {
+    sched_set_need_resched();
+    apic_eoi();
+  } else if (vec == VEC_SPURIOUS) {
+    return tf;
+  } else if (vec < 32) {
     exception(tf);
+  } else {
+    apic_eoi();
   }
   return proc_schedule(tf);
 }

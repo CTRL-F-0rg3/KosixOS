@@ -2,12 +2,11 @@
 name = "loom"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-3.0-only"
 
 [dependencies]
 rt = { path = "../rt" }
 vise = { path = "../vise" }
-luaconf = { path = "../luaconf" }
+term = { path = "../term" }
+wire = { path = "../wire" }
 libm = "0.2"
-
-[build-dependencies]
-svgvec = { path = "../svgvec" }

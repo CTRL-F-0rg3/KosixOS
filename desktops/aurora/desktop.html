@@ -1,0 +1,91 @@
+<desktop wallpaper="nebula: 3" workspaces="4">
+
+  <!-- GÓRNY PASEK: WSKAŹNIK RAM ODSUNIĘTY OD ŚRODKA -->
+  <panel id="top">
+    <row class="side">
+      <button class="launch" onclick="toggle('launcher')" tooltip="Aplikacje">
+        <icon name="apps"/>
+      </button>
+      <workspaces labels="true"/>
+      <spacer/>
+      <title/>
+    </row>
+
+    <row class="center-group">
+      <button class="clock" onclick="toggle('calendar')">
+        <clock format="%H:%M"/>
+        <date/>
+      </button>
+      <spacer/>
+      <row class="mem-pill" tooltip="RAM {mem_used}/{mem_total} MB • Uptime {uptime()}">
+        <icon name="monitor"/>
+        <progress class="mem-bar" value="mem_percent" max="100"/>
+        <text class="mono">{mem_percent}%</text>
+      </row>
+    </row>
+
+    <row class="side tray">
+      <spacer/>
+      <button class="tray" onclick="toggle('quick')" checked="is_open('quick')" tooltip="Szybkie ustawienia">
+        <icon name="settings"/>
+      </button>
+      <button class="tray" onclick="toggle('power')" checked="is_open('power')" tooltip="Zasilanie">
+        <icon name="power"/>
+      </button>
+    </row>
+  </panel>
+
+  <!-- KOMPAKTOWY, ANIMOWANY DOCK PO PRAWEJ STRONIE -->
+  <dock edge="right" tile="36" magnify="16"/>
+
+  <!-- WYSKAKUJĄCE OKNA (POPUPS) -->
+  <popup id="quick">
+    <text class="heading">Szybkie ustawienia</text>
+
+    <row class="setting">
+      <text>Tryb ciemny</text>
+      <spacer/>
+      <toggle bind="dark" onchange="set_dark(dark)"/>
+    </row>
+
+    <row class="setting">
+      <text>Głośność</text>
+      <spacer/>
+      <text class="mono">{volume}%</text>
+    </row>
+    <slider bind="volume" min="0" max="100"/>
+
+    <text class="label">Kolor akcentu</text>
+    <row class="swatches">
+      <button class="swatch violet" checked="accent == '#8b5cf6'" onclick="pick('#8b5cf6')"/>
+      <button class="swatch coral" checked="accent == '#ff7a59'" onclick="pick('#ff7a59')"/>
+      <button class="swatch teal" checked="accent == '#14b8a6'" onclick="pick('#14b8a6')"/>
+      <button class="swatch sky" checked="accent == '#3b82f6'" onclick="pick('#3b82f6')"/>
+      <button class="swatch rose" checked="accent == '#f43f5e'" onclick="pick('#f43f5e')"/>
+    </row>
+
+    <button class="primary" onclick="next_wallpaper()">
+      <icon name="image"/>
+      <text>Zmień tapetę</text>
+    </button>
+  </popup>
+
+  <popup id="power">
+    <button class="item" onclick="power('reboot')">
+      <icon name="chevron-right"/>
+      <text>Uruchom ponownie</text>
+    </button>
+    <button class="item danger" onclick="power('poweroff')">
+      <icon name="power"/>
+      <text>Wyłącz system</text>
+    </button>
+  </popup>
+
+  <popup id="calendar">
+    <text class="big">{time('%H:%M:%S')}</text>
+    <text class="day">{time('%A, %e %B %Y').capitalize()}</text>
+  </popup>
+
+  <launcher/>
+  <toasts/>
+</desktop>

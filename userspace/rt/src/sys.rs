@@ -59,12 +59,14 @@ pub const SYS_PROC_SPAWN: usize = 10;
 pub const SYS_PROC_WAIT: usize = 11;
 pub const SYS_PROC_KILL: usize = 12;
 pub const SYS_EP_CREATE: usize = 15;
+pub const SYS_EP_DESTROY: usize = 16;
 pub const SYS_IPC_SEND: usize = 17;
 pub const SYS_IPC_RECV: usize = 18;
 pub const SYS_IPC_CALL: usize = 19;
 pub const SYS_IPC_REPLY: usize = 20;
 pub const SYS_SHM_CREATE: usize = 26;
 pub const SYS_SHM_MAP: usize = 27;
+pub const SYS_SHM_UNMAP: usize = 28;
 pub const SYS_EP_LOOKUP: usize = 32;
 pub const SYS_FB_INFO: usize = 33;
 pub const SYS_FB_MAP: usize = 34;
@@ -96,6 +98,24 @@ pub const SYS_SCHEME_FD: usize = 59;
 pub const SYS_FCALL: usize = 60;
 pub const SYS_FTRUNCATE: usize = 61;
 pub const SYS_FS_BASE: usize = 62;
+pub const SYS_VT: usize = 63;
+pub const SYS_PCI_LIST: usize = 64;
+pub const SYS_PCI_CFG: usize = 65;
+pub const SYS_DEV_MAP: usize = 66;
+pub const SYS_PIO: usize = 67;
+pub const SYS_IRQ: usize = 68;
+pub const SYS_INPUT_PUSH: usize = 69;
+pub const SYS_SCHED_SET: usize = 70;
+pub const SYS_SCHED_GET: usize = 71;
+pub const SYS_DMA_ALLOC: usize = 72;
+pub const SYS_BLK_COUNT: usize = 73;
+pub const SYS_ACPI_TABLE: usize = 74;
+pub const SYS_SHM_PHYS: usize = 75;
+pub const SYS_KLOG: usize = 76;
+pub const SYS_EXEC: usize = 81;
+pub const SYS_CRED_GET: usize = 87;
+pub const SYS_CRED_SET: usize = 88;
+pub const SYS_GETPPID: usize = 89;
 
 pub const E_AGAIN: isize = -6;
 pub const E_TIMEDOUT: isize = -9;
@@ -143,6 +163,14 @@ pub fn yield_now() {
 
 pub fn debug_write(buf: &[u8]) -> isize {
     call2(SYS_DEBUG_WRITE, buf.as_ptr() as usize, buf.len())
+}
+
+/// The newest part of the kernel log (everything printed since boot).
+pub fn klog() -> alloc::vec::Vec<u8> {
+    let mut buf = alloc::vec![0u8; 128 * 1024];
+    let n = call2(SYS_KLOG, buf.as_mut_ptr() as usize, buf.len());
+    buf.truncate(n.max(0) as usize);
+    buf
 }
 
 pub fn pid() -> usize {

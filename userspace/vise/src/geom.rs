@@ -67,6 +67,18 @@ impl Rect {
         Rect::new(self.x + d, self.y + d, (self.w - 2 * d).max(0), (self.h - 2 * d).max(0))
     }
 
+    pub fn inset_x(&self, d: i32) -> Rect {
+        Rect::new(self.x + d, self.y, (self.w - 2 * d).max(0), self.h)
+    }
+
+    pub fn with_w(&self, w: i32) -> Rect {
+        Rect::new(self.x, self.y, w.min(self.w), self.h)
+    }
+
+    pub fn with_h(&self, h: i32) -> Rect {
+        Rect::new(self.x, self.y, self.w, h.min(self.h))
+    }
+
     pub fn outset(&self, d: i32) -> Rect {
         self.inset(-d)
     }

@@ -34,6 +34,8 @@ long __kosix_ioctl(int fd, unsigned long req, void *arg)
 	case FIONREAD:
 		return call(fd, req, arg, sizeof(int));
 	case FIONBIO:
+		__kosix_set_nonblock(fd, *(int *)arg);
+		return 0;
 	case FIOCLEX:
 	case FIONCLEX:
 		return 0;

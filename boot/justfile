@@ -4,37 +4,70 @@ limine_bin := "usr/bin/limine"
 limine_share := "usr/share/limine"
 build_dir := "../build"
 img := build_dir + "/kosixos.img"
+live_img := build_dir + "/live.img"
+iso := build_dir + "/kosixos-live.iso"
+iso_dir := build_dir + "/iso"
+version := "dev"
+build := "0"
+iso_root := build_dir + "/iso_root"
 kernel_elf := build_dir + "/kosixos.elf"
-vgpu_elf := build_dir + "/vgpu.elf"
-loom_elf := build_dir + "/loom.elf"
-fsd_elf := build_dir + "/fsd.elf"
-sysd_elf := build_dir + "/sysd.elf"
+modules := "vgpu loom greeter authd piped ttyd fsd sysd displayd ps2d seriald netd intel-gpu amd-gpu i2chidd"
 rootfs := "../rootfs"
+stage := build_dir + "/root"
 
 default: img
 
-img:
+# GPT disk: BIOS boot partition, ESP (FAT32, Limine + kernel + modules), KosixFS root.
+_disk out size_mb esp_mb conf:
     mkdir -p {{build_dir}}
-    rm -f {{img}}
-    dd if=/dev/zero of={{img}} bs=1M count=128 status=none
-    parted -s {{img}} mklabel gpt
-    parted -s {{img}} mkpart BIOS 1MiB 2MiB
-    parted -s {{img}} set 1 bios_grub on
-    parted -s {{img}} mkpart ESP fat32 2MiB 34MiB
-    parted -s {{img}} set 2 esp on
-    parted -s {{img}} mkpart KOSIX 34MiB 100%
-    mformat -i {{img}}@@2M ::
-    mmd -i {{img}}@@2M ::/EFI ::/EFI/BOOT ::/boot
-    mcopy -i {{img}}@@2M {{limine_share}}/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
-    mcopy -i {{img}}@@2M {{limine_share}}/limine-bios.sys ::/boot/limine-bios.sys
-    mcopy -i {{img}}@@2M {{kernel_elf}} ::/boot/kosixos.elf
-    mcopy -i {{img}}@@2M {{vgpu_elf}} ::/boot/vgpu.elf
-    mcopy -i {{img}}@@2M {{loom_elf}} ::/boot/loom.elf
-    mcopy -i {{img}}@@2M {{fsd_elf}} ::/boot/fsd.elf
-    mcopy -i {{img}}@@2M {{sysd_elf}} ::/boot/sysd.elf
-    mcopy -i {{img}}@@2M ../limine.conf ::/boot/limine.conf
-    read -r start end < <(parted -ms {{img}} unit B print | awk -F: '$1 == 3 { print $2, $3 }'); \
+    rm -f {{out}}
+    dd if=/dev/zero of={{out}} bs=1M count={{size_mb}} status=none
+    parted -s {{out}} mklabel gpt
+    parted -s {{out}} mkpart BIOS 1MiB 2MiB
+    parted -s {{out}} set 1 bios_grub on
+    parted -s {{out}} mkpart ESP fat32 2MiB {{esp_mb}}MiB
+    parted -s {{out}} set 2 esp on
+    parted -s {{out}} mkpart KOSIX {{esp_mb}}MiB 100%
+    mformat -F -i {{out}}@@2M ::
+    mmd -i {{out}}@@2M ::/EFI ::/EFI/BOOT ::/boot
+    mcopy -i {{out}}@@2M {{limine_share}}/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
+    mcopy -i {{out}}@@2M {{limine_share}}/limine-bios.sys ::/boot/limine-bios.sys
+    mcopy -i {{out}}@@2M {{kernel_elf}} ::/boot/kosixos.elf
+    for m in {{modules}}; do mcopy -i {{out}}@@2M {{build_dir}}/$m.elf ::/boot/$m.elf; done
+    mcopy -i {{out}}@@2M {{conf}} ::/boot/limine.conf
+    read -r start end < <(parted -ms {{out}} unit B print | awk -F: '$1 == 3 { print $2, $3 }'); \
     start=${start%B}; end=${end%B}; \
     cd ../userspace && cargo run -q --release -p kosixfs --bin mkkosixfs --target "$(rustc -vV | sed -n 's/^host: //p')" -- \
-        {{img}} "$start" "$((end + 1 - start))" {{rootfs}} loom/config/loom.lua=/etc/loom.lua
+        {{out}} "$start" "$((end + 1 - start))" {{rootfs}} $([ -d {{stage}} ] && echo {{stage}}=/)
+
+# Disk image for QEMU / dd onto a drive (installed, persistent system).
+img: (_disk img `echo $(( $(du -sm ../build/root 2>/dev/null | cut -f1 || echo 0) * 5 / 4 + 220 ))` "34" "../limine.conf")
     {{limine_bin}} bios-install {{img}}
+
+# Root image that the live ISO loads into RAM (block device 0).
+live-img: (_disk live_img `echo $(( $(du -sm ../build/root 2>/dev/null | cut -f1 || echo 0) * 9 / 8 + 140 ))` "34" "../limine.conf")
+
+# Hybrid ISO: boots from USB stick or DVD, UEFI (x86_64/ia32) and legacy BIOS.
+# Everything runs from RAM; physical disks are mounted read-only.
+iso: live-img
+    rm -rf {{iso_root}}
+    mkdir -p {{iso_root}}/boot/limine {{iso_root}}/EFI/BOOT
+    cp {{kernel_elf}} {{iso_root}}/boot/kosixos.elf
+    for m in {{modules}}; do cp {{build_dir}}/$m.elf {{iso_root}}/boot/$m.elf; done
+    cp {{live_img}} {{iso_root}}/boot/live.img
+    sed "s/^interface_branding: .*/interface_branding: KosixOS Live {{version}} (build {{build}})/" ../limine-live.conf > {{iso_root}}/boot/limine/limine.conf
+    cp {{limine_share}}/limine-bios.sys {{limine_share}}/limine-bios-cd.bin {{limine_share}}/limine-uefi-cd.bin {{iso_root}}/boot/limine/
+    cp {{limine_share}}/BOOTX64.EFI {{limine_share}}/BOOTIA32.EFI {{iso_root}}/EFI/BOOT/
+    xorriso -as mkisofs -R -r -J -V KOSIXOS_LIVE \
+        -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
+        -hfsplus -apm-block-size 2048 \
+        --efi-boot boot/limine/limine-uefi-cd.bin -efi-boot-part --efi-boot-image \
+        --protective-msdos-label {{iso_root}} -o {{iso}}.new 2>&1 | grep -v "^xorriso : UPDATE" || true
+    {{limine_bin}} bios-install {{iso}}.new
+    mkdir -p {{iso_dir}}
+    @name="kosixos-{{version}}-b{{build}}-$(date +%Y%m%d).iso"; \
+    mv {{iso}}.new {{iso_dir}}/$name; \
+    (cd {{iso_dir}} && sha256sum $name > $name.sha256); \
+    ln -sfn iso/$name {{iso}}; \
+    echo "gotowe: build/iso/$name"; \
+    echo "zapis na pendrive: sudo dd if=build/iso/$name of=/dev/sdX bs=4M conv=fsync status=progress"

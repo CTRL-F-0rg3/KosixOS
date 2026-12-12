@@ -1,4 +1,4 @@
-use crate::color::{Color, blend, mul_alpha};
+use crate::color::{Color, blend, mul_alpha, over};
 use crate::corner::Shape;
 use crate::geom::{Radii, Rect};
 use crate::image::{Image, Mask};
@@ -12,6 +12,20 @@ pub enum Paint {
     Vertical(Color, Color),
     Horizontal(Color, Color),
     Glass(Color),
+    Tri { vertical: bool, from: Color, mid: Color, to: Color, at: u8 },
+}
+
+fn tri(from: Color, mid: Color, to: Color, at: u8, t: i32) -> Color {
+    let at = (at as i32).clamp(1, 254);
+    if t <= at {
+        from.mix(mid, (t * 255 / at) as u8)
+    } else {
+        mid.mix(to, ((t - at) * 255 / (255 - at)) as u8)
+    }
+}
+
+fn progress(pos: i32, start: i32, len: i32) -> i32 {
+    if len <= 1 { 0 } else { ((pos - start) * 255 / (len - 1)).clamp(0, 255) }
 }
 
 impl From<Color> for Paint {
@@ -27,11 +41,42 @@ pub struct Canvas<'a> {
     clip: Rect,
     backdrop: Option<&'a Image>,
     alpha: u8,
+    layer: bool,
 }
 
 impl<'a> Canvas<'a> {
     pub fn new(px: &'a mut [u32], width: i32, height: i32) -> Self {
-        Canvas { px, width, height, clip: Rect::new(0, 0, width, height), backdrop: None, alpha: 255 }
+        Canvas { px, width, height, clip: Rect::new(0, 0, width, height), backdrop: None, alpha: 255, layer: false }
+    }
+
+    pub fn layer(mut self) -> Self {
+        self.layer = true;
+        self
+    }
+
+    pub fn row_mut(&mut self, y: i32, x: i32, w: i32) -> &mut [u32] {
+        let base = (y * self.width + x) as usize;
+        &mut self.px[base..base + w as usize]
+    }
+
+    pub fn clear(&mut self, rect: Rect) {
+        let area = rect.intersect(&self.clip);
+        for y in area.y..area.bottom() {
+            let base = (y * self.width) as usize;
+            self.px[base + area.x as usize..base + area.right() as usize].fill(0);
+        }
+    }
+
+    pub fn blit_raw(&mut self, src: &[u32], stride: usize, rect: Rect) {
+        let area = rect.intersect(&self.clip);
+        for py in area.y..area.bottom() {
+            let base = (py * self.width) as usize;
+            let row = (py - rect.y) as usize * stride;
+            for px in area.x..area.right() {
+                let Some(&c) = src.get(row + (px - rect.x) as usize) else { return };
+                self.put(base + px as usize, c, 255);
+            }
+        }
     }
 
     pub fn with_backdrop(mut self, backdrop: &'a Image) -> Self {
@@ -61,6 +106,26 @@ impl<'a> Canvas<'a> {
         r
     }
 
+    pub fn push_clip(&mut self, rect: Rect) -> Rect {
+        let old = self.clip;
+        self.clip = old.intersect(&rect);
+        old
+    }
+
+    pub fn restore_clip(&mut self, clip: Rect) {
+        self.clip = clip;
+    }
+
+    pub fn push_alpha(&mut self, alpha: u8) -> u8 {
+        let old = self.alpha;
+        self.alpha = mul_alpha(old as u32, alpha as u32) as u8;
+        old
+    }
+
+    pub fn restore_alpha(&mut self, alpha: u8) {
+        self.alpha = alpha;
+    }
+
     pub fn faded<R>(&mut self, alpha: u8, f: impl FnOnce(&mut Self) -> R) -> R {
         let old = self.alpha;
         self.alpha = mul_alpha(old as u32, alpha as u32) as u8;
@@ -75,7 +140,7 @@ impl<'a> Canvas<'a> {
         if a >= 255 {
             self.px[idx] = color | 0xFF00_0000;
         } else if a > 0 {
-            self.px[idx] = blend(self.px[idx], color, a);
+            self.px[idx] = if self.layer { over(self.px[idx], color, a) } else { blend(self.px[idx], color, a) };
         }
     }
 
@@ -89,10 +154,8 @@ impl<'a> Canvas<'a> {
 
     fn row_paint(paint: &Paint, rect: &Rect, y: i32) -> Paint {
         match *paint {
-            Paint::Vertical(a, b) => {
-                let t = if rect.h <= 1 { 0 } else { ((y - rect.y) * 255 / (rect.h - 1)).clamp(0, 255) };
-                Paint::Solid(a.mix(b, t as u8))
-            }
+            Paint::Vertical(a, b) => Paint::Solid(a.mix(b, progress(y, rect.y, rect.h) as u8)),
+            Paint::Tri { vertical: true, from, mid, to, at } => Paint::Solid(tri(from, mid, to, at, progress(y, rect.y, rect.h))),
             p => p,
         }
     }
@@ -101,10 +164,8 @@ impl<'a> Canvas<'a> {
     fn color_at(&self, paint: &Paint, rect: &Rect, x: i32, y: i32) -> u32 {
         match *paint {
             Paint::Solid(c) => c.0,
-            Paint::Horizontal(a, b) => {
-                let t = if rect.w <= 1 { 0 } else { ((x - rect.x) * 255 / (rect.w - 1)).clamp(0, 255) };
-                a.mix(b, t as u8).0
-            }
+            Paint::Horizontal(a, b) => a.mix(b, progress(x, rect.x, rect.w) as u8).0,
+            Paint::Tri { from, mid, to, at, .. } => tri(from, mid, to, at, progress(x, rect.x, rect.w)).0,
             Paint::Glass(tint) => self.glass_at(x, y, tint),
             Paint::Vertical(a, _) => a.0,
         }

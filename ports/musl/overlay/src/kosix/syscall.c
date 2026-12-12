@@ -1,7 +1,10 @@
 #define _GNU_SOURCE
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <string.h>
+#include <poll.h>
+#include <signal.h>
 #include <time.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -18,8 +21,15 @@
 #define ARCH_SET_FS 0x1002
 #define ARCH_GET_FS 0x1003
 #define FUTEX_CMD_MASK 0x7f
+#define VM_MAP_KEEP 0x100
+#define FUTEX_WAIT 0
+#define FUTEX_WAKE 1
+#define FUTEX_REQUEUE 3
+#define FUTEX_CMP_REQUEUE 4
+#define FUTEX_WAIT_BITSET 9
+#define FUTEX_WAKE_BITSET 10
+#define FUTEX_CLOCK_REALTIME 256
 
-static uint64_t g_fs_base;
 static uint64_t g_seed;
 
 long __kosix_errno(long r, int fd_op)
@@ -46,6 +56,7 @@ long __kosix_errno(long r, int fd_op)
 	case -26: return -EROFS;
 	case -27: return -ENAMETOOLONG;
 	case -28: return -EBADF;
+	case -29: return -EPIPE;
 	default: return -EIO;
 	}
 }
@@ -55,14 +66,26 @@ static long fd_ret(long r)
 	return __kosix_errno(r, 1);
 }
 
+static unsigned file_type(uint32_t kind)
+{
+	switch (kind) {
+	case KIND_DIR: return S_IFDIR;
+	case KIND_CHAR: return S_IFCHR;
+	case KIND_FIFO: return S_IFIFO;
+	case KIND_SOCKET: return S_IFSOCK;
+	default: return S_IFREG;
+	}
+}
+
 static void to_kstat(const struct kosix_stat *k, struct kstat *st)
 {
 	memset(st, 0, sizeof *st);
 	st->st_dev = 1;
 	st->st_ino = k->ino ? k->ino : 1;
 	st->st_nlink = k->nlink ? k->nlink : 1;
-	unsigned type = k->kind == KIND_DIR ? 0040000 : k->kind == KIND_CHAR ? 0020000 : 0100000;
-	st->st_mode = type | (k->mode & 07777);
+	st->st_mode = file_type(k->kind) | (k->mode & 07777);
+	st->st_uid = k->owner & 0xffff;
+	st->st_gid = k->owner >> 16;
 	st->st_size = k->size;
 	st->st_blksize = 4096;
 	st->st_blocks = (k->size + 511) / 512;
@@ -73,6 +96,14 @@ static void to_kstat(const struct kosix_stat *k, struct kstat *st)
 
 static long do_fstat(int fd, struct kstat *st)
 {
+	if (__kosix_is_memfd(fd)) {
+		memset(st, 0, sizeof *st);
+		st->st_mode = S_IFREG | 0600;
+		st->st_size = __kosix_memfd_size(fd);
+		st->st_blksize = 4096;
+		st->st_nlink = 1;
+		return 0;
+	}
 	struct kosix_stat k = {0};
 	long r = KS2(K_FSTAT, fd, &k);
 	if (r < 0) return fd_ret(r);
@@ -92,49 +123,126 @@ static long do_stat(int dirfd, const char *path, struct kstat *st, int flags)
 
 static long rw_vec(int write, int fd, const struct iovec *iov, int cnt)
 {
+	if (__kosix_would_block(fd, write ? POLLOUT : POLLIN)) return -EAGAIN;
 	long total = 0;
 	for (int i = 0; i < cnt; i++) {
 		if (iov[i].iov_len == 0) continue;
 		long r = KS3(write ? K_WRITE : K_READ, fd, iov[i].iov_base, iov[i].iov_len);
 		if (r < 0) return total ? total : fd_ret(r);
 		total += r;
-		if ((size_t)r < iov[i].iov_len) break;
+		if (!write || (size_t)r < iov[i].iov_len) break;
 	}
 	return total;
 }
 
 static long positional(int write, int fd, void *buf, size_t len, long off)
 {
-	long cur = KS3(K_SEEK, fd, 0, SEEK_CUR);
-	if (cur < 0) return -ESPIPE;
-	if (KS3(K_SEEK, fd, off, SEEK_SET) < 0) return -EINVAL;
-	long r = KS3(write ? K_WRITE : K_READ, fd, buf, len);
-	KS3(K_SEEK, fd, cur, SEEK_SET);
-	return fd_ret(r);
+	if (off < 0) return -EINVAL;
+	size_t done = 0;
+	long r = 0;
+	while (done < len) {
+		r = KS4(write ? K_PWRITE : K_PREAD, fd, (char *)buf + done, len - done, off + done);
+		if (r <= 0) break;
+		done += r;
+	}
+	return done > 0 ? (long)done : fd_ret(r);
 }
 
 static long do_mmap(void *addr, size_t len, int prot, int flags, int fd, long off)
 {
-	(void)prot;
 	if (len == 0) return -EINVAL;
-	if ((flags & MAP_FIXED) && addr) return -ENOMEM;
-	long va = KS3(K_VM_MAP, 0, len, 3);
+	int fixed = (flags & MAP_FIXED) != 0;
+	if (fixed && ((uintptr_t)addr & 4095)) return -EINVAL;
+	int from_file = !(flags & MAP_ANONYMOUS) && fd >= 0;
+	if (from_file && __kosix_is_memfd(fd)) {
+		if (fixed) return -EINVAL;
+		return __kosix_memfd_map(fd, len, off);
+	}
+	int map_prot = from_file ? PROT_READ | PROT_WRITE : prot;
+	long va = -1;
+	if (!fixed && addr && !((uintptr_t)addr & 4095)) va = KS3(K_VM_MAP, addr, len, map_prot | VM_MAP_KEEP);
+	if (va < 0) va = KS3(K_VM_MAP, fixed ? addr : 0, len, map_prot);
 	if (va < 0) return -ENOMEM;
-	if (!(flags & MAP_ANONYMOUS) && fd >= 0) {
+	if (from_file) {
 		long r = positional(0, fd, (void *)va, len, off);
 		if (r < 0) {
 			KS2(K_VM_UNMAP, va, len);
 			return r;
 		}
+		if (prot != (PROT_READ | PROT_WRITE)) KS3(K_VM_PROTECT, va, len, prot);
+		if ((flags & MAP_SHARED) && (prot & PROT_WRITE) && __kosix_shared_remember((void *)va, len, fd, off) < 0) {
+			KS2(K_VM_UNMAP, va, len);
+			return -ENOMEM;
+		}
 	}
 	return va;
 }
 
+struct kosix_sysinfo {
+	uint64_t total, free, uptime_ns, procs, cpus;
+	char version[48];
+};
+
+static uint64_t thread_pointer(void)
+{
+	uint64_t tp;
+	__asm__ ("mov %%fs:0, %0" : "=r"(tp));
+	return tp;
+}
+
+static long futex_block(volatile int *word, int expected, uint64_t ns)
+{
+	switch (KS3(K_FUTEX_WAIT, word, expected, ns)) {
+	case 0: return 0;
+	case KE_AGAIN: return -EAGAIN;
+	case KE_TIMEDOUT: return -ETIMEDOUT;
+	default: return -EFAULT;
+	}
+}
+
+static long futex_wait(volatile int *word, int expected, const struct timespec *timeout)
+{
+	if (!timeout) return futex_block(word, expected, 0);
+	if (timeout->tv_sec < 0 || timeout->tv_nsec < 0) return -ETIMEDOUT;
+	uint64_t ns = (uint64_t)timeout->tv_sec * 1000000000ULL + timeout->tv_nsec;
+	if (ns == 0) return *word == expected ? -ETIMEDOUT : -EAGAIN;
+	return futex_block(word, expected, ns);
+}
+
+static long futex_wait_until(volatile int *word, int expected, const struct timespec *deadline, int realtime)
+{
+	if (!deadline) return futex_block(word, expected, 0);
+	if (deadline->tv_sec < 0 || deadline->tv_nsec < 0) return -ETIMEDOUT;
+	uint64_t until = (uint64_t)deadline->tv_sec * 1000000000ULL + deadline->tv_nsec;
+	uint64_t now = (uint64_t)(realtime ? KS0(K_CLOCK_REALTIME) : KS0(K_TIME_NS));
+	if (until <= now) return *word == expected ? -ETIMEDOUT : -EAGAIN;
+	return futex_block(word, expected, until - now);
+}
+
+static long do_futex(volatile int *word, int op, int val, void *timeout, long val2)
+{
+	switch (op & FUTEX_CMD_MASK) {
+	case FUTEX_WAIT: return futex_wait(word, val, timeout);
+	case FUTEX_WAIT_BITSET: return futex_wait_until(word, val, timeout, op & FUTEX_CLOCK_REALTIME);
+	case FUTEX_WAKE:
+	case FUTEX_WAKE_BITSET: return KS2(K_FUTEX_WAKE, word, val);
+	case FUTEX_REQUEUE:
+	case FUTEX_CMP_REQUEUE: return KS2(K_FUTEX_WAKE, word, val + val2);
+	default: return -ENOSYS;
+	}
+}
+
 static long do_uname(struct utsname *u)
 {
+	struct kosix_sysinfo k;
 	memset(u, 0, sizeof *u);
 	strcpy(u->sysname, "KosixOS");
-	strcpy(u->release, "0.1");
+	if (KS1(K_SYSINFO, &k) >= 0) {
+		k.version[sizeof k.version - 1] = 0;
+		strncpy(u->release, k.version, sizeof u->release - 1);
+	} else {
+		strcpy(u->release, "?");
+	}
 	strcpy(u->version, "kosix microkernel");
 	strcpy(u->machine, "x86_64");
 	strcpy(u->domainname, "(none)");
@@ -151,7 +259,7 @@ static long do_uname(struct utsname *u)
 
 static long do_sysinfo(struct sysinfo *si)
 {
-	struct { uint64_t total, free, uptime_ns, procs; } k;
+	struct kosix_sysinfo k;
 	if (KS1(K_SYSINFO, &k) < 0) return -EFAULT;
 	memset(si, 0, sizeof *si);
 	si->uptime = k.uptime_ns / 1000000000ULL;
@@ -160,6 +268,17 @@ static long do_sysinfo(struct sysinfo *si)
 	si->procs = k.procs;
 	si->mem_unit = 1;
 	return 0;
+}
+
+static long do_affinity(size_t size, unsigned char *mask)
+{
+	struct kosix_sysinfo k;
+	if (KS1(K_SYSINFO, &k) < 0) return -EFAULT;
+	size_t used = (k.cpus + 63) / 64 * 8;
+	if (size < used) return -EINVAL;
+	memset(mask, 0, used);
+	for (uint64_t cpu = 0; cpu < k.cpus; cpu++) mask[cpu / 8] |= 1 << cpu % 8;
+	return used;
 }
 
 static long do_clock(clockid_t clk, struct timespec *ts)
@@ -217,11 +336,94 @@ static long do_rename(int olddir, const char *from, int newdir, const char *to)
 	return __kosix_errno(KS2(K_RENAME, a, la + 1 + lb), 0);
 }
 
+static struct kosix_cred current_cred(void)
+{
+	struct kosix_cred c = {0};
+	KS2(K_CRED_GET, 0, &c);
+	return c;
+}
+
+static long apply_cred(struct kosix_cred *c)
+{
+	return KS3(K_CRED_SET, 0, c, 0) < 0 ? -EPERM : 0;
+}
+
+static long set_ids(long uid, long gid)
+{
+	struct kosix_cred c = current_cred();
+	if (uid != -1) c.uid = uid;
+	if (gid != -1) c.gid = gid;
+	return apply_cred(&c);
+}
+
+static long get_groups(int size, unsigned *list)
+{
+	struct kosix_cred c = current_cred();
+	int n = c.ngroups < KOSIX_GROUPS ? c.ngroups : KOSIX_GROUPS;
+	if (size == 0) return n;
+	if (size < n) return -EINVAL;
+	for (int i = 0; i < n; i++) list[i] = c.groups[i];
+	return n;
+}
+
+static long set_groups(size_t n, const unsigned *list)
+{
+	if (n > KOSIX_GROUPS) return -EINVAL;
+	struct kosix_cred c = current_cred();
+	c.ngroups = n;
+	for (size_t i = 0; i < n; i++) c.groups[i] = list[i];
+	return apply_cred(&c);
+}
+
+/* chmod and chown are requests on an open file; paths are opened just for
+   their metadata. */
+static long attr_call(int fd, unsigned long req, void *arg, size_t len)
+{
+	return __kosix_errno(KS4(K_FCALL, fd, req, arg, len), 0);
+}
+
+static long attr_path(int dirfd, const char *path, unsigned long req, void *arg, size_t len)
+{
+	char full[4096];
+	if (__kosix_resolve(dirfd, path, full, sizeof full) < 0) return -ENAMETOOLONG;
+	long fd = KS3(K_OPEN, full, strlen(full), KO_STAT);
+	if (fd < 0) return __kosix_errno(fd, 0);
+	long r = attr_call(fd, req, arg, len);
+	KS1(K_CLOSE, fd);
+	return r;
+}
+
+static long do_chmod(int dirfd, const char *path, int fd, unsigned mode)
+{
+	uint32_t m = mode & 07777;
+	return path ? attr_path(dirfd, path, KCALL_CHMOD, &m, sizeof m) : attr_call(fd, KCALL_CHMOD, &m, sizeof m);
+}
+
+static long do_chown(int dirfd, const char *path, int fd, long uid, long gid)
+{
+	uint32_t ids[2] = {(uint32_t)uid, (uint32_t)gid};
+	return path ? attr_path(dirfd, path, KCALL_CHOWN, ids, sizeof ids) : attr_call(fd, KCALL_CHOWN, ids, sizeof ids);
+}
+
 static long path_op(int op, int dirfd, const char *path)
 {
 	char full[4096];
 	if (__kosix_resolve(dirfd, path, full, sizeof full) < 0) return -ENAMETOOLONG;
 	return __kosix_errno(KS2(op, full, strlen(full)), 0);
+}
+
+/* There are no symbolic links; only the usual way of finding the running
+   program is answered, with the absolute path it was started from. */
+static long do_readlink(const char *path, char *buf, size_t size)
+{
+	if (strcmp(path, "/proc/self/exe")) return -EINVAL;
+	char full[PATH_MAX];
+	if (__kosix_resolve(AT_FDCWD, program_invocation_name, full, sizeof full) < 0) return -ENAMETOOLONG;
+	const char *exe = strncmp(full, "file:", 5) ? full : full + 5;
+	size_t n = strlen(exe);
+	if (n > size) n = size;
+	memcpy(buf, exe, n);
+	return n;
 }
 
 static long do_access(int dirfd, const char *path)
@@ -230,11 +432,14 @@ static long do_access(int dirfd, const char *path)
 	return __kosix_stat_path(dirfd, path, &k) < 0 ? -ENOENT : 0;
 }
 
-static long dup_fd(int fd, long target, long min)
+static long dup_fd(int fd, long target, long min, int cloexec)
 {
 	if (target >= 0 && target != fd) __kosix_fd_closed(target);
 	long r = fd_ret(KS3(K_DUP, fd, target, min));
-	if (r >= 0) __kosix_fd_dup(fd, r);
+	if (r >= 0) {
+		__kosix_fd_dup(fd, r);
+		__kosix_set_cloexec(r, cloexec);
+	}
 	return r;
 }
 
@@ -243,15 +448,24 @@ static long do_fcntl(int fd, int cmd, long arg)
 	switch (cmd) {
 	case F_DUPFD:
 	case F_DUPFD_CLOEXEC:
-		return dup_fd(fd, -1L, arg);
-	case F_GETFD:
-	case F_SETFD:
+		return dup_fd(fd, -1L, arg, cmd == F_DUPFD_CLOEXEC);
 	case F_SETFL:
+		if (KS2(K_FSTAT, fd, &(struct kosix_stat){0}) < 0) return -EBADF;
+		__kosix_set_nonblock(fd, arg & O_NONBLOCK);
+		return 0;
+	case F_GETFL:
+		if (KS2(K_FSTAT, fd, &(struct kosix_stat){0}) < 0) return -EBADF;
+		return O_RDWR | (__kosix_is_nonblock(fd) ? O_NONBLOCK : 0);
+	case F_GETFD:
+		if (KS2(K_FSTAT, fd, &(struct kosix_stat){0}) < 0) return -EBADF;
+		return __kosix_is_cloexec(fd) ? FD_CLOEXEC : 0;
+	case F_SETFD:
+		if (KS2(K_FSTAT, fd, &(struct kosix_stat){0}) < 0) return -EBADF;
+		__kosix_set_cloexec(fd, arg & FD_CLOEXEC);
+		return 0;
 	case F_SETLK:
 	case F_SETLKW:
 		return KS2(K_FSTAT, fd, &(struct kosix_stat){0}) < 0 ? -EBADF : 0;
-	case F_GETFL:
-		return KS2(K_FSTAT, fd, &(struct kosix_stat){0}) < 0 ? -EBADF : O_RDWR;
 	case F_GETLK:
 		((struct flock *)arg)->l_type = F_UNLCK;
 		return 0;
@@ -263,19 +477,66 @@ static long do_fcntl(int fd, int cmd, long arg)
 static long do_rlimit(int res, struct rlimit *old)
 {
 	if (old) {
-		old->rlim_cur = res == RLIMIT_STACK ? 1UL << 20 : RLIM_INFINITY;
-		old->rlim_max = RLIM_INFINITY;
+		old->rlim_cur = res == RLIMIT_STACK ? 1UL << 20 : res == RLIMIT_NOFILE ? KOSIX_FD_MAX : RLIM_INFINITY;
+		old->rlim_max = res == RLIMIT_NOFILE ? KOSIX_FD_MAX : RLIM_INFINITY;
 	}
 	return 0;
+}
+
+static long drained(int fd, long r)
+{
+	if (r == -EAGAIN) __kosix_note_drained(fd);
+	return r;
 }
 
 long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 {
 	switch (n) {
-	case SYS_read: return fd_ret(KS3(K_READ, a, b, c));
-	case SYS_write: return fd_ret(KS3(K_WRITE, a, b, c));
-	case SYS_readv: return rw_vec(0, a, (const struct iovec *)b, c);
-	case SYS_writev: return rw_vec(1, a, (const struct iovec *)b, c);
+	case SYS_read:
+		if (__kosix_is_eventfd(a)) return __kosix_eventfd_read(a, (void *)b, c);
+		if (__kosix_is_packet(a)) return drained(a, __kosix_packet_read(a, (void *)b, c, 0));
+		if (__kosix_would_block(a, POLLIN)) return drained(a, -EAGAIN);
+		return drained(a, fd_ret(KS3(K_READ, a, b, c)));
+	case SYS_write:
+		if (__kosix_is_eventfd(a)) return __kosix_eventfd_write(a, (const void *)b, c);
+		if (__kosix_is_packet(a)) return __kosix_packet_write(a, (const void *)b, c);
+		if (__kosix_would_block(a, POLLOUT)) return drained(a, -EAGAIN);
+		return drained(a, fd_ret(KS3(K_WRITE, a, b, c)));
+	case SYS_epoll_create: return __kosix_epoll_create(0);
+	case SYS_epoll_create1: return __kosix_epoll_create(a);
+	case SYS_epoll_ctl: return __kosix_epoll_ctl(a, b, c, (void *)d);
+	case SYS_epoll_wait:
+	case SYS_epoll_pwait: return __kosix_epoll_wait(a, (void *)b, c, d);
+	case SYS_eventfd: return __kosix_eventfd(a, 0);
+	case SYS_eventfd2: return __kosix_eventfd(a, b);
+	case SYS_socket: return __kosix_socket(a, b, c);
+	case SYS_connect: return __kosix_connect(a, (const void *)b, c);
+	case SYS_bind: return __kosix_bind(a, (const void *)b, c);
+	case SYS_listen: return __kosix_listen(a, b);
+	case SYS_accept: return drained(a, __kosix_accept(a, (void *)b, (void *)c, 0));
+	case SYS_accept4: return drained(a, __kosix_accept(a, (void *)b, (void *)c, d));
+	case SYS_sendto:
+		if (__kosix_is_packet(a)) return __kosix_packet_write(a, (const void *)b, c);
+		return drained(a, __kosix_sendto(a, (const void *)b, c, d, (const void *)e, f));
+	case SYS_recvfrom:
+		if (__kosix_is_packet(a)) return drained(a, __kosix_packet_read(a, (void *)b, c, d));
+		return drained(a, __kosix_recvfrom(a, (void *)b, c, d, (void *)e, (void *)f));
+	case SYS_sendmsg:
+		if (__kosix_is_packet(a)) return __kosix_packet_send(a, (const void *)b);
+		return drained(a, __kosix_sendmsg(a, (const void *)b, c));
+	case SYS_recvmsg:
+		if (__kosix_is_packet(a)) return drained(a, __kosix_packet_recv(a, (void *)b, c));
+		return drained(a, __kosix_recvmsg(a, (void *)b, c));
+	case SYS_getsockname: return __kosix_getsockname(a, (void *)b, (void *)c);
+	case SYS_getpeername: return __kosix_getpeername(a, (void *)b, (void *)c);
+	case SYS_getsockopt: return __kosix_getsockopt(a, b, c, (void *)d, (void *)e);
+	case SYS_setsockopt: return __kosix_setsockopt(a, b, c, (const void *)d, e);
+	case SYS_pipe: return __kosix_pipe((int *)a, 0);
+	case SYS_pipe2: return __kosix_pipe((int *)a, b);
+	case SYS_socketpair: return __kosix_socketpair(a, b, (int *)d);
+	case SYS_shutdown: return __kosix_shutdown(a, b);
+	case SYS_readv: return drained(a, rw_vec(0, a, (const struct iovec *)b, c));
+	case SYS_writev: return drained(a, rw_vec(1, a, (const struct iovec *)b, c));
 	case SYS_pread64: return positional(0, a, (void *)b, c, d);
 	case SYS_pwrite64: return positional(1, a, (void *)b, c, d);
 	case SYS_open: return __kosix_open(AT_FDCWD, (const char *)a, b);
@@ -284,6 +545,7 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_close:
 		__kosix_fd_closed(a);
 		return fd_ret(KS1(K_CLOSE, a));
+	case SYS_memfd_create: return __kosix_memfd_create((const char *)a, b);
 	case SYS_lseek: {
 		long r = KS3(K_SEEK, a, b, c);
 		if (r == 0) __kosix_dir_reset(a);
@@ -306,8 +568,8 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_rename: return do_rename(AT_FDCWD, (const char *)a, AT_FDCWD, (const char *)b);
 	case SYS_renameat:
 	case SYS_renameat2: return do_rename(a, (const char *)b, c, (const char *)d);
-	case SYS_readlink:
-	case SYS_readlinkat: return -EINVAL;
+	case SYS_readlink: return do_readlink((const char *)a, (char *)b, c);
+	case SYS_readlinkat: return do_readlink((const char *)b, (char *)c, d);
 	case SYS_symlink:
 	case SYS_symlinkat:
 	case SYS_link:
@@ -319,7 +581,9 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 		KS1(K_CLOSE, fd);
 		return r;
 	}
-	case SYS_ftruncate: return fd_ret(KS2(K_FTRUNCATE, a, b));
+	case SYS_ftruncate:
+		if (__kosix_is_memfd(a)) return __kosix_memfd_truncate(a, b);
+		return fd_ret(KS2(K_FTRUNCATE, a, b));
 	case SYS_fsync:
 	case SYS_fdatasync: return fd_ret(KS1(K_FSYNC, a));
 	case SYS_sync: {
@@ -330,13 +594,20 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 		}
 		return 0;
 	}
-	case SYS_chmod:
-	case SYS_fchmod:
-	case SYS_fchmodat:
+	case SYS_chmod: return do_chmod(AT_FDCWD, (const char *)a, -1, b);
+	case SYS_fchmod: return do_chmod(AT_FDCWD, 0, a, b);
+	case SYS_fchmodat: return do_chmod(a, (const char *)b, -1, c);
 	case SYS_chown:
-	case SYS_fchown:
-	case SYS_lchown:
-	case SYS_fchownat:
+	case SYS_lchown: return do_chown(AT_FDCWD, (const char *)a, -1, b, c);
+	case SYS_fchown: return do_chown(AT_FDCWD, 0, a, b, c);
+	case SYS_fchownat: return do_chown(a, (const char *)b, -1, c, d);
+	case SYS_setuid: return set_ids(a, -1);
+	case SYS_setgid: return set_ids(-1, a);
+	case SYS_setreuid: return set_ids(b, -1);
+	case SYS_setregid: return set_ids(-1, b);
+	case SYS_setresuid: return set_ids(b, -1);
+	case SYS_setresgid: return set_ids(-1, b);
+	case SYS_setgroups: return set_groups(a, (const unsigned *)b);
 	case SYS_utimensat:
 	case SYS_utimes:
 	case SYS_futimesat:
@@ -345,26 +616,19 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_madvise:
 	case SYS_mlock:
 	case SYS_munlock:
-	case SYS_mprotect:
-	case SYS_rt_sigaction:
-	case SYS_rt_sigprocmask:
-	case SYS_sigaltstack:
 	case SYS_set_robust_list:
 	case SYS_setpgid:
-	case SYS_setuid:
-	case SYS_setgid:
-	case SYS_setreuid:
-	case SYS_setregid:
-	case SYS_setresuid:
-	case SYS_setresgid:
 	case SYS_rt_sigreturn:
+	case SYS_rt_sigsuspend:
+	case SYS_setitimer:
+	case SYS_alarm:
 	case SYS_membarrier:
 		return 0;
-	case SYS_dup: return dup_fd(a, -1L, 0);
+	case SYS_dup: return dup_fd(a, -1L, 0, 0);
 	case SYS_dup2:
 	case SYS_dup3:
 		if (n == SYS_dup3 && a == b) return -EINVAL;
-		return dup_fd(a, b, 0);
+		return dup_fd(a, b, 0, n == SYS_dup3 && (c & O_CLOEXEC));
 	case SYS_fcntl: return do_fcntl(a, b, c);
 	case SYS_ioctl: return __kosix_ioctl(a, b, (void *)c);
 	case SYS_poll: return __kosix_poll((void *)a, b, c);
@@ -381,42 +645,68 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 		return __kosix_select(a, (void *)b, (void *)c, (void *)d, ts ? ts->tv_sec * 1000 + ts->tv_nsec / 1000000 : -1);
 	}
 	case SYS_mmap: return do_mmap((void *)a, b, c, d, e, f);
-	case SYS_munmap: return KS2(K_VM_UNMAP, a, b) < 0 ? -EINVAL : 0;
-	case SYS_mremap: return -ENOMEM;
+	case SYS_mprotect: return KS3(K_VM_PROTECT, a, b, c) < 0 ? -ENOMEM : 0;
+	case SYS_munmap:
+		if (__kosix_memfd_unmap((void *)a, b)) return 0;
+		__kosix_shared_sync((void *)a, b, 1);
+		return KS2(K_VM_UNMAP, a, b) < 0 ? -EINVAL : 0;
+	case SYS_msync:
+		__kosix_shared_sync((void *)a, b, 0);
+		return 0;
+	case SYS_mremap: return KS2(K_VM_QUERY, a, b) == 1 ? -ENOMEM : -EFAULT;
+	case SYS_rt_sigaction: return __kosix_sigaction(a, (const void *)b, (void *)c);
+	case SYS_rt_sigprocmask:
+		if (c) memset((void *)c, 0, d);
+		return 0;
+	case SYS_sigaltstack:
+		if (b) *(stack_t *)b = (stack_t){.ss_flags = SS_DISABLE};
+		return 0;
 	case SYS_brk: return 0;
 	case SYS_arch_prctl:
-		if (a == ARCH_SET_FS) {
-			g_fs_base = b;
-			return KS1(K_FS_BASE, b) < 0 ? -EINVAL : 0;
-		}
+		if (a == ARCH_SET_FS) return KS1(K_FS_BASE, b) < 0 ? -EINVAL : 0;
 		if (a == ARCH_GET_FS) {
-			*(uint64_t *)b = g_fs_base;
+			*(uint64_t *)b = thread_pointer();
 			return 0;
 		}
 		return -EINVAL;
-	case SYS_set_thread_area:
-		g_fs_base = a;
-		return KS1(K_FS_BASE, a) < 0 ? -EINVAL : 0;
-	case SYS_set_tid_address:
-	case SYS_gettid:
+	case SYS_set_thread_area: return KS1(K_FS_BASE, a) < 0 ? -EINVAL : 0;
+	case SYS_set_tid_address: return KS1(K_THREAD_CLEAR_TID, a);
+	case SYS_gettid: return KS0(K_GETTID);
 	case SYS_getpid: return KS0(K_GETPID);
-	case SYS_getppid: return 1;
+	case SYS_getppid: return KS0(K_GETPPID);
 	case SYS_getpgid:
 	case SYS_getsid:
 	case SYS_getpgrp:
 	case SYS_setsid: return KS0(K_GETPID);
 	case SYS_getuid:
-	case SYS_geteuid:
+	case SYS_geteuid: return current_cred().uid;
 	case SYS_getgid:
-	case SYS_getegid: return 0;
+	case SYS_getegid: return current_cred().gid;
 	case SYS_getresuid:
-	case SYS_getresgid:
-		*(unsigned *)a = *(unsigned *)b = *(unsigned *)c = 0;
+	case SYS_getresgid: {
+		struct kosix_cred cr = current_cred();
+		unsigned id = n == SYS_getresuid ? cr.uid : cr.gid;
+		*(unsigned *)a = *(unsigned *)b = *(unsigned *)c = id;
 		return 0;
-	case SYS_getgroups: return 0;
+	}
+	case SYS_getgroups: return get_groups(a, (unsigned *)b);
+	case SYS_rt_sigpending:
+		if (a) memset((void *)a, 0, b ? b : 8);
+		return 0;
+	case SYS_getitimer:
+		if (b) memset((void *)b, 0, 32);
+		return 0;
+	case SYS_rt_sigtimedwait: return -EAGAIN;
 	case SYS_umask: return 022;
 	case SYS_uname: return do_uname((struct utsname *)a);
 	case SYS_sysinfo: return do_sysinfo((struct sysinfo *)a);
+	case SYS_getcpu:
+		if (a) *(unsigned *)a = 0;
+		if (b) *(unsigned *)b = 0;
+		return 0;
+	case SYS_sched_getaffinity: return do_affinity(b, (unsigned char *)c);
+	case SYS_sched_setaffinity:
+	case SYS_prctl: return 0;
 	case SYS_getrlimit: return do_rlimit(a, (struct rlimit *)b);
 	case SYS_prlimit64: return do_rlimit(b, (struct rlimit *)d);
 	case SYS_setrlimit: return 0;
@@ -451,9 +741,7 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_clock_nanosleep: return do_sleep((const struct timespec *)c, b, a);
 	case SYS_sched_yield: return KS0(K_YIELD), 0;
 	case SYS_getrandom: return do_random((unsigned char *)a, b);
-	case SYS_futex:
-		if ((b & FUTEX_CMD_MASK) == 0) return *(volatile int *)a != (int)c ? -EAGAIN : -ETIMEDOUT;
-		return 0;
+	case SYS_futex: return do_futex((volatile int *)a, b, c, (void *)d, d);
 	case SYS_wait4: return do_wait(a, (int *)b, c);
 	case SYS_kill:
 	case SYS_tkill:
@@ -461,11 +749,19 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 		long pid = n == SYS_tgkill ? b : a;
 		int sig = n == SYS_tgkill ? c : b;
 		if (sig == 0) return 0;
+		if (n != SYS_kill && pid != KS0(K_GETTID) && sig != SIGKILL) return 0;
 		if (pid == KS0(K_GETPID) || n != SYS_kill) KS1(K_EXIT, 128 + sig);
 		return KS2(K_PROC_KILL, pid, 128 + sig) < 0 ? -ESRCH : 0;
 	}
+	case SYS_fork:
+	case SYS_vfork: {
+		long pid = KS0(K_FORK);
+		return pid < 0 ? -EAGAIN : pid;
+	}
 	case SYS_execve: return __kosix_execve((const char *)a, (char *const *)b, (char *const *)c);
 	case SYS_exit:
+		KS1(K_THREAD_EXIT, a);
+		for (;;) KS0(K_YIELD);
 	case SYS_exit_group:
 		KS1(K_EXIT, a);
 		for (;;) KS0(K_YIELD);

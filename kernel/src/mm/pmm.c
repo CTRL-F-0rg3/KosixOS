@@ -5,6 +5,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "x86.h"
+
 #define ALIGN_UP(val, align) (((val) + ((align) - 1ULL)) & ~((align) - 1ULL))
 #define ALIGN_DOWN(val, align) ((val) & ~((align) - 1ULL))
 
@@ -12,6 +14,7 @@ typedef struct {
   uint8_t *bits; /* 1 = occupied/reserved, 0 = free */
   uint64_t hhdm;
   uint64_t total_pages;
+  uint64_t usable_pages;
   uint64_t free_pages;
   uint64_t used_pages; /* pages handed out by pmm_alloc_* */
   uint64_t search_hint;
@@ -150,6 +153,8 @@ bool pmm_init(const struct limine_memmap_response *memmap,
     }
   }
 
+  g_pmm.usable_pages = g_pmm.free_pages;
+
   /* The bitmap lives in usable memory, so take it back out. */
   range_occupy(addr_to_page(bitmap_phys), bitmap_pages);
   g_pmm.search_hint = addr_to_page(bitmap_phys) + bitmap_pages;
@@ -159,7 +164,7 @@ bool pmm_init(const struct limine_memmap_response *memmap,
   return true;
 }
 
-uint64_t pmm_alloc_pages(uint64_t count) {
+static uint64_t alloc_pages_unlocked(uint64_t count) {
   if (count == 0 || count > g_pmm.free_pages) {
     return 0;
   }
@@ -207,6 +212,15 @@ uint64_t pmm_alloc_pages(uint64_t count) {
   return 0;
 }
 
+/* Kernel threads are preemptible, so every entry point masks interrupts
+   for the duration of the bitmap update (single CPU: that is the lock). */
+uint64_t pmm_alloc_pages(uint64_t count) {
+  uint64_t flags = irq_save();
+  uint64_t phys = alloc_pages_unlocked(count);
+  irq_restore(flags);
+  return phys;
+}
+
 uint64_t pmm_alloc_page(void) { return pmm_alloc_pages(1); }
 
 uint64_t pmm_alloc_pages_zeroed(uint64_t count) {
@@ -221,14 +235,16 @@ void pmm_free_pages(uint64_t phys_addr, uint64_t count) {
   if (phys_addr == 0 || count == 0) {
     return;
   }
+  uint64_t flags = irq_save();
   uint64_t freed =
       range_release(addr_to_page(ALIGN_DOWN(phys_addr, PAGE_SIZE)), count);
   g_pmm.used_pages -= (freed < g_pmm.used_pages) ? freed : g_pmm.used_pages;
+  irq_restore(flags);
 }
 
 void pmm_free_page(uint64_t phys_addr) { pmm_free_pages(phys_addr, 1); }
 
-uint64_t pmm_total_bytes(void) { return g_pmm.total_pages * PAGE_SIZE; }
+uint64_t pmm_total_bytes(void) { return g_pmm.usable_pages * PAGE_SIZE; }
 uint64_t pmm_free_bytes(void) { return g_pmm.free_pages * PAGE_SIZE; }
 uint64_t pmm_used_bytes(void) { return g_pmm.used_pages * PAGE_SIZE; }
 
@@ -249,9 +265,4 @@ bool pmm_self_test(void) {
   pmm_free_page(a); /* double free must not change the counters */
 
   return g_pmm.free_pages == free_before;
-} // print
-//
-
-void simple_test() {
-  // TODO
 }

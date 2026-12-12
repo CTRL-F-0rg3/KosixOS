@@ -4,16 +4,17 @@
 #include "mm/vmm.h"
 #include <stdbool.h>
 
-#define SCHEME_MAX 16
+#define SCHEME_MAX 32
 #define SCHEME_NAME 16
-#define REQ_MAX 128
-#define KFILE_MAX 256
+#define REQ_MAX 256
+#define KFILE_MAX 4096
 
 struct scheme {
   bool used;
   char name[SCHEME_NAME];
   size_t name_len;
   int owner;
+  uint32_t owner_uid;
 };
 
 struct request {
@@ -39,26 +40,9 @@ static bool name_char(char c) {
   return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
 }
 
-static bool copy_space(uint64_t space, uint64_t va, uint8_t *kbuf, uint64_t len, bool to_user) {
-  while (len > 0) {
-    uint64_t phys = vmm_translate(space, va);
-    if (phys == 0 || va >= USER_SPACE_END) return false;
-    uint64_t chunk = 4096 - (va & 4095);
-    if (chunk > len) chunk = len;
-    uint8_t *k = phys_to_virt(phys);
-    if (to_user) {
-      memcpy(k, kbuf, chunk);
-    } else {
-      memcpy(kbuf, k, chunk);
-    }
-    va += chunk;
-    kbuf += chunk;
-    len -= chunk;
-  }
-  return true;
-}
-
 kret_t scheme_create(const char *name, size_t len, int owner) {
+  proc_t *creator = proc_alive(owner);
+  uint32_t uid = creator != NULL ? creator->cred.uid : 0;
   if (len == 0 || len > SCHEME_NAME) return K_EINVAL;
   for (size_t i = 0; i < len; i++) {
     if (!name_char(name[i])) return K_EINVAL;
@@ -72,6 +56,7 @@ kret_t scheme_create(const char *name, size_t len, int owner) {
     }
     if (s->name_len == len && memcmp(s->name, name, len) == 0) {
       if (proc_alive(s->owner) != NULL) return K_EEXIST;
+      if (s->owner_uid == 0 && uid != 0) return K_EPERM;
       free_slot = i;
       break;
     }
@@ -82,6 +67,7 @@ kret_t scheme_create(const char *name, size_t len, int owner) {
   memcpy(s->name, name, len);
   s->name_len = len;
   s->owner = owner;
+  s->owner_uid = uid;
   s->used = true;
   return free_slot + 1;
 }
@@ -187,13 +173,13 @@ kret_t scheme_recv(proc_t *daemon, uint64_t scheme, struct scheme_packet *pkt, u
     struct request *best = NULL;
     for (int i = 0; i < REQ_MAX; i++) {
       struct request *r = &g_reqs[i];
-      if (!r->used || r->taken || g_schemes[r->scheme].owner != daemon->pid) continue;
+      if (!r->used || r->taken || g_schemes[r->scheme].owner != daemon->group->pid) continue;
       if (scheme != 0 && (uint64_t)r->scheme + 1 != scheme) continue;
       if (best == NULL || r->id < best->id) best = r;
     }
     if (best == NULL) {
       if (nonblock) return K_EAGAIN;
-      proc_block(daemon, W_SCHEME_RECV, (uint64_t)daemon->pid, 0);
+      proc_block(daemon, W_SCHEME_RECV, (uint64_t)daemon->group->pid, 0);
       return K_RETRY;
     }
     proc_t *client = best->pid > 0 ? proc_alive(best->pid) : NULL;
@@ -204,7 +190,7 @@ kret_t scheme_recv(proc_t *daemon, uint64_t scheme, struct scheme_packet *pkt, u
     uint64_t n = best->len;
     if (has_input(best->op)) {
       if (n > cap) n = cap;
-      if (n > 0 && !copy_space(client->space, best->buf, buf, n, false)) {
+      if (n > 0 && !vmm_copy(client->space, best->buf, buf, n, false)) {
         complete(best, K_EFAULT);
         continue;
       }
@@ -220,6 +206,13 @@ kret_t scheme_recv(proc_t *daemon, uint64_t scheme, struct scheme_packet *pkt, u
         .arg1 = best->arg1,
         .len = n,
     };
+    if (client != NULL) {
+      const struct cred *c = &client->group->cred;
+      pkt->uid = c->uid;
+      pkt->gid = c->gid;
+      pkt->ngroups = c->ngroups;
+      memcpy(pkt->groups, c->groups, sizeof(pkt->groups));
+    }
     if (best->pid == 0) best->used = false;
     return K_OK;
   }
@@ -229,12 +222,16 @@ kret_t scheme_reply(proc_t *daemon, uint64_t id, int64_t result, const uint8_t *
   for (int i = 0; i < REQ_MAX; i++) {
     struct request *r = &g_reqs[i];
     if (!r->used || !r->taken || r->id != id) continue;
-    if (g_schemes[r->scheme].owner != daemon->pid) return K_EPERM;
+    if (g_schemes[r->scheme].owner != daemon->group->pid) return K_EPERM;
+    proc_t *client = r->pid > 0 ? proc_alive(r->pid) : NULL;
+    if (r->pid > 0 && client == NULL) {
+      complete(r, K_EDEAD);
+      return K_EDEAD;
+    }
     if (r->op == SOP_READ || r->op == SOP_FSTAT || r->op == SOP_CALL) {
-      proc_t *client = r->pid > 0 ? proc_alive(r->pid) : NULL;
       if (result >= 0) {
         uint64_t n = len < r->len ? len : r->len;
-        if (client != NULL && n > 0 && !copy_space(client->space, r->buf, (uint8_t *)data, n, true)) result = K_EFAULT;
+        if (client != NULL && n > 0 && !vmm_copy(client->space, r->buf, (uint8_t *)data, n, true)) result = K_EFAULT;
         else if (r->op == SOP_READ) result = (int64_t)n;
       }
     }

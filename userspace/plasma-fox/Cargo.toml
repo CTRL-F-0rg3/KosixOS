@@ -1,0 +1,13 @@
+[package]
+name = "plasma-fox"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+servo = { path = "../../components/servo", default-features = false, features = ["bundled", "js_jit", "aws-lc-rs"] }
+rustls = { workspace = true, features = ["aws_lc_rs"] }
+dpi = { workspace = true }
+url = { workspace = true }
+rt = { path = "/kosix/userspace/rt", features = ["hosted"] }
+sys-app = { path = "/kosix/userspace/sys/app" }
