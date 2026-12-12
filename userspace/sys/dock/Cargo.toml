@@ -1,0 +1,12 @@
+[package]
+name = "sys-dock"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+vise = { path = "../../vise" }
+wire = { path = "../../wire" }
+sys-theme = { path = "../theme" }
+sys-widgets = { path = "../widgets" }
+libm = "0.2"

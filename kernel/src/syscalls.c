@@ -3,6 +3,7 @@
 #include "ksys.h"
 #include "proc.h"
 #include "trapframe.h"
+#include "fault.h"
 
 typedef kret_t (*sys_fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
@@ -72,6 +73,28 @@ SYSCALL(sys_proc_spawn);
 SYSCALL(sys_proc_wait);
 SYSCALL(sys_proc_kill);
 SYSCALL(sys_vm_protect);
+SYSCALL(sys_sched_set);
+SYSCALL(sys_sched_get);
+SYSCALL(sys_dma_alloc);
+SYSCALL(sys_blk_count);
+SYSCALL(sys_acpi_table);
+SYSCALL(sys_shm_phys);
+SYSCALL(sys_klog);
+SYSCALL(sys_gettid);
+SYSCALL(sys_thread_create);
+SYSCALL(sys_thread_exit);
+SYSCALL(sys_futex_wait);
+SYSCALL(sys_futex_wake);
+SYSCALL(sys_thread_clear_tid);
+SYSCALL(sys_fork);
+SYSCALL(sys_exec);
+SYSCALL(sys_vm_query);
+SYSCALL(sys_fault_entry);
+SYSCALL(sys_pread);
+SYSCALL(sys_pwrite);
+SYSCALL(sys_cred_get);
+SYSCALL(sys_cred_set);
+SYSCALL(sys_getppid);
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -138,6 +161,28 @@ static sys_fn table[SYS_COUNT] = {
     [SYS_PROC_WAIT] = sys_proc_wait,
     [SYS_PROC_KILL] = sys_proc_kill,
     [SYS_VM_PROTECT] = sys_vm_protect,
+    [SYS_SCHED_SET] = sys_sched_set,
+    [SYS_SCHED_GET] = sys_sched_get,
+    [SYS_DMA_ALLOC] = sys_dma_alloc,
+    [SYS_BLK_COUNT] = sys_blk_count,
+    [SYS_ACPI_TABLE] = sys_acpi_table,
+    [SYS_SHM_PHYS] = sys_shm_phys,
+    [SYS_KLOG] = sys_klog,
+    [SYS_GETTID] = sys_gettid,
+    [SYS_THREAD_CREATE] = sys_thread_create,
+    [SYS_THREAD_EXIT] = sys_thread_exit,
+    [SYS_FUTEX_WAIT] = sys_futex_wait,
+    [SYS_FUTEX_WAKE] = sys_futex_wake,
+    [SYS_THREAD_CLEAR_TID] = sys_thread_clear_tid,
+    [SYS_FORK] = sys_fork,
+    [SYS_EXEC] = sys_exec,
+    [SYS_VM_QUERY] = sys_vm_query,
+    [SYS_FAULT_ENTRY] = sys_fault_entry,
+    [SYS_PREAD] = sys_pread,
+    [SYS_PWRITE] = sys_pwrite,
+    [SYS_CRED_GET] = sys_cred_get,
+    [SYS_CRED_SET] = sys_cred_set,
+    [SYS_GETPPID] = sys_getppid,
 };
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
@@ -147,6 +192,10 @@ void syscall_dispatch(struct trapframe *tf) {
     uint64_t nr = tf->rax;
     if (nr >= SYS_COUNT) {
         tf->rax = (uint64_t)K_ENOSYS;
+        return;
+    }
+    if (nr == SYS_FAULT_RETURN) {
+        if (!fault_return(tf, tf->rdi)) proc_kill_current(-TRAP_PAGE_FAULT - 1);
         return;
     }
     kret_t r = table[nr](tf->rdi, tf->rsi, tf->rdx, tf->r10, tf->r8, tf->r9);

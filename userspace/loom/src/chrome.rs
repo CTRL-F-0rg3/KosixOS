@@ -1,5 +1,5 @@
-use vise::{Canvas, Color, Rect, vise};
-use wire::{DECOR_SHADOWS, Decor};
+use vise::{Canvas, Color, Paint, Radii, Rect, vise};
+use wire::{DECOR_BUTTONS_RIGHT, DECOR_SHADOWS, Decor, LOOK_FROSTED, LOOK_TITLE_LEFT, WindowLook};
 
 use crate::wm::{TITLE_H, Window};
 
@@ -35,6 +35,47 @@ pub struct Style {
     pub hover_buttons: bool,
     pub tiled: bool,
     pub now: u64,
+    pub look: Option<WindowLook>,
+}
+
+fn tri(stops: [u32; 3], at: u8) -> Paint {
+    Paint::Tri { vertical: true, from: Color(stops[0]), mid: Color(stops[1]), to: Color(stops[2]), at }
+}
+
+fn title_area(r: Rect, d: &Decor, look: Option<&WindowLook>) -> (Rect, vise::Align) {
+    match look {
+        Some(l) if l.flags & LOOK_TITLE_LEFT != 0 => {
+            if d.flags & DECOR_BUTTONS_RIGHT != 0 {
+                (Rect::new(r.x + 14, r.y, r.w - 98, TITLE_H), vise::Align::Left)
+            } else {
+                (Rect::new(r.x + 76, r.y, r.w - 90, TITLE_H), vise::Align::Left)
+            }
+        }
+        _ => (Rect::new(r.x + 84, r.y, r.w - 168, TITLE_H), vise::Align::Center),
+    }
+}
+
+fn frame(c: &mut Canvas, r: Rect, radius: i32, d: &Decor, look: Option<&WindowLook>, focused: bool, border: Color) {
+    let header = Rect::new(r.x + 1, r.y + 1, r.w - 2, TITLE_H - 1);
+    match look {
+        Some(l) => {
+            if l.flags & LOOK_FROSTED != 0 {
+                c.fill_rounded(r, radius, Paint::Glass(Color::TRANSPARENT));
+            }
+            c.fill_rounded(r, radius, tri(l.body, l.body_at));
+            c.faded(if focused { 255 } else { 150 }, |c| c.fill_rounded(header, Radii::top(radius - 1), tri(l.header, l.header_at)));
+            c.fill_rect(Rect::new(r.x + 1, r.y + TITLE_H - 1, r.w - 2, 1), Color(l.separator));
+            c.stroke_rounded(r, radius, 1, border);
+        }
+        None => {
+            let col = Color;
+            vise! { c =>
+                glass(r) { radius: radius; tint: col(d.glass); border: 1, border; }
+                rect(header) { radii: radius - 1, radius - 1, 0, 0; fill: col(d.surface).fade(if focused { 150 } else { 90 }); }
+                rect(Rect::new(r.x, r.y + TITLE_H - 1, r.w, 1)) { fill: col(d.border).fade(140); }
+            }
+        }
+    }
 }
 
 pub fn draw(c: &mut Canvas, w: &Window, d: &Decor, st: &Style, content: Option<Content>) {
@@ -45,19 +86,21 @@ pub fn draw(c: &mut Canvas, w: &Window, d: &Decor, st: &Style, content: Option<C
     let focused = st.focused;
     let col = Color;
     let alpha = w.alpha(st.now);
-    let radius = if w.maximized { (d.radius as i32).min(10) } else { d.radius as i32 };
-    let bar = w.title_bar();
+    let look = st.look.as_ref();
+    let base_radius = look.map_or(d.radius, |l| l.radius) as i32;
+    let radius = if w.maximized { base_radius.min(10) } else { base_radius };
     let lights = [col(d.close), col(d.minimize), col(d.maximize)];
     let shadow_a = if d.flags & DECOR_SHADOWS == 0 { 0 } else if focused { 175 } else { 110 };
-    let border = if focused && st.tiled { col(d.accent).fade(150) } else { col(d.border) };
-    let title_color = if focused { col(d.text) } else { col(d.text_dim) };
+    let border = if focused && st.tiled { col(d.accent).fade(150) } else { col(look.map_or(d.border, |l| l.border)) };
+    let title_color = if focused { col(look.map_or(d.text, |l| l.title)) } else { col(d.text_dim) };
+    let (title_rect, title_align) = title_area(r, d, look);
     c.faded(alpha, |c| {
         vise! { c =>
             shadow(r) { radius: radius; blur: if focused { 30 } else { 18 }; color: col(d.shadow).with_alpha(shadow_a); offset: 0, if focused { 12 } else { 6 }; }
-            glass(r) { radius: radius; tint: col(d.glass); border: 1, border; }
-            rect(Rect::new(r.x + 1, r.y + 1, r.w - 2, TITLE_H - 1)) { radii: radius - 1, radius - 1, 0, 0; fill: col(d.surface).fade(if focused { 150 } else { 90 }); }
-            rect(Rect::new(r.x, bar.bottom() - 1, r.w, 1)) { fill: col(d.border).fade(140); }
-            text(&w.title) { inside: Rect::new(r.x + 84, r.y, r.w - 168, TITLE_H); align: center; size: 13; weight: medium; color: title_color; max_width: r.w - 168; }
+        }
+        frame(c, r, radius, d, look, focused, border);
+        vise! { c =>
+            text(&w.title) { inside: title_rect; align: title_align; size: 13; weight: medium; color: title_color; max_width: title_rect.w; }
         }
         for (i, (bx, by)) in w.buttons().iter().enumerate() {
             let fill = if focused || st.hover_buttons { lights[i] } else { col(d.idle) };

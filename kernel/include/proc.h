@@ -5,14 +5,14 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "ipc.h"
+#include "sched.h"
 #include "trapframe.h"
 
-#define PROC_MAX 32
+#define PROC_MAX 256
 #define PROC_TICK_HZ 1000ULL
-#define PROC_TIMESLICE 10ULL
 
 #define PROC_USER_STACK_TOP 0x00007FFFFFFFF000ULL
-#define PROC_USER_STACK_SIZE (1ULL << 20)
+#define PROC_USER_STACK_RESERVE (8ULL << 20)
 #define PROC_MMAP_BASE 0x0000100000000000ULL
 
 enum proc_cap {
@@ -23,11 +23,21 @@ enum proc_cap {
   CAP_DEV = 1u << 4,
 };
 
+#define CRED_GROUPS 16
+#define CRED_NEXT_SPAWN 1u
+
+struct cred {
+  uint32_t uid;
+  uint32_t gid;
+  uint32_t ngroups;
+  uint32_t groups[CRED_GROUPS];
+};
+
 enum proc_state { P_FREE = 0, P_READY, P_RUNNING, P_BLOCKED, P_ZOMBIE };
 
-enum proc_wait { W_NONE = 0, W_SLEEP, W_IPC_RECV, W_IPC_REPLY, W_INPUT, W_SCHEME_RECV, W_SCHEME_REPLY, W_CHILD, W_IRQ };
+enum proc_wait { W_NONE = 0, W_SLEEP, W_IPC_RECV, W_IPC_REPLY, W_INPUT, W_SCHEME_RECV, W_SCHEME_REPLY, W_CHILD, W_IRQ, W_FUTEX, W_PARKED };
 
-#define PROC_FD_MAX 64
+#define PROC_FD_MAX 256
 #define PROC_STDIO 3
 
 struct proc_fd {
@@ -48,7 +58,8 @@ struct spawn_args {
   uint64_t len;
   uint32_t argc;
   uint32_t envc;
-  const int32_t *stdio;
+  const int32_t *fds; /* child fd i gets the parent fd fds[i], -1 = none */
+  uint32_t nfds;
 };
 
 typedef struct proc {
@@ -69,14 +80,26 @@ typedef struct proc {
   bool call_pending;
   bool reply_ready;
   struct ipc_msg reply;
-  uint64_t slice;
+  struct sched_entity se;
+  bool kthread;
+  bool idle;
+  uint32_t lock_depth; /* BKL depth saved while switched out */
   int exit_code;
   int parent;
   bool released;
   bool poked;
   uint64_t fs_base;
+  struct proc *group;
+  uint32_t threads;
+  uint64_t clear_tid;
+  uint64_t fault_entry;
+  bool futex_woken;
   struct proc_fd fds[PROC_FD_MAX];
   struct proc_shm shm[PROC_SHM_MAX];
+  struct cred cred;
+  struct cred spawn_cred;
+  bool spawn_cred_set;
+  uint64_t started;
   uint32_t sreq;
   bool sdone;
   int64_t sresult;
@@ -85,8 +108,16 @@ typedef struct proc {
 void proc_init(void);
 int proc_spawn_elf(const char *name, const void *image, size_t size, uint32_t caps);
 int proc_spawn_user(const char *name, const void *image, size_t size, const struct spawn_args *args);
+int proc_fork(void);
+int proc_exec(const char *name, const void *image, size_t size, const struct spawn_args *args);
+int proc_spawn_thread(uint64_t entry, uint64_t stack, uint64_t tls, uint64_t clear_tid);
+void proc_exit_thread(int code);
+int proc_futex_wake(uint64_t key, uint32_t count);
 int64_t proc_wait_child(int pid, bool nonblock, int *code);
 int proc_kill(int pid, int code);
+bool cred_is_root(const struct cred *c);
+bool cred_in_group(const struct cred *c, uint32_t gid);
+int proc_set_cred(int pid, const struct cred *c, uint32_t flags);
 void proc_set_fs_base(uint64_t base);
 void proc_poke(proc_t *p);
 proc_t *proc_current(void);
@@ -101,6 +132,10 @@ void proc_tick(void);
 void proc_request_resched(void);
 struct trapframe *proc_schedule(struct trapframe *tf);
 __attribute__((noreturn)) void proc_start(void);
+proc_t *proc_create_kthread(const char *name, uint64_t entry, uint64_t arg0, uint64_t arg1);
+bool proc_is_idle(const proc_t *p);
+bool proc_create_idle(unsigned cpu);
+__attribute__((noreturn)) void proc_ap_start(void);
 
 uint64_t time_ticks(void);
 uint64_t time_ns(void);

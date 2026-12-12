@@ -1,7 +1,9 @@
-#ifndef mmdebug_H
-#define mmdebug_H
+#ifndef KOSIX_MMDEBUG_H
+#define KOSIX_MMDEBUG_H
 
-struct mmdebug {
- arg,
-}
-#endif 
+#include "bug.h"
+
+#define VM_BUG_ON(c) BUG_ON(c)
+#define VM_WARN_ON(c) WARN_ON(c)
+
+#endif

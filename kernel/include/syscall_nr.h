@@ -79,12 +79,28 @@ enum syscall_nr {
     SYS_PIO,
     SYS_IRQ,
     SYS_INPUT_PUSH,
-
-    SYS_COUNT,
+    SYS_SCHED_SET,
+    SYS_SCHED_GET,
+    SYS_DMA_ALLOC,
+    SYS_BLK_COUNT,
+    SYS_ACPI_TABLE,
+    SYS_SHM_PHYS,
+    SYS_KLOG,
     SYS_FUTEX_WAIT,
     SYS_FUTEX_WAKE,
-    SYS_RANDOM,
-    SYS_SET_TLS,
+    SYS_THREAD_CLEAR_TID,
+    SYS_FORK,
+    SYS_EXEC,
+    SYS_VM_QUERY,
+    SYS_FAULT_ENTRY,
+    SYS_FAULT_RETURN,
+    SYS_PREAD,
+    SYS_PWRITE,
+    SYS_CRED_GET,
+    SYS_CRED_SET,
+    SYS_GETPPID,
+
+    SYS_COUNT,
 };
 
 #endif

@@ -1,0 +1,20 @@
+diff --color -ruN a/src/nvim/CMakeLists.txt b/src/nvim/CMakeLists.txt
+--- a/src/nvim/CMakeLists.txt	2025-01-29 11:10:58.000000000 +0100
++++ b/src/nvim/CMakeLists.txt	2026-12-11 16:14:13.221313712 +0100
+@@ -502,8 +502,14 @@
+     "${NVIM_VERSION_DEF_H}"
+   DEPENDS "${PROJECT_BINARY_DIR}/cmake.config/auto/versiondef-$<CONFIG>.h")
+ 
+-set(LUA_GEN ${LUA_GEN_PRG} ${GENERATOR_PRELOAD} ${PROJECT_SOURCE_DIR} $<TARGET_FILE:nlua0> ${PROJECT_BINARY_DIR})
+-set(LUA_GEN_DEPS ${GENERATOR_PRELOAD} $<TARGET_FILE:nlua0>)
++if(NLUA0_HOST)
++  set(NLUA0_FILE ${NLUA0_HOST})
++  set_target_properties(nlua0 PROPERTIES EXCLUDE_FROM_ALL TRUE)
++else()
++  set(NLUA0_FILE $<TARGET_FILE:nlua0>)
++endif()
++set(LUA_GEN ${LUA_GEN_PRG} ${GENERATOR_PRELOAD} ${PROJECT_SOURCE_DIR} ${NLUA0_FILE} ${PROJECT_BINARY_DIR})
++set(LUA_GEN_DEPS ${GENERATOR_PRELOAD} ${NLUA0_FILE})
+ 
+ # NVIM_GENERATED_FOR_HEADERS: generated headers to be included in headers
+ # NVIM_GENERATED_FOR_SOURCES: generated headers to be included in sources

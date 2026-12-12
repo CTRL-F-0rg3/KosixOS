@@ -1,0 +1,12 @@
+[package]
+name = "sys-widgets"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+vise = { path = "../../vise" }
+wire = { path = "../../wire" }
+rt = { path = "../../rt" }
+sys-theme = { path = "../theme" }
+libm = "0.2"

@@ -1,0 +1,116 @@
+:root {
+  --background: #100c1c;
+  --surface: #2a2240;
+  --surface-alt: #221b36;
+  --glass: rgba(30, 24, 48, 0.784);
+  --border: rgba(255, 255, 255, 0.25);
+  --hover: rgba(255, 255, 255, 0.11);
+  --pressed: rgba(255, 255, 255, 0.19);
+  --text: #f0ecfa;
+  --text-dim: #a8a0c0;
+  --accent: #8b5cf6;
+  --on-accent: #ffffff;
+  --danger: #ff5f57;
+  --shadow: rgba(0, 0, 0, 0.565);
+  --radius: 14px;
+  --radius-small: 8px;
+  --font: 14px;
+  --font-small: 12px;
+  --font-title: 18px;
+  --blur: 26px;
+  --animations: 1;
+  --buttons-right: 0;
+  --dock-indicator: #c4a8ff;
+}
+
+:root.light {
+  --background: #e9e6f2;
+  --surface: #ffffff;
+  --surface-alt: #f3f1f8;
+  --glass: rgba(250, 248, 255, 0.784);
+  --border: rgba(32, 16, 64, 0.188);
+  --hover: rgba(32, 16, 64, 0.078);
+  --pressed: rgba(32, 16, 64, 0.149);
+  --text: #1e1830;
+  --text-dim: #6a6480;
+  --danger: #e5484d;
+  --shadow: rgba(32, 16, 64, 0.314);
+}
+
+desktop {
+  display: block;
+  font-size: var(--font);
+  color: var(--text);
+}
+
+desktop * {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+}
+
+column, popup, card {
+  flex-direction: column;
+}
+
+text, label, clock, date, title {
+  display: block;
+}
+
+icon {
+  width: 20px;
+  height: 20px;
+}
+
+spacer {
+  flex: 1;
+}
+
+button {
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+toggle {
+  width: 44px;
+  height: 24px;
+}
+
+slider {
+  width: 160px;
+  height: 24px;
+}
+
+progress {
+  width: 160px;
+  height: 8px;
+}
+
+input {
+  width: 200px;
+  height: 34px;
+}
+
+image {
+  width: 64px;
+  height: 64px;
+}
+
+toasts {
+  top: 48px;
+  right: 12px;
+}
+
+window {
+  background: var(--glass);
+  backdrop-filter: blur(var(--blur));
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+window-header {
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+}

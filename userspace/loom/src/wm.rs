@@ -59,10 +59,6 @@ impl Window {
         Rect::new(self.rect.x, self.rect.y + TITLE_H, self.rect.w, self.rect.h - TITLE_H)
     }
 
-    pub fn title_bar(&self) -> Rect {
-        Rect::new(self.rect.x, self.rect.y, self.rect.w, TITLE_H)
-    }
-
     pub fn buttons(&self) -> [(i32, i32); 3] {
         let y = self.rect.y + TITLE_H / 2;
         if BUTTONS_RIGHT.load(Ordering::Relaxed) {

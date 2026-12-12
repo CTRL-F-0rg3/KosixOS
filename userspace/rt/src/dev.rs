@@ -63,10 +63,44 @@ pub struct BlkInfo {
     pub sectors: u64,
     pub sector_size: u64,
     pub model: [u8; 48],
+    pub flags: u64,
+    pub kind: u64,
+}
+
+pub const BLK_READONLY: u64 = 1 << 0;
+pub const BLK_RAM: u64 = 1 << 1;
+pub const BLK_LIVE_MEDIUM: u64 = 1 << 2;
+pub const BLK_REMOVABLE: u64 = 1 << 3;
+pub const BLK_GONE: u64 = 1 << 4;
+
+pub const BLK_KIND_RAM: u64 = 1;
+pub const BLK_KIND_AHCI: u64 = 2;
+pub const BLK_KIND_NVME: u64 = 3;
+pub const BLK_KIND_SD: u64 = 4;
+pub const BLK_KIND_USB: u64 = 5;
+
+impl BlkInfo {
+    pub fn model(&self) -> &str {
+        let len = self.model.iter().position(|&b| b == 0).unwrap_or(self.model.len());
+        core::str::from_utf8(&self.model[..len]).unwrap_or("?")
+    }
+
+    pub fn read_only(&self) -> bool {
+        self.flags & BLK_READONLY != 0
+    }
+
+    pub fn live(&self) -> bool {
+        self.flags & BLK_LIVE_MEDIUM != 0
+    }
+}
+
+pub fn blk_count() -> u32 {
+    let r = call0(SYS_BLK_COUNT);
+    if r > 0 { r as u32 } else { 0 }
 }
 
 pub fn blk_info(dev: u32) -> Option<BlkInfo> {
-    let mut info = BlkInfo { sectors: 0, sector_size: 0, model: [0; 48] };
+    let mut info = BlkInfo { sectors: 0, sector_size: 0, model: [0; 48], flags: 0, kind: 0 };
     (call2(SYS_BLK_INFO, dev as usize, &mut info as *mut BlkInfo as usize) == 0).then_some(info)
 }
 
@@ -98,6 +132,15 @@ pub struct ProcInfo {
     pub state: u64,
     pub caps: u64,
     pub name: [u8; 16],
+    pub parent: u64,
+    pub uid: u32,
+    pub gid: u32,
+    /// Extra threads of a process; 0 for single-threaded ones and for the
+    /// thread entries themselves.
+    pub threads: u64,
+    pub cpu_ns: u64,
+    pub started_ns: u64,
+    pub nice: i64,
 }
 
 impl ProcInfo {
@@ -132,12 +175,27 @@ pub fn processes() -> alloc::vec::Vec<ProcInfo> {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct SysInfo {
     pub mem_total: u64,
     pub mem_free: u64,
     pub uptime_ns: u64,
     pub procs: u64,
+    pub cpus: u64,
+    pub version: [u8; 48],
+}
+
+impl Default for SysInfo {
+    fn default() -> Self {
+        SysInfo { mem_total: 0, mem_free: 0, uptime_ns: 0, procs: 0, cpus: 0, version: [0; 48] }
+    }
+}
+
+impl SysInfo {
+    pub fn version(&self) -> &str {
+        let end = self.version.iter().position(|&b| b == 0).unwrap_or(self.version.len());
+        core::str::from_utf8(&self.version[..end]).unwrap_or("?")
+    }
 }
 
 pub fn sysinfo() -> SysInfo {

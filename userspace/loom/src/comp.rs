@@ -17,6 +17,7 @@ const FRAME_MS: u64 = 16;
 const ALIVE_MS: u64 = 1000;
 const DRAG_THRESHOLD: i32 = 4;
 const BTN_LEFT: u8 = 0;
+const OVERLAY_SOLID_ALPHA: u32 = 0xA0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Drag {
@@ -43,8 +44,21 @@ struct Surface {
     owner: u64,
     role: u64,
     shm: Shm,
+    front: Vec<u32>,
     buf: (i32, i32),
     cursor: Cursor,
+}
+
+impl Surface {
+    fn latch(&mut self, rect: Rect, stride: i32) {
+        let src = self.shm.as_u32();
+        let rows = (src.len().min(self.front.len()) / stride as usize) as i32;
+        let r = rect.intersect(&Rect::new(0, 0, stride, rows));
+        for y in r.y..r.bottom() {
+            let o = (y * stride + r.x) as usize;
+            self.front[o..o + r.w as usize].copy_from_slice(&src[o..o + r.w as usize]);
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -58,6 +72,7 @@ struct Snap {
 }
 
 struct Bind {
+    owner: u64,
     index: u64,
     mods: u8,
     usage: u16,
@@ -70,6 +85,7 @@ pub struct Comp {
     scene: Vec<u32>,
     backdrop: Image,
     decor: Decor,
+    look: Option<WindowLook>,
     wm: Wm,
     input: Input,
     clients: BTreeMap<u64, Client>,
@@ -92,6 +108,7 @@ pub struct Comp {
     snaps: Vec<Snap>,
     configured: BTreeMap<WinId, (i32, i32, u64)>,
     state: State,
+    windows_seen: u64,
     last_click: (u64, i32, i32),
     double_click: u64,
     logo_tap: bool,
@@ -138,6 +155,7 @@ impl Comp {
                 blur: 26,
                 flags: DECOR_SHADOWS | DECOR_ANIMATIONS,
             },
+            look: None,
             wm: Wm::new(area, 10, false),
             input: Input::new(w, h),
             clients: BTreeMap::new(),
@@ -160,6 +178,7 @@ impl Comp {
             snaps: Vec::new(),
             configured: BTreeMap::new(),
             state: State::default(),
+            windows_seen: 0,
             last_click: (0, -100, -100),
             double_click: 400,
             logo_tap: false,
@@ -217,7 +236,10 @@ impl Comp {
         self.clients.remove(&pid);
         if self.shell == Some(pid) {
             self.shell = None;
+            self.look = None;
+            self.damage_all();
         }
+        self.binds.retain(|b| b.owner != pid);
         let owned: Vec<WinId> = self.surfaces.iter().filter(|(_, s)| s.owner == pid).map(|(id, _)| *id).collect();
         for id in owned {
             self.destroy(id, now);
@@ -239,6 +261,9 @@ impl Comp {
             RQ_HELLO => {
                 let Some(events) = Endpoint::lookup(&client_endpoint(msg.sender)) else { return err() };
                 if r[0] & HELLO_SHELL != 0 {
+                    if let Some(old) = self.shell.filter(|p| *p != msg.sender && Endpoint::lookup(&client_endpoint(*p)).is_none()) {
+                        self.drop_client(old, now);
+                    }
                     if self.shell.is_some_and(|p| p != msg.sender && self.clients.contains_key(&p)) {
                         return err();
                     }
@@ -260,6 +285,7 @@ impl Comp {
                 }
                 s.buf = ((r[5] as u32 as i32).max(0), ((r[5] >> 32) as u32 as i32).max(0));
                 let rect = Rect::new(r[1] as i32, r[2] as i32, r[3] as i32, r[4] as i32);
+                s.latch(rect, self.screen.w);
                 self.committed(id, rect);
                 ok(&[])
             }
@@ -310,6 +336,11 @@ impl Comp {
                     _ => err(),
                 }
             }
+            RQ_LOOK if self.is_shell(msg) => {
+                self.look = Some(WindowLook::unpack(&r[..5]));
+                self.damage_all();
+                ok(&[])
+            }
             RQ_DECOR if self.is_shell(msg) => {
                 let d = Decor::unpack(&r);
                 if d.blur != self.decor.blur {
@@ -329,11 +360,14 @@ impl Comp {
                 }
                 ok(&[])
             }
-            RQ_BIND if self.is_shell(msg) => {
+            RQ_BIND => {
+                let owner = msg.sender;
                 if r[0] == BIND_CLEAR {
-                    self.binds.clear();
+                    self.binds.retain(|b| b.owner != owner);
                 } else {
-                    self.binds.push(Bind { index: r[0], mods: r[1] as u8, usage: r[2] as u16 });
+                    let (mods, usage) = (r[1] as u8, r[2] as u16);
+                    self.binds.retain(|b| !(b.mods == mods && b.usage == usage));
+                    self.binds.push(Bind { owner, index: r[0], mods, usage });
                 }
                 ok(&[])
             }
@@ -347,6 +381,22 @@ impl Comp {
                 regs[0] = w.owner;
                 pack_text(&w.title, &mut regs[1..]);
                 ok(&regs)
+            }
+            RQ_WINDOWS if self.is_shell(msg) => {
+                let focused = self.wm.focused();
+                let mut live = self.wm.windows.iter().filter(|w| w.closing.is_none());
+                let total = self.wm.windows.iter().filter(|w| w.closing.is_none()).count();
+                let Some(w) = live.nth(r[0] as usize) else { return err() };
+                let info = WindowInfo {
+                    id: w.id as u64,
+                    owner: w.owner,
+                    workspace: w.workspace,
+                    focused: focused == Some(w.id),
+                    minimized: w.minimized,
+                    maximized: w.maximized,
+                };
+                let regs = info.pack();
+                ok(&[regs[0], regs[1], regs[2], regs[3], total as u64])
             }
             RQ_INPUT if self.is_shell(msg) => {
                 self.input.configure(r[0] != 0, r[1], r[2]);
@@ -366,7 +416,7 @@ impl Comp {
         let (w, h) = (r[2] as i32, r[3] as i32);
         let min = (r[4] as u32 as i32, (r[4] >> 32) as u32 as i32);
         let role = r[0];
-        self.surfaces.insert(id, Surface { owner, role, shm, buf: (0, 0), cursor: Cursor::Arrow });
+        self.surfaces.insert(id, Surface { owner, role, front: vec![0; shm.as_u32().len()], shm, buf: (0, 0), cursor: Cursor::Arrow });
         match role {
             ROLE_BACKGROUND => {
                 if let Some(old) = self.background.replace(id) {
@@ -435,7 +485,7 @@ impl Comp {
     fn refresh_backdrop(&mut self) {
         let (w, h) = (self.screen.w, self.screen.h);
         let Some(bg) = self.background.and_then(|id| self.surfaces.get(&id)) else { return };
-        let pixels = bg.shm.as_u32()[..(w * h) as usize].iter().map(|p| p | 0xFF00_0000).collect();
+        let pixels = bg.front[..(w * h) as usize].iter().map(|p| p | 0xFF00_0000).collect();
         let img = Image { width: w, height: h, pixels };
         self.backdrop = vise::blur::frosted(&img, self.decor.blur as i32);
     }
@@ -579,8 +629,8 @@ impl Comp {
         if !locked && ev.pressed && (!ev.repeat || matches!(ev.key, Key::Left | Key::Right | Key::Up | Key::Down)) {
             let bits = ev.mods.bits();
             if let Some(b) = self.binds.iter().find(|b| b.mods == bits && b.usage == usage) {
-                let index = b.index;
-                self.to_shell(EV_BIND, &[index]);
+                let (owner, index) = (b.owner, b.index);
+                self.send(owner, EV_BIND, &[index]);
                 return;
             }
         }
@@ -602,7 +652,7 @@ impl Comp {
         if !self.screen.contains(x, y) {
             return false;
         }
-        s.shm.as_u32().get((y * self.screen.w + x) as usize).is_some_and(|p| p >> 24 != 0)
+        s.front.get((y * self.screen.w + x) as usize).is_some_and(|p| p >> 24 >= OVERLAY_SOLID_ALPHA)
     }
 
     fn to_overlay(&self, ev: wire::Pointer) {
@@ -921,6 +971,22 @@ impl Comp {
             self.state = state;
             self.to_shell(EV_STATE, &state.pack());
         }
+        let seen = self.windows_fingerprint(focused);
+        if seen != self.windows_seen && self.shell.is_some() {
+            self.windows_seen = seen;
+            self.to_shell(EV_WINDOWS, &[]);
+        }
+    }
+
+    fn windows_fingerprint(&self, focused: Option<WinId>) -> u64 {
+        let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+        let mut mix = |v: u64| h = (h ^ v).wrapping_mul(0x0100_0000_01B3);
+        for w in self.wm.windows.iter().filter(|w| w.closing.is_none()) {
+            mix(w.id as u64);
+            mix(w.workspace as u64 | (w.minimized as u64) << 32 | (w.maximized as u64) << 33 | ((focused == Some(w.id)) as u64) << 34);
+            w.title.bytes().for_each(|b| mix(b as u64));
+        }
+        h
     }
 
     fn collect_damage(&mut self, now: u64) {
@@ -989,7 +1055,7 @@ impl Comp {
         Self::merge(&mut dmg, self.screen);
         let focused = self.wm.focused();
         let order = self.wm.stacking();
-        let Comp { scene, backdrop, decor, wm, surfaces, screen, drop_target, hover_buttons, background, overlay, .. } = self;
+        let Comp { scene, backdrop, decor, look, wm, surfaces, screen, drop_target, hover_buttons, background, overlay, .. } = self;
         let stride = screen.w as usize;
         let bg = background.and_then(|id| surfaces.get(&id));
         let ov = overlay.and_then(|id| surfaces.get(&id));
@@ -999,7 +1065,7 @@ impl Comp {
             let d = d.intersect(screen);
             match bg {
                 Some(s) => {
-                    let src = s.shm.as_u32();
+                    let src = &s.front;
                     for y in d.y..d.bottom() {
                         let o = y as usize * stride + d.x as usize;
                         for (dst, p) in c.row_mut(y, d.x, d.w).iter_mut().zip(&src[o..o + d.w as usize]) {
@@ -1015,8 +1081,8 @@ impl Comp {
                     if !chrome::bounds(w.rect).intersects(&d) {
                         continue;
                     }
-                    let style = Style { focused: focused == Some(*id), hover_buttons: *hover_buttons == Some(*id), tiled: wm.is_tiled(w), now };
-                    let content = surfaces.get(id).filter(|s| s.buf.0 > 0 && s.buf.1 > 0).map(|s| Content { pixels: s.shm.as_u32(), stride, w: s.buf.0, h: s.buf.1 });
+                    let style = Style { focused: focused == Some(*id), hover_buttons: *hover_buttons == Some(*id), tiled: wm.is_tiled(w), now, look: *look };
+                    let content = surfaces.get(id).filter(|s| s.buf.0 > 0 && s.buf.1 > 0).map(|s| Content { pixels: &s.front, stride, w: s.buf.0, h: s.buf.1 });
                     chrome::draw(c, w, decor, &style, content);
                 }
                 if let Some(t) = drop_target {
@@ -1025,7 +1091,7 @@ impl Comp {
                     }
                 }
                 if let Some(s) = ov {
-                    c.blit_raw(s.shm.as_u32(), stride, *screen);
+                    c.blit_raw(&s.front, stride, *screen);
                 }
             });
         }

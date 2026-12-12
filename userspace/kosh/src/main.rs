@@ -6,6 +6,7 @@ extern crate alloc;
 mod cmds;
 mod line;
 mod parse;
+mod perm;
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -35,6 +36,8 @@ pub struct Shell {
     pub running: bool,
     pub lua: Option<luaconf::Lua>,
     pipe_seq: usize,
+    background: bool,
+    jobs: Vec<usize>,
 }
 
 struct ShellVars<'a>(&'a Shell);
@@ -124,12 +127,15 @@ pub fn file_name(path: &str) -> &str {
 
 impl Shell {
     fn new() -> Self {
-        let cwd = rt::env::var("PWD").filter(|p| !p.is_empty()).unwrap_or("/home");
-        let mut sh = Shell { cwd: normalize(cwd), status: 0, editor: Editor::new(), running: true, lua: None, pipe_seq: 0 };
+        let me = accounts::current();
+        let home = me.as_ref().map(|u| u.home.clone()).unwrap_or_else(|| String::from("/"));
+        let cwd = rt::env::var("PWD").filter(|p| !p.is_empty()).unwrap_or(&home);
+        let mut sh = Shell { cwd: normalize(cwd), status: 0, editor: Editor::new(), running: true, lua: None, pipe_seq: 0, background: false, jobs: Vec::new() };
         if fs::stat(&sh.cwd).map(|s| !s.is_dir()).unwrap_or(true) {
             sh.cwd = String::from("/");
         }
-        for (k, v) in [("PATH", DEFAULT_PATH), ("HOME", "/home"), ("TERM", "xterm-256color"), ("USER", "kosix"), ("SHELL", "/bin/kosh")] {
+        let user = me.as_ref().map(|u| u.name.clone()).unwrap_or_else(|| accounts::user_name(rt::cred::uid()));
+        for (k, v) in [("PATH", DEFAULT_PATH), ("HOME", home.as_str()), ("TERM", "xterm-256color"), ("USER", user.as_str()), ("SHELL", "/bin/kosh")] {
             if rt::env::var(k).is_none() {
                 rt::env::set_var(k, v);
             }
@@ -148,17 +154,18 @@ impl Shell {
     }
 
     fn prompt(&self) -> String {
-        let home = rt::env::var("HOME").unwrap_or("/home");
-        let dir = if self.cwd == home {
+        let home = rt::env::var("HOME").unwrap_or("/");
+        let dir = if home != "/" && self.cwd == home {
             String::from("~")
         } else if let Some(rest) = self.cwd.strip_prefix(home).filter(|r| r.starts_with('/')) {
             format!("~{rest}")
         } else {
             self.cwd.clone()
         };
-        let user = rt::env::var("USER").unwrap_or("kosix");
+        let user = rt::env::var("USER").map(String::from).unwrap_or_else(|| accounts::user_name(rt::cred::uid()));
         let host = fs::read_to_string("sys:/hostname").map(|h| h.trim().to_string()).unwrap_or_else(|_| String::from("kosix"));
-        let mark = if self.status == 0 { "\x1b[1;32m$" } else { "\x1b[1;31m$" };
+        let sign = if rt::cred::is_root() { "#" } else { "$" };
+        let mark = if self.status == 0 { format!("\x1b[1;32m{sign}") } else { format!("\x1b[1;31m{sign}") };
         format!("\x1b[1;36m{user}@{host}\x1b[0m:\x1b[1;34m{dir}\x1b[0m{mark}\x1b[0m ")
     }
 
@@ -199,7 +206,9 @@ impl Shell {
             let mut input: Option<String> = None;
             for (i, stage) in p.stages.into_iter().enumerate() {
                 let output = (i + 1 < count).then(|| self.temp_path());
+                self.background = p.background && output.is_none();
                 self.status = self.run_command(stage, input.as_deref(), output.as_deref());
+                self.background = false;
                 if let Some(prev) = input.take() {
                     let _ = fs::remove(&prev);
                 }
@@ -298,6 +307,11 @@ impl Shell {
         if !image.starts_with(b"\x7fELF") {
             return self.source(&path, io);
         }
+        if let Some(loader) = rt::proc::interpreter(&image) {
+            let mut parts = alloc::vec![loader, path.as_str()];
+            parts.extend_from_slice(&args[1..]);
+            return self.spawn(&parts, assigns, io);
+        }
         let mut env = rt::env::block();
         env.retain(|e| !assigns.iter().any(|(k, _)| e.starts_with(&format!("{k}="))));
         env.extend(assigns.iter().map(|(k, v)| format!("{k}={v}")));
@@ -310,6 +324,11 @@ impl Shell {
             }
         };
         drop(image);
+        if self.background {
+            self.jobs.push(pid);
+            rt::out!("[{}] {}\n", self.jobs.len(), pid);
+            return 0;
+        }
         io::set_foreground(STDIN, pid);
         let code = match rt::proc::wait(Some(pid), false) {
             Ok(Some(exit)) => exit.code,
@@ -325,6 +344,17 @@ impl Shell {
             }
         }
         code
+    }
+
+    fn reap_jobs(&mut self) {
+        self.jobs.retain(|&pid| match rt::proc::wait(Some(pid), true) {
+            Ok(None) => true,
+            Ok(Some(exit)) => {
+                rt::out!("[{}] zakończony (kod {})\n", pid, exit.code);
+                false
+            }
+            Err(_) => false,
+        });
     }
 
     pub fn source(&mut self, path: &str, io: &Io) -> i32 {
@@ -352,11 +382,12 @@ impl Shell {
 
     fn interactive(&mut self) {
         rt::out!("\x1b[1mKosixOS\x1b[0m — kosh. Wpisz \x1b[1mhelp\x1b[0m, aby zobaczyć polecenia.\n");
-        let rc = format!("{}/.koshrc", rt::env::var("HOME").unwrap_or("/home"));
+        let rc = format!("{}/.koshrc", rt::env::var("HOME").unwrap_or("/"));
         if fs::stat(&rc).is_ok() {
             self.source(&rc, &Io { inp: STDIN, out: STDOUT, err: STDERR });
         }
         while self.running {
+            self.reap_jobs();
             let prompt = self.prompt();
             let cwd = self.cwd.clone();
             match self.editor.read(&prompt, &|w: &str, c: bool| complete(&cwd, w, c)) {

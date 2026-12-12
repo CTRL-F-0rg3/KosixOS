@@ -16,6 +16,8 @@ pub const RQ_BIND: u64 = 10;
 pub const RQ_WM: u64 = 11;
 pub const RQ_INFO: u64 = 12;
 pub const RQ_INPUT: u64 = 13;
+pub const RQ_WINDOWS: u64 = 14;
+pub const RQ_LOOK: u64 = 15;
 
 pub const EV_CONFIGURE: u64 = 1;
 pub const EV_POINTER: u64 = 2;
@@ -24,6 +26,7 @@ pub const EV_CLOSE: u64 = 4;
 pub const EV_STATE: u64 = 5;
 pub const EV_BIND: u64 = 6;
 pub const EV_SUPER: u64 = 7;
+pub const EV_WINDOWS: u64 = 8;
 
 pub const OK: u64 = 0;
 pub const ERR: u64 = 1;
@@ -56,6 +59,10 @@ pub const MOD_CAPS: u8 = 32;
 pub const CONF_FOCUSED: u64 = 1;
 pub const CONF_MAXIMIZED: u64 = 2;
 pub const CONF_TILED: u64 = 4;
+
+pub const WIN_FOCUSED: u64 = 1;
+pub const WIN_MINIMIZED: u64 = 2;
+pub const WIN_MAXIMIZED: u64 = 4;
 
 pub const WM_CLOSE: u64 = 1;
 pub const WM_MINIMIZE: u64 = 2;
@@ -183,6 +190,51 @@ impl Decor {
     }
 }
 
+pub const LOOK_FROSTED: u8 = 1;
+pub const LOOK_TITLE_LEFT: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct WindowLook {
+    pub body: [u32; 3],
+    pub body_at: u8,
+    pub header: [u32; 3],
+    pub header_at: u8,
+    pub separator: u32,
+    pub border: u32,
+    pub title: u32,
+    pub radius: u8,
+    pub flags: u8,
+}
+
+impl WindowLook {
+    fn words(&self) -> [u32; 10] {
+        let tail = self.body_at as u32 | (self.header_at as u32) << 8 | (self.radius as u32) << 16 | (self.flags as u32) << 24;
+        let [b0, b1, b2] = self.body;
+        let [h0, h1, h2] = self.header;
+        [b0, b1, b2, h0, h1, h2, self.separator, self.border, self.title, tail]
+    }
+
+    pub fn pack(&self) -> [u64; 5] {
+        let w = self.words();
+        core::array::from_fn(|i| w[2 * i] as u64 | (w[2 * i + 1] as u64) << 32)
+    }
+
+    pub fn unpack(regs: &[u64]) -> WindowLook {
+        let w: [u32; 10] = core::array::from_fn(|i| (regs[i / 2] >> (32 * (i % 2))) as u32);
+        WindowLook {
+            body: [w[0], w[1], w[2]],
+            header: [w[3], w[4], w[5]],
+            separator: w[6],
+            border: w[7],
+            title: w[8],
+            body_at: w[9] as u8,
+            header_at: (w[9] >> 8) as u8,
+            radius: (w[9] >> 16) as u8,
+            flags: (w[9] >> 24) as u8,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct State {
     pub focused: u64,
@@ -200,6 +252,34 @@ impl State {
 
     pub fn unpack(r: &[u64; 6]) -> State {
         State { focused: r[0], workspace: r[1] as usize, occupied: r[2] as u32, tiling: r[3] != 0, windows: r[4] as usize, floating: r[5] != 0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct WindowInfo {
+    pub id: u64,
+    pub owner: u64,
+    pub workspace: usize,
+    pub focused: bool,
+    pub minimized: bool,
+    pub maximized: bool,
+}
+
+impl WindowInfo {
+    pub fn pack(&self) -> [u64; 4] {
+        let flags = if self.focused { WIN_FOCUSED } else { 0 } | if self.minimized { WIN_MINIMIZED } else { 0 } | if self.maximized { WIN_MAXIMIZED } else { 0 };
+        [self.id, self.owner, self.workspace as u64, flags]
+    }
+
+    pub fn unpack(r: &[u64]) -> WindowInfo {
+        WindowInfo {
+            id: r[0],
+            owner: r[1],
+            workspace: r[2] as usize,
+            focused: r[3] & WIN_FOCUSED != 0,
+            minimized: r[3] & WIN_MINIMIZED != 0,
+            maximized: r[3] & WIN_MAXIMIZED != 0,
+        }
     }
 }
 
@@ -271,6 +351,7 @@ pub enum Event {
     State(State),
     Bind(u64),
     Super,
+    Windows,
 }
 
 impl Event {
@@ -283,6 +364,7 @@ impl Event {
             EV_STATE => Event::State(State::unpack(r)),
             EV_BIND => Event::Bind(r[0]),
             EV_SUPER => Event::Super,
+            EV_WINDOWS => Event::Windows,
             _ => return None,
         })
     }

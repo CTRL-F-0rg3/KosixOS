@@ -12,6 +12,20 @@ pub enum Paint {
     Vertical(Color, Color),
     Horizontal(Color, Color),
     Glass(Color),
+    Tri { vertical: bool, from: Color, mid: Color, to: Color, at: u8 },
+}
+
+fn tri(from: Color, mid: Color, to: Color, at: u8, t: i32) -> Color {
+    let at = (at as i32).clamp(1, 254);
+    if t <= at {
+        from.mix(mid, (t * 255 / at) as u8)
+    } else {
+        mid.mix(to, ((t - at) * 255 / (255 - at)) as u8)
+    }
+}
+
+fn progress(pos: i32, start: i32, len: i32) -> i32 {
+    if len <= 1 { 0 } else { ((pos - start) * 255 / (len - 1)).clamp(0, 255) }
 }
 
 impl From<Color> for Paint {
@@ -92,6 +106,26 @@ impl<'a> Canvas<'a> {
         r
     }
 
+    pub fn push_clip(&mut self, rect: Rect) -> Rect {
+        let old = self.clip;
+        self.clip = old.intersect(&rect);
+        old
+    }
+
+    pub fn restore_clip(&mut self, clip: Rect) {
+        self.clip = clip;
+    }
+
+    pub fn push_alpha(&mut self, alpha: u8) -> u8 {
+        let old = self.alpha;
+        self.alpha = mul_alpha(old as u32, alpha as u32) as u8;
+        old
+    }
+
+    pub fn restore_alpha(&mut self, alpha: u8) {
+        self.alpha = alpha;
+    }
+
     pub fn faded<R>(&mut self, alpha: u8, f: impl FnOnce(&mut Self) -> R) -> R {
         let old = self.alpha;
         self.alpha = mul_alpha(old as u32, alpha as u32) as u8;
@@ -120,10 +154,8 @@ impl<'a> Canvas<'a> {
 
     fn row_paint(paint: &Paint, rect: &Rect, y: i32) -> Paint {
         match *paint {
-            Paint::Vertical(a, b) => {
-                let t = if rect.h <= 1 { 0 } else { ((y - rect.y) * 255 / (rect.h - 1)).clamp(0, 255) };
-                Paint::Solid(a.mix(b, t as u8))
-            }
+            Paint::Vertical(a, b) => Paint::Solid(a.mix(b, progress(y, rect.y, rect.h) as u8)),
+            Paint::Tri { vertical: true, from, mid, to, at } => Paint::Solid(tri(from, mid, to, at, progress(y, rect.y, rect.h))),
             p => p,
         }
     }
@@ -132,10 +164,8 @@ impl<'a> Canvas<'a> {
     fn color_at(&self, paint: &Paint, rect: &Rect, x: i32, y: i32) -> u32 {
         match *paint {
             Paint::Solid(c) => c.0,
-            Paint::Horizontal(a, b) => {
-                let t = if rect.w <= 1 { 0 } else { ((x - rect.x) * 255 / (rect.w - 1)).clamp(0, 255) };
-                a.mix(b, t as u8).0
-            }
+            Paint::Horizontal(a, b) => a.mix(b, progress(x, rect.x, rect.w) as u8).0,
+            Paint::Tri { from, mid, to, at, .. } => tri(from, mid, to, at, progress(x, rect.x, rect.w)).0,
             Paint::Glass(tint) => self.glass_at(x, y, tint),
             Paint::Vertical(a, _) => a.0,
         }

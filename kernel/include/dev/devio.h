@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define DEV_MAX 64
+#define DEV_MAX 128
 #define DEV_BARS 6
 
 enum pio_op {

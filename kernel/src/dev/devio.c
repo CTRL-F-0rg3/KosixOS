@@ -6,7 +6,7 @@
 #include "proc.h"
 #include "x86.h"
 
-#define IRQ_LINES 16
+#define ISA_LINES 16
 
 struct irq_line {
   int owner;
@@ -15,7 +15,7 @@ struct irq_line {
 
 static struct dev_info g_devs[DEV_MAX];
 static size_t g_dev_count;
-static struct irq_line g_irqs[IRQ_LINES];
+static struct irq_line g_irqs[ISA_LINES];
 
 static uint64_t bar_size(const pci_dev_t *d, unsigned i, bool *io, bool *wide) {
   uint8_t off = (uint8_t)(0x10 + i * 4);
@@ -113,7 +113,7 @@ int64_t devio_pio(unsigned op, uint32_t port, uint32_t value) {
   }
 }
 
-static bool irq_routable(unsigned irq) { return irq > 0 && irq < IRQ_LINES && irq != 2; }
+static bool irq_routable(unsigned irq) { return irq > 0 && irq < ISA_LINES && irq != 2; }
 
 int irq_claim(unsigned irq, int pid) {
   if (!irq_routable(irq)) return -1;
@@ -121,7 +121,7 @@ int irq_claim(unsigned irq, int pid) {
   if (l->owner != 0 && l->owner != pid && proc_by_pid(l->owner) != NULL) return -2;
   l->owner = pid;
   l->pending = 0;
-  pic_unmask(irq);
+  irq_line_unmask(irq);
   return 0;
 }
 
@@ -129,38 +129,38 @@ int irq_release(unsigned irq, int pid) {
   if (!irq_routable(irq) || g_irqs[irq].owner != pid) return -1;
   g_irqs[irq].owner = 0;
   g_irqs[irq].pending = 0;
-  pic_mask(irq);
+  irq_line_mask(irq);
   return 0;
 }
 
 uint32_t irq_take(int pid, uint32_t mask) {
   uint32_t fired = 0;
-  for (unsigned i = 1; i < IRQ_LINES; i++) {
+  for (unsigned i = 1; i < ISA_LINES; i++) {
     struct irq_line *l = &g_irqs[i];
     if (l->owner != pid || !(mask & (1U << i)) || l->pending == 0) continue;
     l->pending = 0;
     fired |= 1U << i;
-    pic_unmask(i);
+    irq_line_unmask(i);
   }
   return fired;
 }
 
 bool irq_fire(unsigned irq) {
-  if (irq >= IRQ_LINES || g_irqs[irq].owner == 0) return false;
+  if (irq >= ISA_LINES || g_irqs[irq].owner == 0) return false;
   struct irq_line *l = &g_irqs[irq];
   if (proc_by_pid(l->owner) == NULL) {
     l->owner = 0;
-    pic_mask(irq);
+    irq_line_mask(irq);
     return true;
   }
   l->pending++;
-  pic_mask(irq);
+  irq_line_mask(irq);
   proc_wake_waiting(W_IRQ, (uint64_t)l->owner);
   return true;
 }
 
 void irq_proc_exit(int pid) {
-  for (unsigned i = 1; i < IRQ_LINES; i++) {
+  for (unsigned i = 1; i < ISA_LINES; i++) {
     if (g_irqs[i].owner == pid) irq_release(i, pid);
   }
 }

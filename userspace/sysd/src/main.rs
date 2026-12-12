@@ -10,11 +10,11 @@ use alloc::vec::Vec;
 use rt::dev::{self, POWER_OFF, POWER_REBOOT};
 use rt::fs::{self, Error, File, KIND_CHAR, KIND_DIR, KIND_FILE, O_STAT, O_WRITE, Result, SEEK_CUR, SEEK_END, SEEK_SET, Stat};
 use rt::println;
-use rt::scheme::{Handles, Scheme, Server, normalize};
+use rt::scheme::{Handles, Scheme, Server, caller, normalize};
 
 rt::entry!(main);
 
-const ENTRIES: [&str; 10] = ["version", "uptime", "memory", "proc", "schemes", "power", "hostname", "null", "zero", "random"];
+const ENTRIES: [&str; 11] = ["version", "uptime", "memory", "proc", "devices", "schemes", "power", "hostname", "null", "zero", "random"];
 const DEVICES: [&str; 3] = ["null", "zero", "random"];
 
 struct Open {
@@ -22,6 +22,7 @@ struct Open {
     data: Vec<u8>,
     pos: usize,
     written: Vec<u8>,
+    by_root: bool,
 }
 
 struct SysScheme {
@@ -83,9 +84,16 @@ impl SysScheme {
                 format!("razem={}\nwolne={}\nzajete={}\n", i.mem_total, i.mem_free, i.mem_total.saturating_sub(i.mem_free))
             }
             "proc" => {
-                let mut s = String::from("PID   STAN     UPRAWNIENIA  NAZWA\n");
+                let mut s = String::from("PID   PPID  UID   STAN     UPRAWNIENIA  NAZWA\n");
                 for p in dev::processes() {
-                    s.push_str(&format!("{:<5} {:<8} {:<12} {}\n", p.pid, p.state_name(), caps(p.caps), p.name()));
+                    s.push_str(&format!("{:<5} {:<5} {:<5} {:<8} {:<12} {}\n", p.pid, p.parent, p.uid, p.state_name(), caps(p.caps), p.name()));
+                }
+                s
+            }
+            "devices" => {
+                let mut s = String::new();
+                for d in rt::hw::pci_devices() {
+                    s.push_str(&format!("{:02x}:{:02x}.{} {:04x}:{:04x} {:02x}{:02x}{:02x} {}\n", d.bus, d.slot, d.func, d.vendor, d.device, d.class, d.subclass, d.prog_if, d.irq));
                 }
                 s
             }
@@ -104,7 +112,7 @@ impl SysScheme {
         Ok(text.into_bytes())
     }
 
-    fn commit(&mut self, name: &str, data: &[u8]) -> Result<()> {
+    fn commit(&mut self, name: &str, data: &[u8], by_root: bool) -> Result<()> {
         let text = core::str::from_utf8(data).map_err(|_| Error::Invalid)?.trim();
         match name {
             "power" => {
@@ -119,6 +127,9 @@ impl SysScheme {
                 Err(Error::from_code(r.min(-1)))
             }
             "hostname" => {
+                if !by_root {
+                    return Err(Error::Denied);
+                }
                 if text.is_empty() || text.len() > 63 {
                     return Err(Error::Invalid);
                 }
@@ -147,7 +158,7 @@ impl Scheme for SysScheme {
         if flags & O_STAT != 0 && !name.is_empty() && !ENTRIES.contains(&name.as_str()) {
             return Err(Error::NotFound);
         }
-        Ok(self.handles.insert(Open { name, data, pos: 0, written: Vec::new() }))
+        Ok(self.handles.insert(Open { name, data, pos: 0, written: Vec::new(), by_root: caller().1.is_root() }))
     }
 
     fn read(&mut self, id: usize, buf: &mut [u8]) -> Result<usize> {
@@ -177,10 +188,10 @@ impl Scheme for SysScheme {
             return Ok(data.len());
         }
         h.written.extend_from_slice(data);
-        let (name, written) = (h.name.clone(), h.written.clone());
+        let (name, written, by_root) = (h.name.clone(), h.written.clone(), h.by_root);
         if written.contains(&b'\n') || name == "power" {
             self.handles.get(id)?.written.clear();
-            self.commit(&name, &written)?;
+            self.commit(&name, &written, by_root)?;
         }
         Ok(data.len())
     }
@@ -201,7 +212,7 @@ impl Scheme for SysScheme {
     fn close(&mut self, id: usize) -> Result<()> {
         let h = self.handles.remove(id)?;
         if !h.written.is_empty() {
-            self.commit(&h.name, &h.written)?;
+            self.commit(&h.name, &h.written, h.by_root)?;
         }
         Ok(())
     }

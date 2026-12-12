@@ -90,9 +90,9 @@ pub struct VirtioRegion {
 }
 
 pub fn pci_devices() -> Vec<PciDev> {
-    let mut buf = alloc::vec![PciDev::default(); 64];
+    let mut buf = alloc::vec![PciDev::default(); 128];
     let r = call2(SYS_PCI_LIST, buf.as_mut_ptr() as usize, buf.len());
-    buf.truncate(if r > 0 { (r as usize).min(64) } else { 0 });
+    buf.truncate(if r > 0 { (r as usize).min(128) } else { 0 });
     buf
 }
 
@@ -102,6 +102,19 @@ pub struct Mmio {
 }
 
 impl Mmio {
+    pub fn read64(&self, off: usize) -> u64 {
+        if off + 8 > self.len {
+            return u64::MAX;
+        }
+        unsafe { core::ptr::read_volatile((self.base + off) as *const u64) }
+    }
+
+    pub fn write64(&self, off: usize, v: u64) {
+        if off + 8 <= self.len {
+            unsafe { core::ptr::write_volatile((self.base + off) as *mut u64, v) }
+        }
+    }
+
     pub fn read8(&self, off: usize) -> u8 {
         if off >= self.len {
             return 0xFF;
@@ -121,6 +134,12 @@ impl Mmio {
             return 0xFFFF_FFFF;
         }
         unsafe { core::ptr::read_volatile((self.base + off) as *const u32) }
+    }
+
+    pub fn write8(&self, off: usize, v: u8) {
+        if off < self.len {
+            unsafe { core::ptr::write_volatile((self.base + off) as *mut u8, v) }
+        }
     }
 
     pub fn write16(&self, off: usize, v: u16) {
@@ -177,6 +196,58 @@ pub fn irq_wait(mask: u32, timeout_ns: u64) -> u32 {
     if r > 0 { r as u32 } else { 0 }
 }
 
+/// Copy of an ACPI table ("DSDT", "SSDT", "APIC"...); `index` picks among
+/// tables sharing a signature.
+pub fn acpi_table(sig: &[u8; 4], index: usize) -> Option<Vec<u8>> {
+    let code = u32::from_le_bytes(*sig) as usize;
+    let len = call4(SYS_ACPI_TABLE, code, index, 0, 0);
+    if len <= 0 {
+        return None;
+    }
+    let mut buf = alloc::vec![0u8; len as usize];
+    let r = call4(SYS_ACPI_TABLE, code, index, buf.as_mut_ptr() as usize, buf.len());
+    (r == len).then_some(buf)
+}
+
 pub fn input_push(kind: u8, code: u16, value: i32) -> bool {
     call3(SYS_INPUT_PUSH, kind as usize, code as usize, value as u32 as usize) == 0
+}
+
+/// Physically contiguous, zeroed memory a device can DMA into.
+pub struct Dma {
+    pub virt: usize,
+    pub phys: u64,
+    pub len: usize,
+}
+
+impl Dma {
+    pub fn alloc(len: usize) -> Option<Dma> {
+        let mut phys = 0u64;
+        let r = call2(SYS_DMA_ALLOC, len, &mut phys as *mut u64 as usize);
+        (r > 0).then_some(Dma { virt: r as usize, phys, len })
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        unsafe { core::slice::from_raw_parts(self.virt as *const u8, self.len) }
+    }
+
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(self.virt as *mut u8, self.len) }
+    }
+
+    pub fn read32(&self, off: usize) -> u32 {
+        unsafe { core::ptr::read_volatile((self.virt + off) as *const u32) }
+    }
+
+    pub fn write32(&self, off: usize, v: u32) {
+        unsafe { core::ptr::write_volatile((self.virt + off) as *mut u32, v) }
+    }
+
+    pub fn read64(&self, off: usize) -> u64 {
+        unsafe { core::ptr::read_volatile((self.virt + off) as *const u64) }
+    }
+
+    pub fn write64(&self, off: usize, v: u64) {
+        unsafe { core::ptr::write_volatile((self.virt + off) as *mut u64, v) }
+    }
 }

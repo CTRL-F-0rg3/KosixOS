@@ -6,6 +6,7 @@
  */
 #include "arch.h"
 #include "console.h"
+#include "fbcon.h"
 #include "dev/acpi.h"
 #include "dev/devio.h"
 #include "dev/blk.h"
@@ -17,6 +18,7 @@
 #include "mm/vmm.h"
 #include "ksys.h"
 #include "proc.h"
+#include "version.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -233,6 +235,36 @@ static const char *basename(const char *path) {
   return name;
 }
 
+static bool has_word(const char *s, const char *word) {
+  size_t n = strlen(word);
+  for (const char *p = s; p && *p; p++) {
+    if ((p == s || p[-1] == ' ' || p[-1] == ',') && strncmp(p, word, n) == 0 &&
+        (p[n] == 0 || p[n] == ' ' || p[n] == ',')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool is_ramdisk(const struct limine_file *f) { return has_word(f->string, "ramdisk"); }
+
+/* A module tagged "ramdisk" is a disk image (GPT with ESP + KosixFS) that
+   becomes block device 0. Tagged "live" as well, it turns on live mode:
+   the system runs entirely from RAM and physical disks are read-only. */
+static void register_ramdisks(void) {
+  if (module_request.response == NULL) return;
+  for (uint64_t i = 0; i < module_request.response->module_count; i++) {
+    struct limine_file *f = module_request.response->modules[i];
+    if (!is_ramdisk(f)) continue;
+    bool live = has_word(f->string, "live");
+    if (blk_register_ram(live ? "KosixOS Live" : "ramdisk", f->address, f->size, live ? BLK_F_LIVE_MEDIUM : 0) >= 0 &&
+        live) {
+      blk_set_live(true);
+      kprintf("[boot] tryb live: system w RAM, dyski fizyczne tylko do odczytu\n");
+    }
+  }
+}
+
 static void spawn_modules(void) {
   if (module_request.response == NULL) {
     kprintf("[boot] no modules\n");
@@ -240,6 +272,7 @@ static void spawn_modules(void) {
   }
   for (uint64_t i = 0; i < module_request.response->module_count; i++) {
     struct limine_file *f = module_request.response->modules[i];
+    if (is_ramdisk(f)) continue;
     char name[16] = {0};
     const char *base = basename(f->path);
     for (size_t n = 0; n < sizeof(name) - 1 && base[n] && base[n] != '.'; n++) name[n] = base[n];
@@ -255,7 +288,7 @@ void kmain(void) {
   if (LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision) == false) {
     hcf();
   }
-  kprintf("\nKosixOS booting\n");
+  kprintf("\nKosixOS %s\n", KOSIX_VERSION_FULL);
 
   if (!kosix_mm_init_from_limine() || pmm_free_bytes() == 0ULL) {
     panic("memory init failed");
@@ -277,6 +310,11 @@ void kmain(void) {
     g_fb_info.pitch = fb->pitch;
     g_fb_info.bpp = fb->bpp;
     draw_splash();
+    if (fb->bpp == 32) {
+      uint64_t log_top = g_fb.height / 2ULL + AXOLOTL_VEC_H / 2ULL + 48ULL + 8ULL * 6ULL;
+      if (log_top + 64 > g_fb.height) log_top = g_fb.height / 2ULL;
+      fbcon_init(g_fb.addr, g_fb.width, g_fb.height, g_fb.pitch, log_top);
+    }
     kprintf("[fb] %lux%lu pitch=%lu bpp=%u\n", fb->width, fb->height, fb->pitch, fb->bpp);
   }
 
@@ -284,16 +322,18 @@ void kmain(void) {
   idt_init();
   fpu_init();
   syscall_init();
-  pic_init();
-  pit_init(PROC_TICK_HZ);
-  pic_unmask(0);
-  sys_init(rtc_unix_time());
   acpi_init();
+  timer_init(PROC_TICK_HZ);
+  sys_init(rtc_unix_time());
   devio_init();
   proc_init();
 
-  usb_init();
+  register_ramdisks();
   ahci_init();
+  ahci_register_all();
+  nvme_init();
+  sdhci_init();
+  usb_init();
   spawn_modules();
   proc_start();
 }

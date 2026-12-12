@@ -2,6 +2,7 @@
 #define KOSIX_DEV_HID_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct hid_field {
@@ -28,5 +29,6 @@ typedef struct hid_dev {
 void hid_init_keyboard(hid_dev_t *dev);
 bool hid_init_pointer(hid_dev_t *dev, const uint8_t *desc, uint16_t len);
 void hid_report(hid_dev_t *dev, const uint8_t *data, uint32_t len);
+void hid_describe(const hid_dev_t *dev, char *out, size_t max);
 
 #endif

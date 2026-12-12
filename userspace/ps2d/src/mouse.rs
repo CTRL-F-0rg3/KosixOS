@@ -1,12 +1,15 @@
 use rt::dev::{INPUT_BTN, INPUT_REL};
 use rt::hw;
 
-use crate::i8042::{ACK, Controller, read};
+use crate::i8042::{ACK, Controller, read, read_within};
 
 const AXIS_X: u16 = 0;
 const AXIS_Y: u16 = 1;
 const AXIS_WHEEL: u16 = 2;
 
+const RESET: u8 = 0xFF;
+const RESET_OK: u8 = 0xAA;
+const RESET_TIMEOUT_MS: u64 = 1500;
 const SET_DEFAULTS: u8 = 0xF6;
 const SET_RATE: u8 = 0xF3;
 const GET_ID: u8 = 0xF2;
@@ -24,7 +27,19 @@ fn set_rate(ctl: &Controller, rate: u8) -> bool {
 }
 
 impl Mouse {
+    fn reset(ctl: &Controller) -> bool {
+        if ctl.send(true, RESET) != Some(ACK) {
+            return false;
+        }
+        let passed = read_within(RESET_TIMEOUT_MS) == Some(RESET_OK);
+        let _device_id = read_within(50);
+        passed
+    }
+
     pub fn init(ctl: &Controller) -> Option<Mouse> {
+        if !Self::reset(ctl) {
+            return None;
+        }
         if ctl.send(true, SET_DEFAULTS) != Some(ACK) {
             return None;
         }

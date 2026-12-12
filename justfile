@@ -3,16 +3,16 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 cc := "gcc"
 ld := "ld"
 zig := "zig"
-cflags := "-ffreestanding -fno-stack-protector -fno-pic -mno-red-zone -mcmodel=kernel -mgeneral-regs-only -Ikernel/include -Ithird_party -Wall -Wextra -O2"
+cflags := "-ffreestanding -fno-stack-protector -fno-pic -mno-red-zone -mcmodel=kernel -mgeneral-regs-only -fno-omit-frame-pointer -Ikernel/include -Ibuild/generated -Ithird_party -Wall -Wextra -O2"
 zigflags := "-target x86_64-freestanding-none -mcpu=x86_64-sse-sse2-mmx+soft_float -mcmodel=kernel -fno-PIC -mno-red-zone -fno-stack-check -O ReleaseSmall"
 ldflags := "-n -T linker.ld -z max-page-size=0x1000"
-wip_sources := "kernel/src/sched.c kernel/src/task.c kernel/src/fair.c kernel/src/sched_stub.c"
+wip_sources := ""
 
 build_dir := "build"
 obj_dir := build_dir + "/obj"
 kernel_elf := build_dir + "/kosixos.elf"
 user_target := "userspace/target/x86_64-unknown-none/release"
-drivers := "displayd ps2d seriald netd intel-gpu amd-gpu"
+drivers := "displayd ps2d seriald netd intel-gpu amd-gpu i2chidd"
 qemu_devices := "-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-tablet,bus=xhci.0"
 qemu := "qemu-system-x86_64 -M q35 -m 1G -drive format=raw,file=" + build_dir + "/kosixos.img -serial stdio " + qemu_devices
 logo_svg := "kosix-logo-flat.svg"
@@ -21,9 +21,35 @@ logo_header := "kernel/include/axolotl_vec.h"
 default: run
 
 logo:
-    cd userspace && cargo run -q --release -p svgvec --target "$(rustc -vV | sed -n 's/^host: //p')" -- ../{{logo_svg}} 340 ../{{logo_header}}
+    if [ -f {{logo_svg}} ]; then cd userspace && cargo run -q --release -p svgvec --bin svgvec --target "$(rustc -vV | sed -n 's/^host: //p')" -- ../{{logo_svg}} 340 ../{{logo_header}}; fi
 
-kernel: logo
+# Regenerates the kernel console font (only needed when changing the font).
+font:
+    cd userspace && cargo run -q --release -p svgvec --bin fontgen --target "$(rustc -vV | sed -n 's/^host: //p')" -- assets/fonts/NotoSansMono-Regular.ttf ../kernel/include/font8x16.h
+
+version_file := "VERSION"
+build_number_file := build_dir + "/build-number"
+generated_dir := build_dir + "/generated"
+
+version:
+    mkdir -p {{generated_dir}}
+    @version=$(cat {{version_file}}); \
+    build=$(cat {{build_number_file}} 2>/dev/null || echo 0); \
+    date=$(date +%Y-%m-%d); \
+    printf '%s\n' "#ifndef KOSIX_VERSION_H" "#define KOSIX_VERSION_H" \
+        "#define KOSIX_VERSION \"$version\"" \
+        "#define KOSIX_BUILD $build" \
+        "#define KOSIX_BUILD_DATE \"$date\"" \
+        "#define KOSIX_VERSION_FULL \"$version-b$build ($date)\"" \
+        "#endif" > {{generated_dir}}/version.h.new; \
+    cmp -s {{generated_dir}}/version.h.new {{generated_dir}}/version.h || mv {{generated_dir}}/version.h.new {{generated_dir}}/version.h; \
+    rm -f {{generated_dir}}/version.h.new
+
+bump-build:
+    mkdir -p {{build_dir}}
+    echo $(( $(cat {{build_number_file}} 2>/dev/null || echo 0) + 1 )) > {{build_number_file}}
+
+kernel: logo version
     mkdir -p {{obj_dir}}
     @objs=""; \
     for src in $(find kernel/src -name '*.c' -o -name '*.S' | sort); do \
@@ -39,7 +65,15 @@ kernel: logo
         {{zig}} build-obj {{zigflags}} "$src" -femit-bin="$obj"; \
         objs="$objs $obj"; \
     done; \
-    {{ld}} {{ldflags}} $objs -o {{kernel_elf}}
+    {{ld}} {{ldflags}} $objs -o {{kernel_elf}}; \
+    nm -n {{kernel_elf}} | awk 'BEGIN { print "#include \"ksyms.h\""; print "const struct ksym g_ksyms[] = {" } \
+        $2 ~ /^[tT]$/ { printf "  {0x%sULL, \"%s\"},\n", $1, $3; n++ } \
+        END { print "  {0, 0}};"; printf "const unsigned g_ksyms_count = %d;\n", n }' > {{obj_dir}}/ksyms_gen.c; \
+    {{cc}} {{cflags}} -c {{obj_dir}}/ksyms_gen.c -o {{obj_dir}}/ksyms_gen.o; \
+    {{ld}} {{ldflags}} $objs {{obj_dir}}/ksyms_gen.o -o {{kernel_elf}}.tmp; \
+    nm -n {{kernel_elf}} | grep -i " t " > {{obj_dir}}/syms1; nm -n {{kernel_elf}}.tmp | grep -i " t " > {{obj_dir}}/syms2; \
+    cmp -s {{obj_dir}}/syms1 {{obj_dir}}/syms2 || { echo "ksyms: adresy funkcji się przesunęły"; exit 1; }; \
+    mv {{kernel_elf}}.tmp {{kernel_elf}}
 
 user:
     rustup target list --installed | grep -qx x86_64-unknown-none || rustup target add x86_64-unknown-none
@@ -47,7 +81,9 @@ user:
     mkdir -p {{build_dir}}
     cp {{user_target}}/vgpu {{build_dir}}/vgpu.elf
     cp {{user_target}}/loom {{build_dir}}/loom.elf
-    cp {{user_target}}/loomde {{build_dir}}/loomde.elf
+    cp {{user_target}}/greeter {{build_dir}}/greeter.elf
+    cp {{user_target}}/authd {{build_dir}}/authd.elf
+    cp {{user_target}}/piped {{build_dir}}/piped.elf
     cp {{user_target}}/ttyd {{build_dir}}/ttyd.elf
     cp {{user_target}}/fsd {{build_dir}}/fsd.elf
     cp {{user_target}}/sysd {{build_dir}}/sysd.elf
@@ -55,9 +91,26 @@ user:
     mkdir -p {{build_dir}}/root/bin
     cp {{user_target}}/kosh {{build_dir}}/root/bin/kosh
     cp {{user_target}}/kosh {{build_dir}}/root/bin/sh
+    for b in login su; do cp {{user_target}}/$b {{build_dir}}/root/bin/$b; done
+    mkdir -p {{build_dir}}/root/usr/bin
+    cp {{user_target}}/kterm {{build_dir}}/root/usr/bin/kterm
+    for b in login-screen sudo passwd useradd userdel usermod groupadd id; do cp {{user_target}}/$b {{build_dir}}/root/usr/bin/$b; done
+    cp {{user_target}}/sys-demo {{build_dir}}/root/usr/bin/sysdemo
+    for d in userspace/de/*/; do [ -f "$d/Cargo.toml" ] || continue; n=$(basename "$d"); cp {{user_target}}/$(echo "$n" | tr - _) {{build_dir}}/root/usr/bin/$n; done
+    for d in userspace/apps/*/; do [ -f "$d/Cargo.toml" ] || continue; n=$(sed -n 's/^name = "\(.*\)"/\1/p' "$d/Cargo.toml" | head -1); cp {{user_target}}/$n {{build_dir}}/root/usr/bin/$n; done
+    mkdir -p {{build_dir}}/root/usr/share/icons/apps
+    cp icons_app/ikony-bez-ramek/*.svg {{build_dir}}/root/usr/share/icons/apps/
+    mkdir -p {{build_dir}}/root/etc && cp {{version_file}} {{build_dir}}/root/etc/kosix-version
 
 ports *names:
     bash ports/build.sh {{names}}
+
+fetch:
+    ports/servo/alpine.sh "cd userspace/kosix-fetch && RUSTFLAGS='-C target-feature=-crt-static' CARGO_TARGET_DIR=/kosix/build/ports/fetch-target cargo build --release --target x86_64-unknown-linux-musl"
+    install -Dm755 build/ports/fetch-target/x86_64-unknown-linux-musl/release/kosix-fetch {{build_dir}}/root/usr/bin/kosix-fetch
+
+browser:
+    ports/servo/build.sh
 
 std:
     cd userspace/std && RUSTC_BOOTSTRAP=1 cargo build --release
@@ -67,11 +120,31 @@ std:
 img: kernel user
     just --justfile boot/justfile --working-directory boot img
 
+# Live ISO (USB/DVD, UEFI + BIOS): system in RAM, disks read-only.
+iso: bump-build kernel user
+    just --justfile boot/justfile --working-directory boot version="$(cat {{version_file}})" build="$(cat {{build_number_file}})" iso
+
+# Boot the live ISO in QEMU with UEFI firmware (OVMF), an NVMe disk and USB.
+run-iso: iso
+    @ovmf=""; for f in /usr/share/edk2/x64/OVMF_CODE.4m.fd /usr/share/edk2-ovmf/x64/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/ovmf/x64/OVMF.fd; do [ -f "$f" ] && ovmf="$f" && break; done; \
+    [ -f {{build_dir}}/nvme.img ] || dd if=/dev/zero of={{build_dir}}/nvme.img bs=1M count=64 status=none; \
+    accel=""; if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then accel="-enable-kvm -cpu host"; fi; \
+    qemu-system-x86_64 -M q35 -m 2G $accel ${ovmf:+-drive if=pflash,format=raw,readonly=on,file=$ovmf} \
+        -cdrom {{build_dir}}/kosixos-live.iso -boot d -serial stdio \
+        -drive file={{build_dir}}/nvme.img,if=none,id=nvm,format=raw -device nvme,serial=kosix0,drive=nvm \
+        {{qemu_devices}} -device usb-hub,bus=xhci.0,port=1 -device usb-kbd,bus=xhci.0,port=1.1 -nic user,model=e1000e
+
 run: img
     if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then {{qemu}} -enable-kvm -cpu host; else echo "brak dostępu do /dev/kvm, uruchamiam bez KVM"; {{qemu}}; fi
 
 run-tcg: img
     {{qemu}}
+
+studio project="desktops/aurora":
+    cd tools/studio && /usr/bin/python3 -m kstudio "{{justfile_directory()}}/{{project}}"
+
+studio-generate project="desktops/aurora":
+    cd tools/studio && /usr/bin/python3 -m kstudio --generate "{{justfile_directory()}}/{{project}}"
 
 clean:
     rm -rf {{build_dir}}

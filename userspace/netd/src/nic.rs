@@ -1,7 +1,19 @@
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 
 use rt::hw::{self, PciDev};
+
+/// A NIC that can move Ethernet frames (polled).
+pub trait Driver {
+    fn mac(&self) -> [u8; 6];
+    /// (link up, speed in Mb/s, full duplex)
+    fn link(&self) -> (bool, u32, bool);
+    fn send(&mut self, frame: &[u8]) -> bool;
+    /// `Some(0)` means a frame was consumed but dropped (error/oversize).
+    fn recv(&mut self, out: &mut [u8]) -> Option<usize>;
+    fn counters(&self) -> (u64, u64);
+}
 
 pub struct Link {
     pub up: bool,
@@ -29,7 +41,7 @@ const RTL8139_MSR_LINKB: u8 = 1 << 2;
 const RTL8139_MSR_SPEED10: u8 = 1 << 3;
 const RTL8169_PHY_STATUS: usize = 0x6C;
 
-const E1000_IDS: [(u16, &str); 14] = [
+const E1000_IDS: [(u16, &str); 36] = [
     (0x100E, "82540EM"),
     (0x100F, "82545EM"),
     (0x10D3, "82574L"),
@@ -44,6 +56,28 @@ const E1000_IDS: [(u16, &str); 14] = [
     (0x1533, "I210"),
     (0x1539, "I211"),
     (0x15F3, "I225-V"),
+    (0x10D3, "82574L"),
+    (0x153B, "I217-V"),
+    (0x155A, "I218-LM"),
+    (0x1559, "I218-V"),
+    (0x15A0, "I218-LM"),
+    (0x15A1, "I218-V"),
+    (0x15A2, "I218-LM"),
+    (0x15B7, "I219-LM"),
+    (0x15B9, "I219-LM"),
+    (0x15D7, "I219-LM"),
+    (0x15D8, "I219-V"),
+    (0x15E3, "I219-LM"),
+    (0x15D6, "I219-V"),
+    (0x15BB, "I219-LM"),
+    (0x15BC, "I219-V"),
+    (0x15BD, "I219-LM"),
+    (0x15BE, "I219-V"),
+    (0x15BF, "I219-LM"),
+    (0x15C0, "I219-V"),
+    (0x0D4E, "I219-LM"),
+    (0x0D4C, "I219-LM"),
+    (0x0D4D, "I219-V"),
 ];
 
 fn mac_from(bytes: &[u8]) -> Option<[u8; 6]> {
@@ -136,11 +170,62 @@ pub fn probe(dev: &PciDev) -> Option<Nic> {
         (0x8086, d) => E1000_IDS.iter().find(|e| e.0 == d).map(|e| e1000(dev, e.1)),
         (0x1AF4, 0x1000 | 0x1041) => Some(virtio(dev)),
         (0x10EC, 0x8139) => Some(rtl8139(dev)),
-        (0x10EC, 0x8161 | 0x8168 | 0x8169) => Some(rtl8169(dev)),
+        (0x10EC, 0x8161 | 0x8168 | 0x8169 | 0x8136) => Some(rtl8169(dev)),
+        _ => None,
+    }
+}
+
+/// Bring up a driver that can actually transmit and receive.
+pub fn open(dev: &PciDev) -> Option<Box<dyn Driver>> {
+    match (dev.vendor, dev.device) {
+        (0x8086, 0x1533 | 0x1539 | 0x15F3) => None,
+        (0x8086, 0x100E | 0x100F) => Some(Box::new(crate::e1000::E1000::new(dev, false)?)),
+        (0x8086, d) if E1000_IDS.iter().any(|e| e.0 == d) => Some(Box::new(crate::e1000::E1000::new(dev, true)?)),
+        (0x10EC, 0x8161 | 0x8168 | 0x8169 | 0x8136) => Some(Box::new(crate::rtl8169::Rtl8169::new(dev)?)),
         _ => None,
     }
 }
 
 pub fn mac_text(mac: &[u8; 6]) -> String {
     format!("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5])
+}
+
+pub struct Loopback {
+    frames: alloc::collections::VecDeque<alloc::vec::Vec<u8>>,
+    sent: u64,
+}
+
+impl Loopback {
+    pub const MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 1];
+
+    pub fn new() -> Loopback {
+        Loopback { frames: alloc::collections::VecDeque::new(), sent: 0 }
+    }
+}
+
+impl Driver for Loopback {
+    fn mac(&self) -> [u8; 6] {
+        Self::MAC
+    }
+
+    fn link(&self) -> (bool, u32, bool) {
+        (true, 0, true)
+    }
+
+    fn send(&mut self, frame: &[u8]) -> bool {
+        self.sent += 1;
+        self.frames.push_back(frame.to_vec());
+        true
+    }
+
+    fn recv(&mut self, out: &mut [u8]) -> Option<usize> {
+        let frame = self.frames.pop_front()?;
+        let n = frame.len().min(out.len());
+        out[..n].copy_from_slice(&frame[..n]);
+        Some(n)
+    }
+
+    fn counters(&self) -> (u64, u64) {
+        (self.sent, self.sent)
+    }
 }

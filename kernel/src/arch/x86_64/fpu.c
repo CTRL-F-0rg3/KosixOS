@@ -11,6 +11,11 @@
 static uint8_t g_template[FPU_STATE_SIZE] __attribute__((aligned(16)));
 
 void fpu_init(void) {
+  fpu_cpu_init();
+  fpu_save(g_template);
+}
+
+void fpu_cpu_init(void) {
   uint64_t cr0, cr4;
   __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
   cr0 = (cr0 & ~(CR0_EM | CR0_TS)) | CR0_MP | CR0_NE;
@@ -20,7 +25,6 @@ void fpu_init(void) {
   __asm__ volatile("mov %0, %%cr4" : : "r"(cr4));
   uint32_t mxcsr = 0x1F80;
   __asm__ volatile("fninit; ldmxcsr %0" : : "m"(mxcsr));
-  fpu_save(g_template);
 }
 
 void fpu_reset(uint8_t *state) {

@@ -3,8 +3,8 @@ use alloc::format;
 use term::pty;
 use term::vt::Screen;
 
-const SHELLS: [&str; 2] = ["/bin/kosh", "/bin/sh"];
-const ENV: [&str; 7] = ["PATH=/bin:/usr/bin", "HOME=/home", "PWD=/home", "TERM=xterm-256color", "SHELL=/bin/kosh", "LANG=pl_PL.UTF-8", "USER=kosix"];
+const LOGIN: &str = "/bin/login";
+const ENV: [&str; 4] = ["PATH=/bin:/usr/bin", "HOME=/", "TERM=xterm-256color", "LANG=pl_PL.UTF-8"];
 
 pub struct Console {
     pub vt: usize,
@@ -29,8 +29,9 @@ impl Console {
             self.screen.feed(b"\x1b[31mttyd: brak schematu tty\x1b[0m\r\n");
             return;
         };
-        let Some((path, image)) = SHELLS.iter().find_map(|p| rt::fs::read(p).ok().map(|b| (*p, b))) else {
-            self.screen.feed("\x1b[31mttyd: nie znaleziono powłoki\x1b[0m\r\n".as_bytes());
+        let path = LOGIN;
+        let Ok(image) = rt::fs::read(path) else {
+            self.screen.feed("\x1b[31mttyd: nie znaleziono /bin/login\x1b[0m\r\n".as_bytes());
             pty::close(id);
             return;
         };
@@ -81,7 +82,7 @@ impl Console {
             self.screen.feed(&rest);
             pty::close(id);
             self.session = None;
-            self.screen.feed(format!("\r\n\x1b[2m[powłoka zakończona, kod {code} — dowolny klawisz uruchamia nową]\x1b[0m\r\n\r\n").as_bytes());
+            self.screen.feed(format!("\r\n\x1b[2m[sesja zakończona, kod {code} — dowolny klawisz, aby się zalogować]\x1b[0m\r\n\r\n").as_bytes());
             self.dirty = true;
         }
     }

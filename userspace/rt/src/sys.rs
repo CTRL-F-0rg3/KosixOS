@@ -105,6 +105,17 @@ pub const SYS_DEV_MAP: usize = 66;
 pub const SYS_PIO: usize = 67;
 pub const SYS_IRQ: usize = 68;
 pub const SYS_INPUT_PUSH: usize = 69;
+pub const SYS_SCHED_SET: usize = 70;
+pub const SYS_SCHED_GET: usize = 71;
+pub const SYS_DMA_ALLOC: usize = 72;
+pub const SYS_BLK_COUNT: usize = 73;
+pub const SYS_ACPI_TABLE: usize = 74;
+pub const SYS_SHM_PHYS: usize = 75;
+pub const SYS_KLOG: usize = 76;
+pub const SYS_EXEC: usize = 81;
+pub const SYS_CRED_GET: usize = 87;
+pub const SYS_CRED_SET: usize = 88;
+pub const SYS_GETPPID: usize = 89;
 
 pub const E_AGAIN: isize = -6;
 pub const E_TIMEDOUT: isize = -9;
@@ -152,6 +163,14 @@ pub fn yield_now() {
 
 pub fn debug_write(buf: &[u8]) -> isize {
     call2(SYS_DEBUG_WRITE, buf.as_ptr() as usize, buf.len())
+}
+
+/// The newest part of the kernel log (everything printed since boot).
+pub fn klog() -> alloc::vec::Vec<u8> {
+    let mut buf = alloc::vec![0u8; 128 * 1024];
+    let n = call2(SYS_KLOG, buf.as_mut_ptr() as usize, buf.len());
+    buf.truncate(n.max(0) as usize);
+    buf
 }
 
 pub fn pid() -> usize {

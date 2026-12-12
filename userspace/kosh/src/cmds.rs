@@ -8,17 +8,22 @@ use rt::fs::{self, Error, File, O_CREATE, O_READ, O_WRITE};
 use rt::io::{self, Out};
 use rt::time::DateTime;
 
+use crate::perm::{self, Names};
 use crate::{Io, Shell, file_name, split_scheme};
 
 pub const NAMES: &[&str] = &[
-    "accent", "cat", "cd", "clear", "cp", "date", "df", "echo", "env", "exit", "export", "false", "free", "grep", "head", "help", "history",
-    "hostname", "kill", "lock", "ls", "lua", "mkdir", "mv", "neofetch", "notify", "open", "poweroff", "ps", "pwd", "reboot", "rm", "rmdir",
-    "schemes", "shutdown", "sleep", "source", "stat", "sync", "tail", "theme", "tiling", "touch", "true", "type", "uname", "unset", "uptime",
-    "wc", "which", "whoami",
+    "accent", "arp", "cat", "cd", "chmod", "chown", "chrt", "clear", "cp", "date", "df", "dmesg", "echo", "env", "exit", "export", "false", "free", "grep", "head", "help",
+    "history", "hostname", "ifconfig", "ip", "kill", "lock", "logout", "ls", "lua", "mkdir", "mv", "neofetch", "notify", "open", "ping", "poweroff", "ps",
+    "pwd", "reboot", "renice", "rm", "rmdir", "sched", "schemes", "shutdown", "sleep", "source", "stat", "sync", "tail", "theme", "tiling",
+    "touch", "true", "type", "uname", "unset", "uptime", "wc", "which", "whoami",
 ];
 
 const HELP: &str = "\x1b[1mPliki\x1b[0m      ls [-la] cd pwd cat head tail wc grep touch mkdir [-p] rm [-rf] rmdir mv cp [-r] stat
-\x1b[1mSystem\x1b[0m     ps kill free df uptime uname [-a] date hostname whoami schemes sync sleep
+\x1b[1mSystem\x1b[0m     dmesg ps kill free df uptime uname [-a] date hostname whoami schemes sync sleep
+\x1b[1mUżytkownicy\x1b[0m chmod [-R] <tryb> chown [-R] <użytkownik[:grupa]> id su sudo passwd logout
+            useradd [-a] [-c nazwa] <login>  userdel [-r]  usermod -a|-A|-G  groupadd
+\x1b[1mSieć\x1b[0m       ip/ifconfig [eth0] ping <adres IPv4> arp
+\x1b[1mHarmonogram\x1b[0m sched [pid]  renice <nice> <pid>  chrt -f|-r <1-99> <pid>  chrt -o|-b|-i <nice> <pid>
 \x1b[1mZasilanie\x1b[0m  poweroff shutdown reboot
 \x1b[1mPowłoka\x1b[0m    echo export unset env history which type source exit clear lua true false
 \x1b[1mPulpit\x1b[0m     open <aplikacja|plik> theme accent tiling lock notify   (gdy działa loom)
@@ -192,6 +197,7 @@ fn ls(sh: &Shell, c: &Ctx, args: &[&str]) -> i32 {
     let targets: Vec<&str> = if rest.is_empty() { alloc::vec![sh.cwd.as_str()] } else { rest };
     let mut code = 0;
     let many = targets.len() > 1;
+    let names = if long { Some(Names::load()) } else { None };
     for t in &targets {
         let path = sh.path(t);
         let st = match fs::stat(&path) {
@@ -222,12 +228,17 @@ fn ls(sh: &Shell, c: &Ctx, args: &[&str]) -> i32 {
             if long {
                 let st = fs::stat(&format!("{base}/{}", e.name)).unwrap_or_default();
                 let d = DateTime::from_unix(st.mtime as i64 + tz() as i64 * 60);
-                let kind = if e.is_dir { 'd' } else if st.kind == fs::KIND_CHAR { 'c' } else { '-' };
+                let mut mode = accounts::mode_string(e.is_dir, st.mode);
+                if st.kind == fs::KIND_CHAR {
+                    mode.replace_range(0..1, "c");
+                }
                 let name = if e.is_dir { format!("\x1b[1;34m{}/\x1b[0m", e.name) } else { e.name.clone() };
+                let names = names.as_ref().unwrap();
                 let _ = writeln!(
                     c.out(),
-                    "{kind}{:o} {:>10}  {:04}-{:02}-{:02} {:02}:{:02}  {name}",
-                    st.mode & 0o777,
+                    "{mode} {:<8} {:<8} {:>10}  {:04}-{:02}-{:02} {:02}:{:02}  {name}",
+                    names.user(st.uid()),
+                    names.group(st.gid()),
                     if e.is_dir { String::from("-") } else { human(st.size) },
                     d.year,
                     d.month,
@@ -254,13 +265,13 @@ fn ls(sh: &Shell, c: &Ctx, args: &[&str]) -> i32 {
 fn neofetch(c: &Ctx) {
     let i = dev::sysinfo();
     let s = i.uptime_ns / 1_000_000_000;
-    let user = rt::env::var("USER").unwrap_or("kosix");
+    let user = accounts::user_name(rt::cred::uid());
     let host = fs::read_to_string("sys:/hostname").map(|h| h.trim().to_string()).unwrap_or_default();
     let (cols, rows) = io::winsize(c.io.out).unwrap_or((0, 0));
     let logo = ["   ▄█▀▀▀█▄   ", "  ▐█ ◕ ◕ █▌  ", "  ▐█  ‿  █▌  ", "   ▀█▄▄▄█▀   ", "  ▄▀▀ ▀ ▀▀▄  "];
     let info = [
         format!("\x1b[1;36m{user}@{host}\x1b[0m"),
-        String::from("\x1b[1mSystem\x1b[0m   KosixOS 0.1 x86_64"),
+        format!("\x1b[1mSystem\x1b[0m   KosixOS {} x86_64", dev::sysinfo().version()),
         String::from("\x1b[1mJądro\x1b[0m    mikrojądro kosix (C, Zig, asm)"),
         String::from("\x1b[1mPowłoka\x1b[0m  kosh"),
         format!("\x1b[1mTerminal\x1b[0m {}x{}", cols, rows),
@@ -278,6 +289,9 @@ pub fn builtin(sh: &mut Shell, args: &[&str], io: &Io) -> Option<i32> {
     let c = Ctx { io };
     let cmd = args[0];
     let rest = &args[1..];
+    if cmd == "lua" && sh.find_program(cmd).is_some() {
+        return None;
+    }
     let code = match cmd {
         "help" => {
             let _ = writeln!(c.out(), "{HELP}");
@@ -289,6 +303,12 @@ pub fn builtin(sh: &mut Shell, args: &[&str], io: &Io) -> Option<i32> {
             sh.running = false;
             rest.first().and_then(|v| v.parse().ok()).unwrap_or(sh.status)
         }
+        "dmesg" => {
+            // log of the kernel and every driver since boot; `dmesg | tail -n 30` for the end
+            let log = rt::sys::klog();
+            c.print(&String::from_utf8_lossy(&log));
+            0
+        }
         "clear" => {
             c.print("\x1b[H\x1b[2J\x1b[3J");
             0
@@ -298,7 +318,7 @@ pub fn builtin(sh: &mut Shell, args: &[&str], io: &Io) -> Option<i32> {
             0
         }
         "cd" => {
-            let home = rt::env::var("HOME").unwrap_or("/home");
+            let home = rt::env::var("HOME").unwrap_or("/");
             let arg = rest.first().copied().unwrap_or(home);
             let arg = if arg == "-" { rt::env::var("OLDPWD").unwrap_or(home) } else { arg };
             let dir = sh.path(arg);
@@ -535,11 +555,16 @@ pub fn builtin(sh: &mut Shell, args: &[&str], io: &Io) -> Option<i32> {
                         };
                         let _ = writeln!(
                             c.out(),
-                            "  ścieżka:     {p}\n  typ:         {kind}\n  rozmiar:     {} ({} B)\n  i-węzeł:     {}\n  uprawnienia: {:o}\n  zmieniono:   {:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                            "  ścieżka:     {p}\n  typ:         {kind}\n  rozmiar:     {} ({} B)\n  i-węzeł:     {}\n  uprawnienia: {} ({:04o})\n  właściciel:  {} ({})\n  grupa:       {} ({})\n  zmieniono:   {:04}-{:02}-{:02} {:02}:{:02}:{:02}",
                             human(st.size),
                             st.size,
                             st.ino,
+                            accounts::mode_string(st.is_dir(), st.mode),
                             st.mode,
+                            accounts::user_name(st.uid()),
+                            st.uid(),
+                            accounts::group_name(st.gid()),
+                            st.gid(),
                             d.year,
                             d.month,
                             d.day,
@@ -553,13 +578,50 @@ pub fn builtin(sh: &mut Shell, args: &[&str], io: &Io) -> Option<i32> {
             }
             code
         }
-        "ps" => match fs::read_to_string("sys:/proc") {
-            Ok(t) => {
-                c.print(&t);
-                0
+        "ps" => {
+            c.print(&perm::ps_table());
+            0
+        }
+        "chmod" | "chown" => {
+            let (flags, rest) = split_flags(rest);
+            let recursive = flags.contains('R');
+            let [spec, paths @ ..] = &rest[..] else {
+                return Some(c.usage(if cmd == "chmod" { "chmod [-R] <tryb|u+x,go-w> <ścieżka…>" } else { "chown [-R] <użytkownik[:grupa]|:grupa> <ścieżka…>" }));
+            };
+            if paths.is_empty() {
+                return Some(c.usage(&format!("{cmd} [-R] … <ścieżka…>")));
             }
-            Err(e) => c.fail("ps", "sys:/proc", e),
-        },
+            let owner = if cmd == "chown" {
+                match perm::resolve_owner(spec) {
+                    Ok(o) => Some(o),
+                    Err(_) => return Some(c.fail(cmd, spec, Error::NotFound)),
+                }
+            } else {
+                None
+            };
+            let mut code = 0;
+            for a in paths {
+                let result = perm::walk(&sh.path(a), recursive, &mut |p| match owner {
+                    Some((uid, gid)) => fs::chown(p, uid, gid),
+                    None => {
+                        let st = fs::stat(p)?;
+                        let mode = perm::parse_mode(spec, st.mode, st.is_dir()).ok_or(Error::Invalid)?;
+                        fs::chmod(p, mode)
+                    }
+                });
+                if let Err(e) = result {
+                    code = c.fail(cmd, a, e);
+                }
+            }
+            code
+        }
+        "logout" => {
+            if rt::env::var("XDG_SESSION_TYPE").is_some() {
+                perm::end_session();
+            }
+            sh.running = false;
+            0
+        }
         "kill" => {
             let (flags, rest) = split_flags(rest);
             let sig: i32 = flags.parse().unwrap_or(15);
@@ -578,6 +640,80 @@ pub fn builtin(sh: &mut Shell, args: &[&str], io: &Io) -> Option<i32> {
                 }
             }
             code
+        }
+        "ip" | "ifconfig" => {
+            let path = match rest.iter().find(|a| a.starts_with("eth")) {
+                Some(i) => format!("net:/{i}"),
+                None => String::from("net:/interfaces"),
+            };
+            match fs::read_to_string(&path) {
+                Ok(t) => {
+                    c.print(&t);
+                    0
+                }
+                Err(e) => c.fail(cmd, &path, e),
+            }
+        }
+        "arp" => match fs::read_to_string("net:/arp") {
+            Ok(t) => {
+                c.print(&t);
+                0
+            }
+            Err(e) => c.fail("arp", "net:/arp", e),
+        },
+        "ping" => match rest.first() {
+            Some(host) => match fs::read_to_string(&format!("net:/ping/{host}")) {
+                Ok(t) => {
+                    c.print(&t);
+                    if t.contains(" 0 odebrano") { 1 } else { 0 }
+                }
+                Err(e) => c.fail("ping", host, e),
+            },
+            None => c.usage("ping <adres IPv4>"),
+        },
+        "sched" => {
+            let pid = rest.first().and_then(|p| p.parse::<usize>().ok()).unwrap_or(0);
+            match rt::proc::sched_get(pid) {
+                Some(p) => {
+                    let label = if p.policy == rt::proc::SCHED_FIFO || p.policy == rt::proc::SCHED_RR { "priorytet RT" } else { "nice" };
+                    let _ = writeln!(
+                        c.out(),
+                        "polityka: {}\n{label}: {}\nczas CPU: {} ms\nvruntime: {} ms\nprzełączenia: {}\nczekanie w kolejce: {} ms",
+                        p.policy_name(),
+                        p.priority,
+                        p.runtime_ns / 1_000_000,
+                        p.vruntime_ns / 1_000_000,
+                        p.switches,
+                        p.wait_ns / 1_000_000
+                    );
+                    0
+                }
+                None => c.fail("sched", rest.first().copied().unwrap_or("0"), Error::NotFound),
+            }
+        }
+        "renice" => match (rest.first().and_then(|v| v.parse::<i32>().ok()), rest.get(1).and_then(|v| v.parse::<usize>().ok())) {
+            (Some(n), Some(pid)) => match rt::proc::nice(pid, n) {
+                Ok(()) => 0,
+                Err(e) => c.fail("renice", rest[1], e),
+            },
+            _ => c.usage("renice <nice -20..19> <pid>"),
+        },
+        "chrt" => {
+            let policy = match rest.first().copied() {
+                Some("-f") => rt::proc::SCHED_FIFO,
+                Some("-r") => rt::proc::SCHED_RR,
+                Some("-b") => rt::proc::SCHED_BATCH,
+                Some("-i") => rt::proc::SCHED_IDLE,
+                Some("-o") => rt::proc::SCHED_NORMAL,
+                _ => return Some(c.usage("chrt -f|-r <1-99> <pid> | chrt -o|-b|-i <nice> <pid>")),
+            };
+            match (rest.get(1).and_then(|v| v.parse::<i32>().ok()), rest.get(2).and_then(|v| v.parse::<usize>().ok())) {
+                (Some(prio), Some(pid)) => match rt::proc::sched_set(pid, policy, prio) {
+                    Ok(()) => 0,
+                    Err(e) => c.fail("chrt", rest[2], e),
+                },
+                _ => c.usage("chrt -f|-r <1-99> <pid> | chrt -o|-b|-i <nice> <pid>"),
+            }
         }
         "free" => {
             let i = dev::sysinfo();
@@ -603,7 +739,12 @@ pub fn builtin(sh: &mut Shell, args: &[&str], io: &Io) -> Option<i32> {
             0
         }
         "uname" => {
-            let _ = writeln!(c.out(), "{}", if rest.contains(&"-a") { "KosixOS kosix 0.1 x86_64 mikrojądro" } else { "KosixOS" });
+            let info = dev::sysinfo();
+            if rest.contains(&"-a") {
+                let _ = writeln!(c.out(), "KosixOS kosix {} x86_64 mikrojądro, procesory: {}", info.version(), info.cpus);
+            } else {
+                let _ = writeln!(c.out(), "KosixOS");
+            }
             0
         }
         "date" => {
@@ -612,7 +753,7 @@ pub fn builtin(sh: &mut Shell, args: &[&str], io: &Io) -> Option<i32> {
             0
         }
         "whoami" => {
-            let _ = writeln!(c.out(), "{}", rt::env::var("USER").unwrap_or("kosix"));
+            let _ = writeln!(c.out(), "{}", accounts::user_name(rt::cred::uid()));
             0
         }
         "hostname" if rest.is_empty() => match fs::read_to_string("sys:/hostname") {

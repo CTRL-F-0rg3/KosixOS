@@ -4,7 +4,6 @@
 extern crate alloc;
 
 mod console;
-mod render;
 
 use rt::dev::{INPUT_KEY, INPUT_REL, INPUT_VT, InputEvent, VT_FIRST, VT_TEXT_MASK, input_read, vt_active, vt_bind};
 use rt::gpu::GpuClient;
@@ -12,9 +11,9 @@ use rt::println;
 use rt::time::now_ms;
 use term::keys::{Key, Keyboard, encode};
 use term::pty;
+use term::render::{Renderer, View};
 
 use crate::console::Console;
-use crate::render::Renderer;
 
 rt::entry!(main);
 
@@ -23,6 +22,7 @@ static MONO_BOLD: &[u8] = include_bytes!("../../assets/fonts/NotoSansMono-Bold.t
 
 const CONSOLES: usize = 6;
 const IDLE_MS: u64 = 1000;
+const FONT_SIZE: u16 = 16;
 
 struct Ttyd {
     gpu: GpuClient,
@@ -84,9 +84,12 @@ impl Ttyd {
     fn frame(&mut self) {
         let Some(i) = self.active else { return };
         let Some(c) = self.consoles[i].as_mut() else { return };
-        if let Some((y, h)) = self.renderer.draw(c, self.gpu.buffer()) {
+        let view = View { screen: &c.screen, scroll: c.scroll, selection: None, changed: c.dirty };
+        let stride = self.gpu.width;
+        if let Some((y, h)) = self.renderer.draw(view, self.gpu.buffer(), stride) {
             self.gpu.present(0, y, self.gpu.width, h);
         }
+        c.dirty = false;
     }
 }
 
@@ -105,7 +108,7 @@ fn main() {
         println!("[ttyd] brak vgpu");
         return;
     };
-    let renderer = Renderer::new(gpu.width, gpu.height);
+    let renderer = Renderer::new(gpu.width, gpu.height, FONT_SIZE);
     let (cols, rows) = renderer.grid();
     println!("[ttyd] {} konsol {}x{}", CONSOLES, cols, rows);
     let mut ttyd = Ttyd { gpu, renderer, kb: Keyboard::new(), consoles: Default::default(), active: None };

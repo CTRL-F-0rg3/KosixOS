@@ -76,6 +76,10 @@ impl Conn {
         self.request(RQ_DECOR, &d.pack());
     }
 
+    pub fn look(&self, l: &WindowLook) {
+        self.request(RQ_LOOK, &l.pack());
+    }
+
     pub fn area(&self, x: i32, y: i32, w: i32, h: i32, gap: i32) {
         self.request(RQ_AREA, &[x as u64, y as u64, w as u64, h as u64, gap as u64]);
     }
@@ -91,6 +95,20 @@ impl Conn {
     pub fn title_of(&self, win: u64) -> Option<alloc::string::String> {
         let r = self.request(RQ_INFO, &[win])?;
         Some(unpack_text(&r.regs[1..]))
+    }
+
+    pub fn windows(&self) -> Vec<(WindowInfo, alloc::string::String)> {
+        let mut out = Vec::new();
+        let mut index = 0;
+        while let Some(r) = self.request(RQ_WINDOWS, &[index]) {
+            let info = WindowInfo::unpack(&r.regs);
+            out.push((info, self.title_of(info.id).unwrap_or_default()));
+            index += 1;
+            if index >= r.regs[4] {
+                break;
+            }
+        }
+        out
     }
 
     pub fn wait(&self, timeout_ms: u64) -> Vec<Event> {

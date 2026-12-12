@@ -108,6 +108,13 @@ impl Shm {
         (addr > 0).then_some(Shm { id, addr: addr as usize, len })
     }
 
+    /// Physical address of the (contiguous) segment; drivers only.
+    pub fn phys(&self) -> Option<u64> {
+        let mut phys: u64 = 0;
+        let r = call2(SYS_SHM_PHYS, self.id as usize, &mut phys as *mut u64 as usize);
+        (r > 0).then_some(phys)
+    }
+
     pub fn as_u32_mut(&mut self) -> &mut [u32] {
         unsafe { core::slice::from_raw_parts_mut(self.addr as *mut u32, self.len / 4) }
     }

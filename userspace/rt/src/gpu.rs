@@ -7,6 +7,13 @@ pub const OP_PRESENT: u64 = 3;
 pub const OP_OK: u64 = 0;
 pub const OP_ERR: u64 = 1;
 
+/// Hardware accelerated present, offered by a GPU driver (intel-gpu) to
+/// the display server. regs: [shm id, shm length, buffer width in pixels,
+/// x | y << 32, w | h << 32]; the rectangle is copied from the shared
+/// buffer to the same place on every active scanout.
+pub const ACCEL_ENDPOINT: &str = "gpu-accel";
+pub const OP_ACCEL_BLIT: u64 = 10;
+
 pub struct GpuClient {
     ep: Endpoint,
     pub width: usize,

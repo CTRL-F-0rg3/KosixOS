@@ -2,11 +2,12 @@
 name = "userspace"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-3.0-only"
 
 [workspace]
 resolver = "2"
-members = ["rt", "term", "ttyd", "wire", "loomde", "display", "displayd", "ps2d", "seriald", "netd", "kosh", "vise", "vise-macros", "luaconf", "kfat", "kosixfs", "svgvec", "vgpu", "loom", "intel-gpu", "amd-gpu", "alsa", "fsd", "sysd", "titanus_de"]
-default-members = ["vgpu", "loom", "loomde", "ttyd", "displayd", "ps2d", "seriald", "netd", "intel-gpu", "amd-gpu", "fsd", "sysd", "kosh"]
+members = ["rt", "term", "ttyd", "wire", "kterm", "piped", "display", "displayd", "ps2d", "seriald", "netd", "kosh", "vise", "vise-macros", "luaconf", "kfat", "kosixfs", "svgvec", "vgpu", "loom", "intel-gpu", "amd-gpu", "alsa", "fsd", "sysd", "titanus_de", "i2chidd", "sys/theme", "sys/widgets", "sys/wallpaper", "sys/dock", "sys/panel", "sys/shell", "sys/studio", "sys/demo", "de/aurora", "accounts", "authd", "greeter", "sys/app", "apps/settings", "apps/kxpaint", "apps/driver-manager", "apps/store", "apps/updates", "apps/ide"]
+default-members = ["vgpu", "loom", "kterm", "piped", "ttyd", "displayd", "ps2d", "seriald", "netd", "intel-gpu", "amd-gpu", "fsd", "sysd", "kosh", "i2chidd", "sys/demo", "de/aurora", "accounts", "authd", "greeter", "sys/app", "apps/settings", "apps/kxpaint", "apps/driver-manager", "apps/store", "apps/updates", "apps/ide"]
 
 [dependencies]
 rt = { path = "rt" }

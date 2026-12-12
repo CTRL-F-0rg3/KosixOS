@@ -21,6 +21,13 @@ struct Display {
     info: FbInfo,
     fb: usize,
     clients: BTreeMap<u64, Client>,
+    /// GPU driver offering accelerated present (intel-gpu on Gen12)
+    accel: Option<Endpoint>,
+    accel_checked_ms: u64,
+    /// set for good once the GPU path misbehaved
+    accel_off: bool,
+    accel_blits: u64,
+    accel_failures: u32,
 }
 
 impl Display {
@@ -49,8 +56,48 @@ impl Display {
         }
         let w = w.min(sw - x);
         let h = h.min(sh - y);
-        let src = client.back.as_u32_mut();
+        let now = rt::time::now_ms();
+        if !self.accel_off && self.accel.is_none() && now.saturating_sub(self.accel_checked_ms) > 1000 {
+            self.accel_checked_ms = now;
+            self.accel = Endpoint::lookup(ACCEL_ENDPOINT);
+            if self.accel.is_some() {
+                println!("[vgpu] akceleracja sprzętowa dostępna");
+            }
+        }
         let pitch = self.info.pitch as usize;
+        if let (Some(ep), false) = (self.accel, self.accel_off) {
+            let regs = [client.back.id, client.back.len as u64, sw as u64, x as u64 | (y as u64) << 32, w as u64 | (h as u64) << 32];
+            let started = rt::time::now_ms();
+            let reply = ep.call(&Msg::new(OP_ACCEL_BLIT, &regs));
+            let took = rt::time::now_ms().saturating_sub(started);
+            let problem = match reply {
+                Ok(r) if r.label == OP_OK => {
+                    self.accel_blits += 1;
+                    // Trust, but verify: read the screen back where the GPU
+                    // was supposed to write.
+                    let check = self.accel_blits <= 32 || self.accel_blits % 64 == 0;
+                    let src = client.back.as_u32_mut();
+                    if check && !same_pixels(src, sw, self.fb, pitch, x, y, w, h) {
+                        Some("GPU zgłosiło kopiowanie, ale ekran ma inne piksele")
+                    } else if took > 100 {
+                        Some("kopiowanie przez GPU trwa za długo")
+                    } else {
+                        return;
+                    }
+                }
+                Ok(_) => {
+                    self.accel_failures += 1;
+                    (self.accel_failures >= 3).then_some("GPU odrzuciło kopiowanie 3 razy")
+                }
+                Err(_) => Some("sterownik GPU nie odpowiada"),
+            };
+            if let Some(why) = problem {
+                println!("[vgpu] akceleracja wyłączona: {why} ({took} ms), rysuję przez CPU");
+                self.accel = None;
+                self.accel_off = true;
+            }
+        }
+        let src = client.back.as_u32_mut();
         for row in y..y + h {
             let line = &src[row * sw + x..row * sw + x + w];
             let dst = unsafe { core::slice::from_raw_parts_mut((self.fb + row * pitch + x * 4) as *mut u32, w) };
@@ -72,6 +119,20 @@ impl Display {
     }
 }
 
+/// Samples a few pixels of the rectangle (corners and centre).
+#[allow(clippy::too_many_arguments)]
+fn same_pixels(src: &[u32], sw: usize, fb: usize, pitch: usize, x: usize, y: usize, w: usize, h: usize) -> bool {
+    if w == 0 || h == 0 {
+        return true;
+    }
+    let points = [(x, y), (x + w - 1, y), (x, y + h - 1), (x + w - 1, y + h - 1), (x + w / 2, y + h / 2)];
+    points.iter().all(|&(px, py)| {
+        let screen = unsafe { core::ptr::read_volatile((fb + py * pitch + px * 4) as *const u32) };
+        // the scanout ignores the alpha byte
+        (screen ^ src[py * sw + px]) & 0x00FF_FFFF == 0
+    })
+}
+
 fn main() {
     let (Some(info), Some(fb)) = (dev::fb_info(), dev::fb_map()) else {
         println!("[vgpu] no framebuffer access");
@@ -83,7 +144,7 @@ fn main() {
     }
     let ep = Endpoint::create(ENDPOINT).expect("vgpu endpoint");
     println!("[vgpu] {}x{} ready", info.width, info.height);
-    let mut display = Display { info, fb, clients: BTreeMap::new() };
+    let mut display = Display { info, fb, clients: BTreeMap::new(), accel: None, accel_checked_ms: 0, accel_off: false, accel_blits: 0, accel_failures: 0 };
     loop {
         if let Ok(msg) = ep.recv() {
             let reply = display.handle(&msg);

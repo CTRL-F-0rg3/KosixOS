@@ -1,4 +1,5 @@
 use rt::hw::{inb, outb};
+use rt::time::now_ms;
 
 const DATA: u16 = 0x60;
 const STATUS: u16 = 0x64;
@@ -58,6 +59,17 @@ pub fn read() -> Option<u8> {
     wait_output().then(|| inb(DATA))
 }
 
+pub fn read_within(ms: u64) -> Option<u8> {
+    let deadline = now_ms() + ms;
+    while now_ms() < deadline {
+        if inb(STATUS) & ST_OUTPUT != 0 {
+            return Some(inb(DATA));
+        }
+        rt::sys::yield_now();
+    }
+    None
+}
+
 fn flush() {
     for _ in 0..64 {
         if inb(STATUS) & ST_OUTPUT == 0 {
@@ -97,7 +109,8 @@ impl Controller {
             on
         };
         let keyboard = query(CMD_TEST_KBD) == Some(0);
-        let mouse = (dual || cfg & CFG_AUX_CLOCK_OFF == 0) && query(CMD_TEST_AUX) == Some(0);
+        let aux_port_passed = query(CMD_TEST_AUX) == Some(0);
+        let mouse = dual || cfg & CFG_AUX_CLOCK_OFF == 0 || aux_port_passed;
         if keyboard {
             command(CMD_ENABLE_KBD);
         }

@@ -1,475 +1,308 @@
+/*
+ * Scheduler core: run queue bookkeeping, class selection, preemption
+ * decisions and statistics. proc.c calls in here; the actual register and
+ * address space switch stays in proc_schedule().
+ */
 #include "sched.h"
-#include "printk.h"
+#include "arch.h"
+#include "console.h"
+#include "proc.h"
+#include "rqq.h"
+#include "smp.h"
+#include "support.h"
+#include "x86.h"
 
-extern task_t g_tasks[SCHED_MAX_TASKS];
-extern task_t *g_current_task;
+static struct rq g_rq;
+static struct sched_stats g_stats;
 
-typedef struct prio_queue {
-  task_t *head;
-  task_t *tail;
-} prio_queue_t;
+static proc_t *proc_of(struct sched_entity *se) { return container_of(se, proc_t, se); }
 
-static prio_queue_t g_runq[SCHED_PRIO_LEVELS];
-static task_t *g_sleep_head = NULL;
-static task_t *g_idle_task = NULL;
-static sched_stats_t g_stats;
-static volatile uint64_t g_ticks = 0;
-static bool g_sched_running = false;
+uint64_t sched_clock(void) { return tsc_ns(); }
 
-static inline irq_state_t irq_save_disable(void) {
-  irq_state_t flags = 0;
-#if defined(__x86_64__)
-  __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
-#endif
-  return flags;
-}
+bool sched_need_resched(void) { return this_cpu()->need_resched; }
+void sched_set_need_resched(void) { this_cpu()->need_resched = true; }
+void sched_clear_need_resched(void) { this_cpu()->need_resched = false; }
 
-static inline void irq_restore(irq_state_t flags) {
-#if defined(__x86_64__)
-  __asm__ volatile("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
-#else
-  (void)flags;
-#endif
-}
-
-static void runq_push_back(prio_queue_t *q, task_t *t) {
-  t->prev = q->tail;
-  t->next = NULL;
-  if (q->tail != NULL) {
-    q->tail->next = t;
-  } else {
-    q->head = t;
-  }
-  q->tail = t;
-}
-
-static void runq_remove(prio_queue_t *q, task_t *t) {
-  if (t->prev != NULL) {
-    t->prev->next = t->next;
-  } else if (q->head == t) {
-    q->head = t->next;
-  }
-
-  if (t->next != NULL) {
-    t->next->prev = t->prev;
-  } else if (q->tail == t) {
-    q->tail = t->prev;
-  }
-
-  t->prev = NULL;
-  t->next = NULL;
-}
-
-static task_t *runq_pop_front(prio_queue_t *q) {
-  task_t *t = q->head;
-  if (t != NULL) {
-    runq_remove(q, t);
-  }
-  return t;
-}
-
-static void idle_entry(void *arg) {
-  (void)arg;
-  for (;;) {
-#if defined(__x86_64__)
-    __asm__ volatile("sti; hlt");
-#else
-    sched_yield();
-#endif
-  }
-}
-
-static void reap_zombies(void) {
-  for (size_t i = 0; i < SCHED_MAX_TASKS; ++i) {
-    task_t *t = &g_tasks[i];
-    if (t->state == TASK_ZOMBIE && t != g_current_task && t != g_idle_task) {
-      sched_task_destroy(t);
-    }
-  }
-}
-
-static task_t *pick_next_task(void) {
-  reap_zombies();
-  for (uint32_t p = 0; p < SCHED_PRIO_LEVELS; ++p) {
-    if (g_runq[p].head != NULL) {
-      return runq_pop_front(&g_runq[p]);
-    }
-  }
-  return g_idle_task;
-}
-
-int sched_enqueue(task_t *task) {
-  if (task == NULL || task->state == TASK_UNUSED) {
-    return SCHED_ERR_INVAL;
-  }
-  if ((task->flags & TASK_FLAG_IDLE) != 0U) {
-    return SCHED_OK;
-  }
-
-  irq_state_t irq = irq_save_disable();
-  uint32_t prio = (task->priority < SCHED_PRIO_LEVELS)
-                      ? task->priority
-                      : (SCHED_PRIO_LEVELS - 1U);
-  runq_remove(&g_runq[prio], task);
-  task->state = TASK_READY;
-  task->flags &= ~TASK_FLAG_NEED_RESCHED;
-  if (task->timeslice == 0U) {
-    task->timeslice = (task->timeslice_init != 0U) ? task->timeslice_init
-                                                   : SCHED_DEFAULT_TIMESLICE;
-  }
-  runq_push_back(&g_runq[prio], task);
-  irq_restore(irq);
-  return SCHED_OK;
-}
-
-int sched_dequeue(task_t *task) {
-  if (task == NULL || task->state == TASK_UNUSED) {
-    return SCHED_ERR_INVAL;
-  }
-  irq_state_t irq = irq_save_disable();
-  for (uint32_t p = 0; p < SCHED_PRIO_LEVELS; ++p) {
-    runq_remove(&g_runq[p], task);
-  }
-  irq_restore(irq);
-  return SCHED_OK;
+static void resched_cpu(int cpu) {
+  if (cpu >= 0) smp_resched((unsigned)cpu);
 }
 
 void sched_init(void) {
-  irq_state_t irq = irq_save_disable();
-
-  for (uint32_t p = 0; p < SCHED_PRIO_LEVELS; ++p) {
-    g_runq[p].head = NULL;
-    g_runq[p].tail = NULL;
-  }
-  g_sleep_head = NULL;
-  g_ticks = 0;
-  g_sched_running = false;
-  g_stats = (sched_stats_t){0};
-
-  if (g_idle_task == NULL) {
-    g_idle_task = sched_task_create(idle_entry, NULL, SCHED_PRIO_LEVELS - 1U,
-                                    TASK_FLAG_KERNEL | TASK_FLAG_IDLE, 4096U,
-                                    0U);
-  }
-
-  irq_restore(irq);
+  rq_init(&g_rq);
+  g_stats = (struct sched_stats){0};
+  struct cpu *c = this_cpu();
+  c->need_resched = false;
+  c->sched_curr = NULL;
+  c->idle_since = sched_clock();
 }
 
-void sched_init_ap(uint32_t cpu_id) {
-  (void)cpu_id;
+static void set_weight(struct sched_entity *se) {
+  se->weight = se->policy == SCHED_IDLE ? SCHED_IDLE_WEIGHT : fair_nice_to_weight(se->nice);
 }
 
-void sched_start(void) {
-  irq_state_t irq = irq_save_disable();
-  g_sched_running = true;
-
-  task_t *first = pick_next_task();
-  if (first == NULL) {
-    irq_restore(irq);
-    for (;;) {
-#if defined(__x86_64__)
-      __asm__ volatile("cli; hlt");
-#endif
-    }
+void sched_entity_init(struct sched_entity *se, const struct sched_entity *parent) {
+  *se = (struct sched_entity){0};
+  list_init(&se->node);
+  se->policy = SCHED_NORMAL;
+  if (parent != NULL) {
+    /* Children inherit the policy, but never a real-time one: an RT parent
+       spawning a busy child must not lock the machine up by accident. */
+    se->policy = sched_policy_rt(parent->policy) ? SCHED_NORMAL : parent->policy;
+    se->nice = parent->nice;
   }
-
-  first->state = TASK_RUNNING;
-  g_current_task = first;
-  g_stats.context_switches++;
-
-  task_t dummy_prev = {0};
-  sched_arch_switch(&dummy_prev, first);
-
-  irq_restore(irq);
-  for (;;) {
-  }
+  se->rr_left = SCHED_RR_SLICE_NS;
+  se->cpu = -1;
+  set_weight(se);
 }
 
-void sched_schedule(void) {
-  if (!g_sched_running) {
+/* Would `woken` preempt what `c` is running now? */
+static bool preempts(struct cpu *c, struct sched_entity *woken) {
+  struct sched_entity *curr = &c->sched_curr->se;
+  if (curr == woken) return false;
+  if (sched_policy_rt(woken->policy)) {
+    return !sched_policy_rt(curr->policy) || woken->rt_priority > curr->rt_priority;
+  }
+  if (sched_policy_rt(curr->policy)) return false;
+  fair_update_curr(&g_rq, curr, sched_clock());
+  return fair_wakeup_preempt(curr, woken);
+}
+
+/* Find a CPU for a newly runnable entity: an idle one first (this CPU
+   preferred), otherwise one whose current task it should preempt. */
+static void check_preempt(struct sched_entity *woken) {
+  struct cpu *me = this_cpu();
+  unsigned n = cpu_count();
+  if (me->sched_curr == NULL && !me->need_resched) {
+    me->need_resched = true;
     return;
   }
-
-  irq_state_t irq = irq_save_disable();
-  task_t *prev = g_current_task;
-
-  if (prev != NULL && prev != g_idle_task) {
-    if (prev->state == TASK_RUNNING) {
-      prev->state = TASK_READY;
-      if (prev->timeslice == 0U) {
-        prev->timeslice = (prev->timeslice_init != 0U)
-                              ? prev->timeslice_init
-                              : SCHED_DEFAULT_TIMESLICE;
-      }
-      uint32_t prio = (prev->priority < SCHED_PRIO_LEVELS)
-                          ? prev->priority
-                          : (SCHED_PRIO_LEVELS - 1U);
-      runq_push_back(&g_runq[prio], prev);
+  for (unsigned i = 0; i < n; i++) {
+    struct cpu *c = cpu_at(i);
+    if (c != NULL && c->online && c->sched_curr == NULL && !c->need_resched) {
+      smp_resched(i);
+      return;
     }
   }
-
-  task_t *next = pick_next_task();
-  if (next == NULL) {
-    next = g_idle_task;
+  if (me->sched_curr != NULL && preempts(me, woken)) {
+    me->need_resched = true;
+    return;
   }
-
-  if (prev == next) {
-    if (next != NULL) {
-      next->state = TASK_RUNNING;
-      next->flags &= ~TASK_FLAG_NEED_RESCHED;
+  for (unsigned i = 0; i < n; i++) {
+    struct cpu *c = cpu_at(i);
+    if (c == NULL || c == me || !c->online || c->sched_curr == NULL || c->need_resched) continue;
+    if (preempts(c, woken)) {
+      smp_resched(i);
+      return;
     }
+  }
+}
+
+void sched_enqueue(proc_t *p, unsigned flags) {
+  uint64_t irq = irq_save();
+  struct sched_entity *se = &p->se;
+  if (se->on_rq || se->cpu >= 0) {
     irq_restore(irq);
     return;
   }
-
-  next->state = TASK_RUNNING;
-  next->flags &= ~TASK_FLAG_NEED_RESCHED;
-  g_current_task = next;
-  g_stats.context_switches++;
-
-  if (prev != NULL) {
-    sched_arch_switch(prev, next);
+  uint64_t now = sched_clock();
+  if (!sched_policy_rt(se->policy)) {
+    if (flags & ENQUEUE_NEW) {
+      fair_place_entity(&g_rq, se, true);
+    } else if (flags & ENQUEUE_WAKEUP) {
+      fair_place_entity(&g_rq, se, false);
+    }
+  } else if (se->rr_left == 0) {
+    se->rr_left = SCHED_RR_SLICE_NS;
   }
-
+  se->wait_start = now;
+  rq_enqueue(&g_rq, se, (flags & ENQUEUE_HEAD) != 0);
+  if (flags & (ENQUEUE_WAKEUP | ENQUEUE_NEW)) check_preempt(se);
   irq_restore(irq);
 }
 
-void sched_yield(void) {
-  if (!g_sched_running || g_current_task == NULL) {
-    return;
-  }
-  g_stats.voluntary_yields++;
-  if (g_current_task != g_idle_task) {
-    g_current_task->timeslice = 0U;
-  }
-  sched_schedule();
+void sched_dequeue(proc_t *p) {
+  uint64_t irq = irq_save();
+  rq_dequeue(&g_rq, &p->se);
+  resched_cpu(p->se.cpu);
+  irq_restore(irq);
 }
 
-void sched_tick(uint64_t now_ticks) {
-  g_ticks = now_ticks;
-  g_stats.ticks = now_ticks;
-
-  /* Wybudzanie uśpionych zadań */
-  task_t **pp = &g_sleep_head;
-  while (*pp != NULL) {
-    task_t *t = *pp;
-    if (t->state == TASK_UNUSED) {
-      *pp = t->wait_next;
-      t->wait_next = NULL;
-      continue;
-    }
-    if (now_ticks >= t->wakeup_tick) {
-      *pp = t->wait_next;
-      t->wait_next = NULL;
-      t->wakeup_tick = 0;
-      sched_enqueue(t);
+static void put_prev(struct sched_entity *se, uint64_t now) {
+  bool head = false;
+  if (sched_policy_rt(se->policy)) {
+    if (se->policy == SCHED_RR && se->rr_left == 0) {
+      se->rr_left = SCHED_RR_SLICE_NS;
     } else {
-      pp = &t->wait_next;
+      /* Preempted by a higher priority: keep the place in line. */
+      head = !se->yielded;
+    }
+  } else if (se->yielded) {
+    const struct sched_entity *last = rq_last_fair(&g_rq);
+    if (last != NULL && last->vruntime > se->vruntime) se->vruntime = last->vruntime;
+  }
+  if (!se->yielded) se->nr_preempted++;
+  se->yielded = false;
+  se->wait_start = now;
+  rq_enqueue(&g_rq, se, head);
+}
+
+proc_t *sched_pick_next(proc_t *prev, bool prev_runnable, bool prev_is_idle) {
+  uint64_t irq = irq_save();
+  struct cpu *me = this_cpu();
+  uint64_t now = sched_clock();
+  if (prev_is_idle) {
+    me->idle_ns += now - me->idle_since;
+  } else if (prev != NULL) {
+    prev->se.cpu = -1;
+    fair_update_curr(&g_rq, &prev->se, now);
+    if (prev_runnable) {
+      put_prev(&prev->se, now);
+    } else {
+      prev->se.nr_voluntary++;
+      prev->se.yielded = false;
     }
   }
 
-  task_t *cur = g_current_task;
-  if (cur == NULL || !g_sched_running) {
-    return;
-  }
-
-  if (cur == g_idle_task) {
-    g_stats.idle_ticks++;
-    if (g_runq[0].head != NULL || g_runq[1].head != NULL) {
-      cur->flags |= TASK_FLAG_NEED_RESCHED;
-    }
-    return;
-  }
-
-  cur->vruntime++;
-  if (cur->timeslice > 0U) {
-    cur->timeslice--;
-  }
-  if (cur->timeslice == 0U) {
-    g_stats.preemptions++;
-    cur->flags |= TASK_FLAG_NEED_RESCHED;
-  }
-}
-
-int sched_sleep_ticks(uint64_t ticks) {
-  if (ticks == 0) {
-    sched_yield();
-    return SCHED_OK;
-  }
-  task_t *cur = g_current_task;
-  if (cur == NULL || cur == g_idle_task) {
-    return SCHED_ERR_STATE;
-  }
-
-  irq_state_t irq = irq_save_disable();
-  cur->wakeup_tick = g_ticks + ticks;
-  cur->state = TASK_BLOCKED;
-  cur->wait_next = g_sleep_head;
-  g_sleep_head = cur;
-  irq_restore(irq);
-
-  sched_schedule();
-  return SCHED_OK;
-}
-
-int sched_block_current(task_t **wait_queue_head) {
-  if (wait_queue_head == NULL) {
-    return SCHED_ERR_INVAL;
-  }
-  task_t *cur = g_current_task;
-  if (cur == NULL || cur == g_idle_task) {
-    return SCHED_ERR_STATE;
-  }
-
-  irq_state_t irq = irq_save_disable();
-  cur->state = TASK_BLOCKED;
-  cur->wait_next = *wait_queue_head;
-  *wait_queue_head = cur;
-  irq_restore(irq);
-
-  sched_schedule();
-  return SCHED_OK;
-}
-
-int sched_wake_one(task_t **wait_queue_head) {
-  if (wait_queue_head == NULL) {
-    return SCHED_ERR_INVAL;
-  }
-
-  irq_state_t irq = irq_save_disable();
-  task_t *t = *wait_queue_head;
-  if (t == NULL) {
+  struct sched_entity *se = rq_peek(&g_rq);
+  if (se == NULL) {
+    me->sched_curr = NULL;
+    me->idle_since = now;
     irq_restore(irq);
-    return SCHED_ERR_EMPTY;
+    return NULL;
   }
-  *wait_queue_head = t->wait_next;
-  t->wait_next = NULL;
+  rq_dequeue(&g_rq, se);
+  se->exec_start = now;
+  se->prev_sum_exec = se->sum_exec;
+  se->wait_sum += now - se->wait_start;
+  se->nr_switches++;
+  rq_update_min_vruntime(&g_rq, se);
+  proc_t *next = proc_of(se);
+  if (next != prev) g_stats.switches++;
+  se->cpu = (int16_t)me->index;
+  me->sched_curr = next;
   irq_restore(irq);
-
-  return sched_enqueue(t);
+  return next;
 }
 
-int sched_wake_all(task_t **wait_queue_head) {
-  if (wait_queue_head == NULL) {
-    return SCHED_ERR_INVAL;
-  }
-
-  irq_state_t irq = irq_save_disable();
-  task_t *list = *wait_queue_head;
-  *wait_queue_head = NULL;
-  irq_restore(irq);
-
-  if (list == NULL) {
-    return SCHED_ERR_EMPTY;
-  }
-
-  while (list != NULL) {
-    task_t *next = list->wait_next;
-    list->wait_next = NULL;
-    sched_enqueue(list);
-    list = next;
-  }
-  return SCHED_OK;
-}
-
-task_t *sched_idle_task(uint32_t cpu_id) {
-  (void)cpu_id;
-  return g_idle_task;
-}
-
-uint64_t sched_now_ticks(void) {
-  return g_ticks;
-}
-
-void sched_get_stats(uint32_t cpu_id, sched_stats_t *out_stats) {
-  (void)cpu_id;
-  if (out_stats == NULL) {
+void sched_tick(proc_t *curr, bool is_idle) {
+  struct cpu *me = this_cpu();
+  if (is_idle || curr == NULL) {
+    if (g_rq.nr_running > 0) me->need_resched = true;
     return;
   }
-  uint64_t runnable = 0;
-  for (size_t i = 0; i < SCHED_MAX_TASKS; ++i) {
-    if (g_tasks[i].state == TASK_READY || g_tasks[i].state == TASK_RUNNING) {
-      runnable++;
+  struct sched_entity *se = &curr->se;
+  fair_update_curr(&g_rq, se, sched_clock());
+  if (sched_policy_rt(se->policy)) {
+    if (rq_top_rt_priority(&g_rq) > se->rt_priority) {
+      me->need_resched = true;
+    } else if (se->policy == SCHED_RR && se->rr_left == 0) {
+      if (rq_top_rt_priority(&g_rq) == se->rt_priority) {
+        me->need_resched = true;
+        g_stats.preemptions++;
+      } else {
+        se->rr_left = SCHED_RR_SLICE_NS;
+      }
+    }
+    return;
+  }
+  if (g_rq.nr_rt > 0) {
+    me->need_resched = true;
+  } else if (g_rq.nr_fair > 0 && fair_check_preempt_tick(&g_rq, se)) {
+    me->need_resched = true;
+    g_stats.preemptions++;
+  }
+}
+
+void sched_yield_current(proc_t *curr) {
+  if (curr != NULL) curr->se.yielded = true;
+  g_stats.yields++;
+  if (curr != NULL && curr->se.cpu >= 0) {
+    resched_cpu(curr->se.cpu);
+  } else {
+    sched_set_need_resched();
+  }
+}
+
+int sched_setscheduler(proc_t *p, int policy, int priority) {
+  if (!sched_policy_valid(policy)) return -1;
+  if (sched_policy_rt(policy) && (priority < SCHED_RT_PRIO_MIN || priority > SCHED_RT_PRIO_MAX)) return -1;
+  if (!sched_policy_rt(policy) && (priority < NICE_MIN || priority > NICE_MAX)) return -1;
+  uint64_t irq = irq_save();
+  struct sched_entity *se = &p->se;
+  bool queued = se->on_rq;
+  if (queued) rq_dequeue(&g_rq, se);
+  bool was_rt = sched_policy_rt(se->policy);
+  se->policy = (uint8_t)policy;
+  if (sched_policy_rt(policy)) {
+    se->rt_priority = (uint8_t)priority;
+    se->rr_left = SCHED_RR_SLICE_NS;
+  } else {
+    se->rt_priority = 0;
+    se->nice = (int8_t)priority;
+    if (was_rt && se->vruntime < g_rq.min_vruntime) se->vruntime = g_rq.min_vruntime;
+  }
+  set_weight(se);
+  if (queued) {
+    rq_enqueue(&g_rq, se, false);
+    check_preempt(se);
+  }
+  resched_cpu(se->cpu);
+  irq_restore(irq);
+  return 0;
+}
+
+int sched_getparam(const proc_t *p, struct sched_param *out) {
+  const struct sched_entity *se = &p->se;
+  out->policy = se->policy;
+  out->priority = sched_policy_rt(se->policy) ? se->rt_priority : se->nice;
+  out->runtime_ns = se->sum_exec;
+  out->vruntime_ns = se->vruntime;
+  out->switches = se->nr_switches;
+  out->wait_ns = se->wait_sum;
+  return 0;
+}
+
+void sched_get_stats(struct sched_stats *out) {
+  uint64_t irq = irq_save();
+  *out = g_stats;
+  uint64_t now = sched_clock();
+  uint32_t running = 0;
+  for (unsigned i = 0; i < cpu_count(); i++) {
+    struct cpu *c = cpu_at(i);
+    out->idle_ns += c->idle_ns;
+    if (c->sched_curr == NULL) {
+      out->idle_ns += now - c->idle_since;
+    } else {
+      running++;
     }
   }
-  *out_stats = g_stats;
-  out_stats->runnable_tasks = runnable;
+  out->nr_running = g_rq.nr_running + running;
+  out->nr_rt = g_rq.nr_rt;
+  out->nr_fair = g_rq.nr_fair;
+  irq_restore(irq);
 }
 
-void sched_dump_tasks(void) {
-  printk("sched: ticks=%llu ctx_sw=%llu yields=%llu preempts=%llu\n",
-         (unsigned long long)g_stats.ticks,
-         (unsigned long long)g_stats.context_switches,
-         (unsigned long long)g_stats.voluntary_yields,
-         (unsigned long long)g_stats.preemptions);
-  for (size_t i = 0; i < SCHED_MAX_TASKS; ++i) {
-    task_t *t = &g_tasks[i];
-    if (t->state != TASK_UNUSED) {
-      printk("  task id=%llu state=%d prio=%u ts=%u vrun=%llu\n",
-             (unsigned long long)t->id, (int)t->state, t->priority,
-             t->timeslice, (unsigned long long)t->vruntime);
-    }
+static const char *policy_name(int policy) {
+  switch (policy) {
+  case SCHED_FIFO: return "fifo";
+  case SCHED_RR: return "rr";
+  case SCHED_BATCH: return "batch";
+  case SCHED_IDLE: return "idle";
+  default: return "normal";
   }
 }
 
-#if defined(__x86_64__)
-__attribute__((naked)) void sched_arch_switch(task_t *prev, task_t *next) {
-  __asm__ volatile(
-      /* rdi = prev, rsi = next */
-      "movq %%rbx, %c[o_rbx](%%rdi)\n"
-      "movq %%rbp, %c[o_rbp](%%rdi)\n"
-      "movq %%r12, %c[o_r12](%%rdi)\n"
-      "movq %%r13, %c[o_r13](%%rdi)\n"
-      "movq %%r14, %c[o_r14](%%rdi)\n"
-      "movq %%r15, %c[o_r15](%%rdi)\n"
-      "leaq 1f(%%rip), %%rax\n"
-      "movq %%rax, %c[o_rip](%%rdi)\n"
-      "movq %%rsp, %c[o_rsp](%%rdi)\n"
-      "pushfq\n"
-      "popq %%rax\n"
-      "movq %%rax, %c[o_rflags](%%rdi)\n"
-
-      /* Zmiana przestrzeni adresowej, jeśli next->cr3_or_satp != 0 */
-      "movq %c[o_cr3](%%rsi), %%rax\n"
-      "testq %%rax, %%rax\n"
-      "jz 2f\n"
-      "movq %%cr3, %%rdx\n"
-      "cmpq %%rax, %%rdx\n"
-      "je 2f\n"
-      "movq %%rax, %%cr3\n"
-      "2:\n"
-
-      /* Odtworzenie kontekstu next */
-      "movq %c[o_rbx](%%rsi), %%rbx\n"
-      "movq %c[o_rbp](%%rsi), %%rbp\n"
-      "movq %c[o_r12](%%rsi), %%r12\n"
-      "movq %c[o_r13](%%rsi), %%r13\n"
-      "movq %c[o_r14](%%rsi), %%r14\n"
-      "movq %c[o_r15](%%rsi), %%r15\n"
-      "movq %c[o_rsp](%%rsi), %%rsp\n"
-      "movq %c[o_rip](%%rsi), %%rax\n"
-      "jmp *%%rax\n"
-
-      "1:\n"
-      "ret\n"
-      :
-      : [o_rbx]    "i"(TASK_OFF_CTX + CTX_OFF_RBX),
-        [o_rbp]    "i"(TASK_OFF_CTX + CTX_OFF_RBP),
-        [o_r12]    "i"(TASK_OFF_CTX + CTX_OFF_R12),
-        [o_r13]    "i"(TASK_OFF_CTX + CTX_OFF_R13),
-        [o_r14]    "i"(TASK_OFF_CTX + CTX_OFF_R14),
-        [o_r15]    "i"(TASK_OFF_CTX + CTX_OFF_R15),
-        [o_rsp]    "i"(TASK_OFF_CTX + CTX_OFF_RSP),
-        [o_rip]    "i"(TASK_OFF_CTX + CTX_OFF_RIP),
-        [o_rflags] "i"(TASK_OFF_CTX + CTX_OFF_RFLAGS),
-        [o_cr3]    "i"(TASK_OFF_ADDR_SPACE)
-      : "memory");
-}
-#else
-void sched_arch_switch(task_t *prev, task_t *next) {
-  (void)prev;
-  (void)next;
-  for (;;) {
+void sched_dump(void) {
+  struct sched_stats st;
+  sched_get_stats(&st);
+  kprintf("[sched] running=%u rt=%u fair=%u switches=%lu preempt=%lu yields=%lu idle=%lu ms\n", st.nr_running,
+          st.nr_rt, st.nr_fair, st.switches, st.preemptions, st.yields, st.idle_ns / 1000000ULL);
+  for (int i = 0; i < PROC_MAX; i++) {
+    proc_t *p = proc_at(i);
+    if (p == NULL) continue;
+    const struct sched_entity *se = &p->se;
+    kprintf("  %-15s pid=%d %s prio=%d run=%lu ms vrun=%lu sw=%lu\n", p->name, p->pid, policy_name(se->policy),
+            sched_policy_rt(se->policy) ? se->rt_priority : se->nice, se->sum_exec / 1000000ULL,
+            se->vruntime / 1000000ULL, se->nr_switches);
   }
 }
-#endif

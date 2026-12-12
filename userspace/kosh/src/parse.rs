@@ -35,12 +35,14 @@ pub struct Command {
 pub struct Pipeline {
     pub join: Join,
     pub stages: Vec<Command>,
+    pub background: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Tok {
     Word(String, bool),
     Semi,
+    Background,
     And,
     Or,
     Pipe,
@@ -114,7 +116,10 @@ fn lex(src: &str, vars: &dyn Vars) -> Result<Vec<Tok>, String> {
                 toks.push(Tok::Pipe);
                 i += 1;
             }
-            '&' => return Err(String::from("praca w tle (&) nie jest obsługiwana")),
+            '&' => {
+                toks.push(Tok::Background);
+                i += 1;
+            }
             '<' => {
                 toks.push(Tok::Redir(RedirKind::In));
                 i += 1;
@@ -144,7 +149,7 @@ fn lex(src: &str, vars: &dyn Vars) -> Result<Vec<Tok>, String> {
                 let mut word = String::new();
                 let mut quoted = false;
                 if c == '~' && matches!(chars.get(i + 1), None | Some('/') | Some(' ') | Some('\t') | Some(';')) {
-                    word.push_str(&vars.get("HOME").unwrap_or_else(|| String::from("/home")));
+                    word.push_str(&vars.get("HOME").unwrap_or_else(|| String::from("/")));
                     i += 1;
                 }
                 while i < chars.len() {
@@ -255,10 +260,13 @@ pub fn parse(src: &str, vars: &dyn Vars) -> Result<Vec<Pipeline>, String> {
                 }
                 finish(&mut cmd, &mut stages)?;
             }
-            Tok::Semi | Tok::And | Tok::Or => {
+            Tok::Semi | Tok::Background | Tok::And | Tok::Or => {
                 finish(&mut cmd, &mut stages)?;
                 if !stages.is_empty() {
-                    out.push(Pipeline { join, stages: core::mem::take(&mut stages) });
+                    let background = t == Tok::Background;
+                    out.push(Pipeline { join, stages: core::mem::take(&mut stages), background });
+                } else if t == Tok::Background {
+                    return Err(String::from("błąd składni przy '&'"));
                 } else if t != Tok::Semi {
                     return Err(String::from("błąd składni przy '&&' lub '||'"));
                 }
@@ -272,7 +280,7 @@ pub fn parse(src: &str, vars: &dyn Vars) -> Result<Vec<Pipeline>, String> {
     }
     finish(&mut cmd, &mut stages)?;
     if !stages.is_empty() {
-        out.push(Pipeline { join, stages });
+        out.push(Pipeline { join, stages, background: false });
     } else if join != Join::Always {
         return Err(String::from("niedokończone polecenie"));
     }

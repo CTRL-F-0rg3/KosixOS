@@ -251,6 +251,12 @@ impl Session {
         self.input.drain(..n).collect()
     }
 
+    fn untake(&mut self, bytes: Vec<u8>) {
+        for b in bytes.into_iter().rev() {
+            self.input.push_front(b);
+        }
+    }
+
     fn noncanonical_now(&self) -> bool {
         !self.termios.canonical() && self.termios.cc[VMIN] == 0 && self.termios.cc[VTIME] == 0
     }
@@ -491,7 +497,9 @@ impl Hub {
         while !s.reads.is_empty() && (s.ready() || s.detached) {
             let w = s.reads.remove(0);
             let out = if s.detached { Vec::new() } else { s.take(w.len) };
-            scheme::reply(w.id, out.len() as isize, &out);
+            if !scheme::deliver(w.id, out.len() as isize, &out) {
+                s.untake(out);
+            }
             done = true;
         }
         let mut i = 0;
