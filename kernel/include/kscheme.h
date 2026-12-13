@@ -44,7 +44,9 @@ struct scheme_packet {
 
 kret_t scheme_create(const char *name, size_t len, int owner);
 kret_t scheme_list(char *out, size_t cap);
-kret_t scheme_recv(proc_t *daemon, uint64_t scheme, struct scheme_packet *pkt, uint8_t *buf, uint64_t cap, bool nonblock);
+/* Blocks unless `nonblock`; a non-zero `timeout_ns` limits the wait (K_ETIMEDOUT). */
+kret_t scheme_recv(proc_t *daemon, uint64_t scheme, struct scheme_packet *pkt, uint8_t *buf, uint64_t cap, bool nonblock,
+                   uint64_t timeout_ns);
 kret_t scheme_reply(proc_t *daemon, uint64_t id, int64_t result, const uint8_t *data, uint64_t len);
 kret_t scheme_resolve(const char *path, size_t len, size_t *rest);
 kret_t scheme_request(proc_t *p, int scheme, uint32_t op, uint64_t handle, uint64_t arg0, uint64_t arg1, uint64_t buf, uint64_t len);

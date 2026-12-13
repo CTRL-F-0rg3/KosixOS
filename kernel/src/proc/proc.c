@@ -9,6 +9,7 @@
 #include "kstring.h"
 #include "mm/vmm.h"
 #include "pmm.h"
+#include "power.h"
 #include "smp.h"
 #include "x86.h"
 
@@ -41,8 +42,24 @@ static uint8_t g_idle_stack[SMP_MAX_CPUS][IDLE_STACK] __attribute__((aligned(16)
 
 extern struct trapframe *trap_return(struct trapframe *tf);
 
-uint64_t time_ticks(void) { return g_ticks; }
-uint64_t time_ns(void) { return g_ticks * (1000000000ULL / PROC_TICK_HZ); }
+#define NS_PER_TICK (1000000000ULL / PROC_TICK_HZ)
+/* The time keeping CPU sleeps at most this long without a deadline. */
+#define IDLE_MAX_NS 1000000000ULL
+
+/* With a steady TSC the clock no longer counts ticks, so the tick may stop. */
+static bool g_tsc_clock;
+static uint64_t g_clock_base;
+/* Tick at which the sleeping time keeping CPU wakes up; 0 while it ticks. */
+static volatile uint64_t g_wake_tick;
+
+void time_init(void) {
+  if (!power_tickless()) return;
+  g_clock_base = tsc_ns() - g_ticks * NS_PER_TICK;
+  g_tsc_clock = true;
+}
+
+uint64_t time_ns(void) { return g_tsc_clock ? tsc_ns() - g_clock_base : g_ticks * NS_PER_TICK; }
+uint64_t time_ticks(void) { return time_ns() / NS_PER_TICK; }
 
 proc_t *proc_current(void) { return this_cpu()->current; }
 
@@ -63,8 +80,53 @@ proc_t *proc_at(int index) {
   return &g_procs[index];
 }
 
+static uint64_t next_deadline(void) {
+  uint64_t next = UINT64_MAX;
+  for (int i = 0; i < PROC_MAX; i++) {
+    proc_t *p = &g_procs[i];
+    if (p->state == P_BLOCKED && p->deadline != 0 && p->deadline < next) next = p->deadline;
+  }
+  return next;
+}
+
+/* Stops the periodic tick: the other CPUs sleep until an IPI, the time
+   keeping one until the nearest deadline. Runs with interrupts disabled. */
+static void stop_tick(struct cpu *c) {
+  if (!g_tsc_clock) return;
+  c->tickless = true;
+  if (c->index != 0) {
+    apic_timer_stop();
+    return;
+  }
+  bkl_lock();
+  uint64_t now = time_ns();
+  uint64_t wake = now + IDLE_MAX_NS;
+  uint64_t next = next_deadline();
+  if (next != UINT64_MAX && next * NS_PER_TICK < wake) wake = next * NS_PER_TICK;
+  g_wake_tick = wake / NS_PER_TICK;
+  bkl_unlock();
+  apic_timer_oneshot(wake > now ? wake - now : 1);
+}
+
+static void restart_tick(struct cpu *c) {
+  if (!c->tickless) return;
+  c->tickless = false;
+  if (c->index == 0) g_wake_tick = 0;
+  apic_timer_periodic();
+}
+
 static __attribute__((noreturn)) void idle_loop(void) {
-  for (;;) __asm__ volatile("sti; hlt; cli");
+  struct cpu *c = this_cpu();
+  for (;;) {
+    __asm__ volatile("cli");
+    if (c->need_resched) {
+      __asm__ volatile("int %0" : : "i"(VEC_YIELD));
+      continue;
+    }
+    power_cpu_update(c);
+    stop_tick(c);
+    power_idle(c, c->index == 0);
+  }
 }
 
 bool proc_is_idle(const proc_t *p) { return p != NULL && p->idle; }
@@ -77,7 +139,7 @@ static proc_t *alloc_slot(void) {
       g_procs[i].vt_mask = 1u << VT_GRAPHICS;
       g_procs[i].pid = g_next_pid++;
       g_procs[i].group = &g_procs[i];
-      g_procs[i].started = g_ticks;
+      g_procs[i].started = time_ticks();
       sched_entity_init(&g_procs[i].se, NULL);
       return &g_procs[i];
     }
@@ -303,6 +365,7 @@ int proc_fork(void) {
   fpu_save(child->fpu);
   child->fs_base = self->fs_base;
   child->fault_entry = leader->fault_entry;
+  child->foreign_entry = leader->foreign_entry;
   child->caps = leader->caps;
   child->cred = leader->cred;
   child->vt_mask = leader->vt_mask;
@@ -348,6 +411,7 @@ int proc_exec(const char *name, const void *image, size_t size, const struct spa
   p->mmap_next = PROC_MMAP_BASE;
   p->clear_tid = 0;
   p->fault_entry = 0;
+  p->foreign_entry = 0;
   set_name(p, name);
   return 0;
 }
@@ -411,6 +475,7 @@ void proc_block(proc_t *p, enum proc_wait wait, uint64_t obj, uint64_t deadline)
   p->wait_obj = obj;
   p->deadline = deadline;
   if (p->se.cpu >= 0) smp_resched((unsigned)p->se.cpu);
+  if (deadline != 0 && deadline < g_wake_tick) smp_resched(0);
 }
 
 void proc_wake(proc_t *p) {
@@ -620,12 +685,18 @@ void proc_request_resched(void) {
 void proc_tick(void) {
   struct cpu *c = this_cpu();
   c->ticks++;
+  power_cpu_update(c);
   if (c->index == 0) {
     g_ticks++;
+    uint64_t now = time_ticks();
     for (int i = 0; i < PROC_MAX; i++) {
       proc_t *p = &g_procs[i];
-      if (p->state == P_BLOCKED && p->deadline != 0 && g_ticks >= p->deadline) proc_wake(p);
+      if (p->state == P_BLOCKED && p->deadline != 0 && now >= p->deadline) {
+        p->timer_wakeups++;
+        proc_wake(p);
+      }
     }
+    power_tick();
   }
   sched_tick(c->current, c->current == c->idle);
 }
@@ -656,6 +727,7 @@ struct trapframe *proc_schedule(struct trapframe *tf) {
     prev->lock_depth = depth > 0 ? depth - 1 : 0;
     bkl_set_depth(next->lock_depth + 1);
   }
+  if (next != g_idle_l) restart_tick(cpu);
   cpu->current = next;
   arch_set_kernel_stack(next->kstack_top);
   if ((read_cr3() & 0x000FFFFFFFFFF000ULL) != next->space) write_cr3(next->space);

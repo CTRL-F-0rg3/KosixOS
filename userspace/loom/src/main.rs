@@ -25,6 +25,7 @@ static BOLD: &[u8] = include_bytes!("../../assets/fonts/NotoSans-Bold.ttf");
 
 fn main() {
     vise::text::install(REGULAR, MEDIUM, BOLD);
+    vise::text::install_fallback(rt::i18n::cjk_font);
     let Ok(ep) = Endpoint::create(wire::ENDPOINT) else {
         println!("[loom] endpoint wire jest zajęty");
         return;

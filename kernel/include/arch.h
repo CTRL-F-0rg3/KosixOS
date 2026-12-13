@@ -15,6 +15,8 @@
 #define IRQ_BASE 32
 #define IRQ_LINES 24
 #define VEC_TIMER 0x40
+#define VEC_MSI_BASE 0x50
+#define VEC_MSI_COUNT 16
 #define VEC_YIELD 0x81
 #define VEC_SPURIOUS 0xFF
 #define FPU_STATE_SIZE 512
@@ -44,6 +46,9 @@ uint32_t apic_bsp_id(void);
 void apic_ap_init(void);
 void apic_send_ipi(uint32_t dest, uint8_t vec);
 void apic_send_nmi_others(void);
+void apic_timer_oneshot(uint64_t ns);
+void apic_timer_stop(void);
+void apic_timer_periodic(void);
 
 /* Interrupt-controller independent line control, by ISA IRQ number. */
 void irq_line_unmask(unsigned irq);

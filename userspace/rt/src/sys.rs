@@ -116,6 +116,8 @@ pub const SYS_EXEC: usize = 81;
 pub const SYS_CRED_GET: usize = 87;
 pub const SYS_CRED_SET: usize = 88;
 pub const SYS_GETPPID: usize = 89;
+pub const SYS_FOREIGN_ENTRY: usize = 90;
+pub const SYS_BLK_UNLOCK: usize = 91;
 
 pub const E_AGAIN: isize = -6;
 pub const E_TIMEDOUT: isize = -9;
@@ -148,6 +150,11 @@ pub fn call4(nr: usize, a0: usize, a1: usize, a2: usize, a3: usize) -> isize {
 #[inline(always)]
 pub fn call5(nr: usize, a0: usize, a1: usize, a2: usize, a3: usize, a4: usize) -> isize {
     unsafe { syscall6(nr, a0, a1, a2, a3, a4, 0) }
+}
+
+#[inline(always)]
+pub fn call6(nr: usize, a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize) -> isize {
+    unsafe { syscall6(nr, a0, a1, a2, a3, a4, a5) }
 }
 
 pub fn exit(code: usize) -> ! {

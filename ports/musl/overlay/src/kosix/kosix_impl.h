@@ -52,6 +52,7 @@ enum {
 	K_CRED_GET = 87,
 	K_CRED_SET = 88,
 	K_GETPPID = 89,
+	K_FOREIGN_ENTRY = 90,
 };
 
 enum {

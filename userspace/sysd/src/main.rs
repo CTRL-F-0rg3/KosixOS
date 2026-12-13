@@ -15,6 +15,8 @@ use rt::scheme::{Handles, Scheme, Server, caller, normalize};
 rt::entry!(main);
 
 const ENTRIES: [&str; 11] = ["version", "uptime", "memory", "proc", "devices", "schemes", "power", "hostname", "null", "zero", "random"];
+const HOSTNAME_FILE: &str = "/etc/hostname";
+const DEFAULT_HOSTNAME: &str = "kosix";
 const DEVICES: [&str; 3] = ["null", "zero", "random"];
 
 struct Open {
@@ -27,7 +29,8 @@ struct Open {
 
 struct SysScheme {
     handles: Handles<Open>,
-    hostname: String,
+    /// None until read from /etc/hostname (the root file system may come later).
+    hostname: Option<String>,
     seed: u64,
 }
 
@@ -64,7 +67,7 @@ impl SysScheme {
         }
     }
 
-    fn content(&self, name: &str) -> Result<Vec<u8>> {
+    fn content(&mut self, name: &str) -> Result<Vec<u8>> {
         let text = match name {
             "" => {
                 let mut s = String::new();
@@ -106,10 +109,17 @@ impl SysScheme {
                 s
             }
             "power" => String::from("poweroff\nreboot\n"),
-            "hostname" => format!("{}\n", self.hostname),
+            "hostname" => format!("{}\n", self.hostname()),
             _ => return Err(Error::NotFound),
         };
         Ok(text.into_bytes())
+    }
+
+    fn hostname(&mut self) -> String {
+        if self.hostname.is_none() {
+            self.hostname = fs::read_to_string(HOSTNAME_FILE).ok().map(|t| String::from(t.trim())).filter(|t| !t.is_empty());
+        }
+        self.hostname.clone().unwrap_or_else(|| String::from(DEFAULT_HOSTNAME))
     }
 
     fn commit(&mut self, name: &str, data: &[u8], by_root: bool) -> Result<()> {
@@ -133,8 +143,8 @@ impl SysScheme {
                 if text.is_empty() || text.len() > 63 {
                     return Err(Error::Invalid);
                 }
-                self.hostname = String::from(text);
-                Ok(())
+                self.hostname = Some(String::from(text));
+                fs::write(HOSTNAME_FILE, format!("{text}\n").as_bytes())
             }
             _ => Err(Error::ReadOnly),
         }
@@ -235,6 +245,6 @@ fn main() {
         println!("[sysd] nie można utworzyć schematu sys: {}", e.message());
         return;
     }
-    let mut sys = SysScheme { handles: Handles::default(), hostname: String::from("kosix"), seed: 0 };
+    let mut sys = SysScheme { handles: Handles::default(), hostname: None, seed: 0 };
     server.serve(&mut [("sys", &mut sys)]);
 }

@@ -67,6 +67,7 @@ static uint32_t g_isa_flags[16];
 static uint64_t g_tsc_hz;
 static const char *g_ref_name = "none";
 static uint32_t g_per_tick;
+static uint32_t g_timer_hz;
 
 /* ---------------------------------------------------------------- TSC */
 
@@ -370,6 +371,7 @@ bool apic_init(unsigned hz) {
   uint64_t per_tick = (uint64_t)elapsed * (1000000ULL / CALIBRATE_US) / hz;
   if (per_tick == 0) per_tick = 1;
   g_per_tick = (uint32_t)per_tick;
+  g_timer_hz = hz;
   lapic_write(LAPIC_LVT_TIMER, LVT_PERIODIC | VEC_TIMER);
   lapic_write(LAPIC_TIMER_INIT, (uint32_t)per_tick);
 
@@ -407,6 +409,27 @@ void apic_ap_init(void) {
   lapic_write(LAPIC_ESR, 0);
   lapic_write(LAPIC_SVR, 0x100U | VEC_SPURIOUS);
   lapic_write(LAPIC_TIMER_DIV, 0x3);
+  apic_timer_periodic();
+}
+
+/* Tick-less idle: one interrupt after `ns`, none at all, or the periodic tick. */
+void apic_timer_oneshot(uint64_t ns) {
+  if (!g_active) return;
+  uint64_t count = (uint64_t)g_per_tick * g_timer_hz * ns / 1000000000ULL;
+  if (count == 0) count = 1;
+  if (count > 0xFFFFFFFFULL) count = 0xFFFFFFFFULL;
+  lapic_write(LAPIC_LVT_TIMER, VEC_TIMER);
+  lapic_write(LAPIC_TIMER_INIT, (uint32_t)count);
+}
+
+void apic_timer_stop(void) {
+  if (!g_active) return;
+  lapic_write(LAPIC_LVT_TIMER, LVT_MASKED | VEC_TIMER);
+  lapic_write(LAPIC_TIMER_INIT, 0);
+}
+
+void apic_timer_periodic(void) {
+  if (!g_active) return;
   lapic_write(LAPIC_LVT_TIMER, LVT_PERIODIC | VEC_TIMER);
   lapic_write(LAPIC_TIMER_INIT, g_per_tick ? g_per_tick : 100000U);
 }

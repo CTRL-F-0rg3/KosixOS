@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 mod i8042;
 mod keyboard;
 mod mouse;
@@ -22,13 +24,23 @@ fn main() {
         println!("[ps2d] brak kontrolera i8042");
         return;
     };
+    println!("[ps2d] i8042: {}", ctl.report);
     let mut mask = 0u32;
     if ctl.keyboard && hw::irq_claim(IRQ_KEYBOARD) {
         mask |= 1 << IRQ_KEYBOARD;
     }
     let mut mouse = None;
+    if !ctl.mouse {
+        println!("[ps2d] kontroler nie ma portu myszy (aux)");
+    }
     if ctl.mouse {
-        mouse = Mouse::init(&ctl);
+        mouse = match Mouse::init(&ctl) {
+            Ok(m) => Some(m),
+            Err(why) => {
+                println!("[ps2d] mysz/gładzik PS/2 nie odpowiada: {why}");
+                None
+            }
+        };
         if mouse.is_some() && hw::irq_claim(IRQ_MOUSE) {
             mask |= 1 << IRQ_MOUSE;
         }

@@ -30,7 +30,7 @@ impl App {
             let Some((key, value)) = line.split_once('=') else { continue };
             let value = value.trim();
             match key.trim() {
-                "name" => app.name = value.into(),
+                "name" => app.name = rt::i18n::tr(value).into(),
                 "exec" => app.exec = value.into(),
                 "args" => app.args = value.split_whitespace().map(String::from).collect(),
                 "icon" => app.icon = icon_by_name(value).unwrap_or(app.icon),

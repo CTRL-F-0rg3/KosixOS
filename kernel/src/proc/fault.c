@@ -49,13 +49,11 @@ static void load_registers(struct trapframe *tf, const struct fault_frame *f) {
   tf->rflags = (f->rflags & USER_FLAGS) | 0x202;
 }
 
-/* The frame goes below the red zone of the interrupted code; the process's
-   fault entry is called with it as its only argument and a null return
-   address, so it can only leave through fault_return. */
-bool fault_deliver(struct trapframe *tf, uint64_t addr) {
+/* The frame goes below the red zone of the interrupted code; `entry` is
+   called with it as its only argument and a null return address, so it can
+   only leave through fault_return. */
+static bool deliver(struct trapframe *tf, uint64_t entry, uint64_t addr) {
   proc_t *p = proc_current();
-  uint64_t entry = p->group->fault_entry;
-  if (entry == 0 || !deliverable(tf->vec)) return false;
   struct fault_frame f;
   save_registers(&f, tf);
   f.addr = addr;
@@ -70,6 +68,20 @@ bool fault_deliver(struct trapframe *tf, uint64_t addr) {
   tf->rdi = at;
   tf->rflags &= ~(FLAG_TRAP | FLAG_DIRECTION);
   return true;
+}
+
+bool fault_deliver(struct trapframe *tf, uint64_t addr) {
+  uint64_t entry = proc_current()->group->fault_entry;
+  return entry != 0 && deliverable(tf->vec) && deliver(tf, entry, addr);
+}
+
+/* A syscall number the kernel does not know is a raw Linux system call
+   (Rust's rustix makes them directly). The libc emulates it in userspace:
+   the frame carries the number in rax and the arguments in rdi, rsi, rdx,
+   r10, r8, r9, and the result goes back in rax. */
+bool foreign_syscall_deliver(struct trapframe *tf) {
+  uint64_t entry = proc_current()->group->foreign_entry;
+  return entry != 0 && deliver(tf, entry, 0);
 }
 
 bool fault_return(struct trapframe *tf, uint64_t frame) {

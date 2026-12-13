@@ -6,13 +6,15 @@
 //! 2 = right, 3 = middle), clicking the pad with two fingers is a right
 //! click. Anything else that has a mouse collection is read as a mouse.
 
+use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt::Write;
 
 use rt::dev::{INPUT_BTN, INPUT_REL};
-use rt::hw::input_push;
 use rt::time;
 
 use crate::hid::*;
+use crate::trace;
 
 const AXIS_X: u16 = 0;
 const AXIS_Y: u16 = 1;
@@ -52,6 +54,10 @@ impl Mouse {
         Some(Mouse { id: x.report_id, buttons, x, y, wheel, pressed: 0 })
     }
 
+    pub fn describe(&self) -> String {
+        alloc::format!("mysz: raport {}, przyciski {}, kółko {}", self.id, self.buttons.len(), if self.wheel.is_some() { "tak" } else { "nie" })
+    }
+
     pub fn report(&mut self, r: &[u8]) {
         if self.id != 0 && r.first() != Some(&self.id) {
             return;
@@ -59,15 +65,15 @@ impl Mouse {
         let dx = self.x.extract(r).unwrap_or(0);
         let dy = self.y.extract(r).unwrap_or(0);
         if dx != 0 {
-            input_push(INPUT_REL, AXIS_X, dx);
+            trace::input(INPUT_REL, AXIS_X, dx);
         }
         if dy != 0 {
-            input_push(INPUT_REL, AXIS_Y, dy);
+            trace::input(INPUT_REL, AXIS_Y, dy);
         }
         if let Some(w) = &self.wheel {
             let dz = w.extract(r).unwrap_or(0);
             if dz != 0 {
-                input_push(INPUT_REL, AXIS_WHEEL, dz);
+                trace::input(INPUT_REL, AXIS_WHEEL, dz);
             }
         }
         let mut now = 0u32;
@@ -78,7 +84,7 @@ impl Mouse {
         }
         for i in 0..3u16 {
             if (now ^ self.pressed) & (1 << i) != 0 {
-                input_push(INPUT_BTN, i, ((now >> i) & 1) as i32);
+                trace::input(INPUT_BTN, i, ((now >> i) & 1) as i32);
             }
         }
         self.pressed = now;
@@ -169,10 +175,6 @@ impl Touchpad {
         })
     }
 
-    pub fn report_id(&self) -> u8 {
-        self.id
-    }
-
     pub fn report(&mut self, r: &[u8]) {
         if self.id != 0 && r.first() != Some(&self.id) {
             return;
@@ -207,7 +209,35 @@ impl Touchpad {
             return; // wait for the rest of the frame
         }
         let button = self.button.as_ref().and_then(|b| b.extract(r)).unwrap_or(0) != 0;
+        self.trace_frame(button);
         self.frame(button);
+    }
+
+    fn trace_frame(&self, button: bool) {
+        let mut line = String::new();
+        let _ = write!(line, "palce {}", self.contacts.len());
+        for c in &self.contacts {
+            let _ = write!(line, "  #{} {},{}", c.id, c.x, c.y);
+        }
+        if button {
+            line.push_str("  [klik]");
+        }
+        trace::frame(line);
+    }
+
+    pub fn describe(&self) -> String {
+        let f = &self.fingers[0];
+        alloc::format!(
+            "touchpad: raport {}, sloty palców {}, X {}..{}, Y {}..{}, licznik kontaktów {}, przycisk {}",
+            self.id,
+            self.fingers.len(),
+            f.x.logical_min,
+            f.x.logical_max,
+            f.y.logical_min,
+            f.y.logical_max,
+            if self.count.is_some() { "tak" } else { "nie" },
+            if self.button.is_some() { "tak" } else { "nie" }
+        )
     }
 
     fn scale(&self, d: i64) -> i64 {
@@ -231,12 +261,12 @@ impl Touchpad {
         // physical click of a clickpad
         if button && self.button_down.is_none() {
             let b = if n >= 3 { BTN_MIDDLE } else if n == 2 { BTN_RIGHT } else { BTN_LEFT };
-            input_push(INPUT_BTN, b, 1);
+            trace::input(INPUT_BTN, b, 1);
             self.button_down = Some(b);
             self.clicked = true;
         } else if !button {
             if let Some(b) = self.button_down.take() {
-                input_push(INPUT_BTN, b, 0);
+                trace::input(INPUT_BTN, b, 0);
             }
         }
 
@@ -254,10 +284,10 @@ impl Touchpad {
                         self.acc_x -= ox * 256;
                         self.acc_y -= oy * 256;
                         if ox != 0 {
-                            input_push(INPUT_REL, AXIS_X, ox as i32);
+                            trace::input(INPUT_REL, AXIS_X, ox as i32);
                         }
                         if oy != 0 {
-                            input_push(INPUT_REL, AXIS_Y, oy as i32);
+                            trace::input(INPUT_REL, AXIS_Y, oy as i32);
                         }
                     }
                 }
@@ -275,7 +305,7 @@ impl Touchpad {
                     if ticks != 0 {
                         self.acc_scroll -= ticks * step;
                         // content follows the fingers
-                        input_push(INPUT_REL, AXIS_WHEEL, ticks as i32);
+                        trace::input(INPUT_REL, AXIS_WHEEL, ticks as i32);
                     }
                 }
                 self.scroll_last = Some(y);
@@ -293,8 +323,8 @@ impl Touchpad {
                             2 => BTN_RIGHT,
                             _ => BTN_MIDDLE,
                         };
-                        input_push(INPUT_BTN, b, 1);
-                        input_push(INPUT_BTN, b, 0);
+                        trace::input(INPUT_BTN, b, 1);
+                        trace::input(INPUT_BTN, b, 0);
                     }
                     self.touch_max = 0;
                 }

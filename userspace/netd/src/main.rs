@@ -32,6 +32,11 @@ const KCALL_POLL: u64 = 0x4B50;
 const FIONREAD: u64 = 0x541B;
 const BUFFER: usize = 256 * 1024;
 const IDLE_MS: u64 = 10;
+/// Upper bound on a sleep with nothing pending at all.
+const MAX_IDLE_MS: u64 = 1000;
+/// Requests served before the interfaces get their turn again: clients that
+/// poll their sockets in a loop must not starve packet processing.
+const REQUESTS_PER_ROUND: usize = 32;
 const NONBLOCK: u8 = 1;
 
 /// `net:` scheme
@@ -325,10 +330,27 @@ impl Net {
         busy
     }
 
+    /// How long nothing needs doing: smoltcp timers, poll() deadlines and,
+    /// for a card without interrupts, IDLE_MS. Interrupts end the wait early.
     fn idle_ms(&mut self) -> u64 {
+        let now = rt::time::now_ms();
         let stack = self.ifaces.iter_mut().map(Iface::delay_ms).min().unwrap_or(u64::MAX);
-        let polling = if self.waiters.iter().any(|w| matches!(w.wait, Wait::Poll { deadline: Some(_), .. })) { 1 } else { IDLE_MS };
-        stack.min(polling).max(1)
+        let deadline = self
+            .waiters
+            .iter()
+            .filter_map(|w| match w.wait {
+                Wait::Poll { deadline: Some(d), .. } => Some(d.saturating_sub(now)),
+                _ => None,
+            })
+            .min()
+            .unwrap_or(u64::MAX);
+        let nic = if self.ifaces.iter().any(|i| !i.loopback && !i.interrupts) { IDLE_MS } else { MAX_IDLE_MS };
+        stack.min(deadline).min(nic)
+    }
+
+    fn serve(&mut self, pkt: &Packet, buf: &[u8]) {
+        let len = if pkt.op == OP_READ { 0 } else { (pkt.len as usize).min(buf.len()) };
+        self.handle(pkt, &buf[..len]);
     }
 
     fn run(&mut self) -> ! {
@@ -336,18 +358,22 @@ impl Net {
         loop {
             let mut busy = self.poll_ifaces();
             let mut pkt = Packet::default();
-            while scheme::recv(self.scheme, &mut pkt, &mut buf, true) >= 0 {
-                let len = if pkt.op == OP_READ { 0 } else { (pkt.len as usize).min(buf.len()) };
-                self.handle(&pkt, &buf[..len]);
+            let mut served = 0;
+            while served < REQUESTS_PER_ROUND && scheme::recv(self.scheme, &mut pkt, &mut buf, true) >= 0 {
+                self.serve(&pkt, &buf);
                 busy = true;
+                served += 1;
                 pkt = Packet::default();
             }
             if busy {
                 self.poll_ifaces();
             }
             self.service();
-            if !busy {
-                rt::time::sleep_ms(self.idle_ms().min(IDLE_MS));
+            let idle_ms = self.idle_ms();
+            if !busy && idle_ms > 0 {
+                if scheme::recv_timeout(self.scheme, &mut pkt, &mut buf, idle_ms * 1_000_000) >= 0 {
+                    self.serve(&pkt, &buf);
+                }
             }
         }
     }
@@ -379,10 +405,12 @@ fn probe(net: &mut Net) {
         let name = format!("eth{}", net.ifaces.len() - 1);
         let info = nic::probe(dev);
         match nic::open(dev) {
-            Some(driver) => {
+            Some(mut driver) => {
                 let (model, drv) = info.as_ref().map_or((String::from("?"), "?"), |n| (n.model.clone(), n.driver));
-                let iface = Iface::new(name, model, drv, driver);
-                println!("[netd] {}", iface.summary());
+                let interrupts = hw::irq_claim_msi(dev).is_some() && driver.enable_interrupts();
+                let mut iface = Iface::new(name, model, drv, driver);
+                iface.interrupts = interrupts;
+                println!("[netd] {} ({})", iface.summary(), if interrupts { "msi" } else { "polling" });
                 net.ifaces.push(iface);
             }
             None => {

@@ -7,7 +7,8 @@
  * mass storage (Bulk-Only Transport + SCSI: pendrives, card readers, disks)
  * exported through the block layer.
  *
- * Everything is polled from the "usb" kernel thread. That thread runs with
+ * Everything runs in the "usb" kernel thread, woken by the controller's MSI
+ * (polled every few milliseconds when it has none). That thread runs with
  * the big kernel lock held (it is dropped while it sleeps), so block
  * requests from other CPUs never meet a half-built ring.
  */
@@ -53,6 +54,9 @@
 #define CC_SUCCESS 1
 #define CC_STALL 6
 #define CC_SHORT_PACKET 13
+
+#define USBCMD_INTE (1U << 2)
+#define USBSTS_EINT (1U << 3)
 
 #define PORTSC_CCS (1U << 0)
 #define PORTSC_PED (1U << 1)
@@ -181,6 +185,7 @@ struct xhci {
   uint32_t ev_deq;
   uint32_t ev_cycle;
   bool port_dirty;
+  bool msi;
   uint8_t *scratch;
   uint64_t scratch_phys;
 };
@@ -188,6 +193,7 @@ struct xhci {
 static struct xhci g_hcs[MAX_HC];
 static unsigned g_hc_count;
 static struct usb_dev g_devs[MAX_USB_DEVS];
+static volatile bool g_usb_event;
 
 static inline uint32_t rd32(volatile uint8_t *base, uint32_t off) { return *(volatile uint32_t *)(base + off); }
 static inline void wr32(volatile uint8_t *base, uint32_t off, uint32_t v) { *(volatile uint32_t *)(base + off) = v; }
@@ -1148,6 +1154,13 @@ static void intel_port_switch(const pci_dev_t *pdev) {
   pci_write32(pdev->bus, pdev->slot, pdev->func, 0xD0, usb2_mask);
 }
 
+static void xhci_interrupt(void *ctx) {
+  struct xhci *hc = ctx;
+  wr32(hc->op, 4, USBSTS_EINT);
+  wr32(hc->rt, 0x20, rd32(hc->rt, 0x20) | 1U);
+  kthread_signal(&g_usb_event);
+}
+
 static bool controller_init(struct xhci *hc, const pci_dev_t *pdev) {
   uint64_t bar = pci_bar(pdev, 0);
   pci_enable_bus_master(pdev);
@@ -1209,7 +1222,8 @@ static bool controller_init(struct xhci *hc, const pci_dev_t *pdev) {
   wr64(hc->rt, 0x20 + 0x10, erst_phys);
   wr32(hc->rt, 0x20 + 0x00, rd32(hc->rt, 0x20) | 3U);
 
-  wr32(hc->op, 0, rd32(hc->op, 0) | 1U);
+  hc->msi = pci_msi_attach(pdev, xhci_interrupt, hc);
+  wr32(hc->op, 0, rd32(hc->op, 0) | 1U | (hc->msi ? USBCMD_INTE : 0));
   for (int i = 0; i < 100 && (rd32(hc->op, 4) & 1U); i++) mdelay(1);
 
   /* Controllers with port power switching start with ports unpowered. */
@@ -1224,8 +1238,8 @@ static bool controller_init(struct xhci *hc, const pci_dev_t *pdev) {
   }
   if (powered) mdelay(20);
 
-  kprintf("[usb] xhci %02x:%02x.%u porty=%u sloty=%u ctx=%u\n", pdev->bus, pdev->slot, pdev->func, hc->max_ports,
-          hc->max_slots, hc->ctx_size);
+  kprintf("[usb] xhci %02x:%02x.%u porty=%u sloty=%u ctx=%u %s\n", pdev->bus, pdev->slot, pdev->func, hc->max_ports,
+          hc->max_slots, hc->ctx_size, hc->msi ? "msi" : "polling");
   return true;
 }
 
@@ -1246,6 +1260,22 @@ static bool find_xhci(const pci_dev_t *dev, void *ctx) {
   return true;
 }
 
+static bool all_interrupt_driven(void) {
+  for (unsigned i = 0; i < g_hc_count; i++) {
+    if (!g_hcs[i].msi) return false;
+  }
+  return true;
+}
+
+static bool any_hub(void) {
+  for (unsigned i = 0; i < MAX_USB_DEVS; i++) {
+    if (g_devs[i].active && g_devs[i].hub) return true;
+  }
+  return false;
+}
+
+/* With interrupts the thread sleeps until the controller posts an event;
+   hubs report port changes only when asked, so they are still polled. */
 static void usb_thread(void *arg) {
   (void)arg;
   /* Keep the big kernel lock for good; kthread_sleep_ms() lets go of it
@@ -1261,7 +1291,11 @@ static void usb_thread(void *arg) {
       if (now >= next_hub_poll) poll_hubs(hc);
     }
     if (now >= next_hub_poll) next_hub_poll = now + HUB_POLL_MS;
-    kthread_sleep_ms(USB_THREAD_SLEEP_MS);
+    if (all_interrupt_driven()) {
+      kthread_wait(&g_usb_event, any_hub() ? HUB_POLL_MS : 0);
+    } else {
+      kthread_sleep_ms(USB_THREAD_SLEEP_MS);
+    }
   }
 }
 

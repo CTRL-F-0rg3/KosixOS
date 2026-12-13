@@ -94,7 +94,7 @@ user:
     for b in login su; do cp {{user_target}}/$b {{build_dir}}/root/bin/$b; done
     mkdir -p {{build_dir}}/root/usr/bin
     cp {{user_target}}/kterm {{build_dir}}/root/usr/bin/kterm
-    for b in login-screen sudo passwd useradd userdel usermod groupadd id; do cp {{user_target}}/$b {{build_dir}}/root/usr/bin/$b; done
+    for b in login-screen sudo passwd useradd userdel usermod groupadd id touchpad power; do cp {{user_target}}/$b {{build_dir}}/root/usr/bin/$b; done
     cp {{user_target}}/sys-demo {{build_dir}}/root/usr/bin/sysdemo
     for d in userspace/de/*/; do [ -f "$d/Cargo.toml" ] || continue; n=$(basename "$d"); cp {{user_target}}/$(echo "$n" | tr - _) {{build_dir}}/root/usr/bin/$n; done
     for d in userspace/apps/*/; do [ -f "$d/Cargo.toml" ] || continue; n=$(sed -n 's/^name = "\(.*\)"/\1/p' "$d/Cargo.toml" | head -1); cp {{user_target}}/$n {{build_dir}}/root/usr/bin/$n; done

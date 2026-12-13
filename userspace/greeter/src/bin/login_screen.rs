@@ -8,6 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use accounts::User;
+use rt::i18n;
 use rt::println;
 use rt::time::DateTime;
 use sys_shell::Desktop;
@@ -36,8 +37,6 @@ const FRAME_MS: u64 = 16;
 const KEY_TAB: u16 = 0x2B;
 const KEY_LEFT: u16 = 0x50;
 const KEY_RIGHT: u16 = 0x4F;
-const WEEKDAYS: [&str; 7] = ["poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela"];
-const MONTHS: [&str; 12] = ["stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca", "lipca", "sierpnia", "września", "października", "listopada", "grudnia"];
 
 enum Outcome {
     Stay,
@@ -98,7 +97,7 @@ impl Screen {
         }
         rt::time::sleep_ms(WRONG_DELAY_MS);
         self.password.clear();
-        self.error = Some(String::from(if accounts::is_locked(&user.name) { "Konto jest zablokowane" } else { "Niepoprawne hasło" }));
+        self.error = Some(String::from(if accounts::is_locked(&user.name) { i18n::tr("Konto jest zablokowane") } else { i18n::tr("Niepoprawne hasło") }));
         Outcome::Stay
     }
 
@@ -133,13 +132,13 @@ impl Screen {
             let p = theme.palette;
             let top = screen.h / 2 - 250;
             ui.text(Rect::new(0, top, screen.w, 96), &format!("{:02}:{:02}", now.hour, now.minute), 84, Weight::Bold, p.text, Align::Center);
-            let date = format!("{}, {} {}", WEEKDAYS[now.weekday as usize % 7], now.day, MONTHS[(now.month as usize + 11) % 12]);
+            let date = i18n::long_date(now.weekday as usize, now.day as u32, now.month as u32);
             ui.text(Rect::new(0, top + 100, screen.w, 28), &date, 20, Weight::Medium, p.text_dim, Align::Center);
 
             let card = Rect::new((screen.w - CARD_W) / 2, top + 160, CARD_W, 300);
             ui.glass(card, theme.metrics.radius + 6);
             if self.users.is_empty() {
-                ui.text(card.inset(24), "Brak kont użytkowników — dodaj je poleceniem useradd", 15, Weight::Regular, p.text, Align::Center);
+                ui.text(card.inset(24), i18n::tr("Brak kont użytkowników — dodaj je poleceniem useradd"), 15, Weight::Regular, p.text, Align::Center);
             } else {
                 let row_w = self.users.len() as i32 * (AVATAR + AVATAR_GAP) - AVATAR_GAP;
                 let mut x = card.x + (card.w - row_w) / 2;
@@ -163,14 +162,14 @@ impl Screen {
                 }
                 let user = &self.users[self.selected.min(self.users.len() - 1)];
                 ui.text(Rect::new(card.x, y + AVATAR + 16, card.w, 30), user.display_name(), 22, Weight::Bold, p.text, Align::Center);
-                let detail = if user.is_admin() { format!("{} · administrator", user.name) } else { user.name.clone() };
+                let detail = if user.is_admin() { format!("{} · {}", user.name, i18n::tr("administrator")) } else { user.name.clone() };
                 ui.text(Rect::new(card.x, y + AVATAR + 46, card.w, 20), &detail, 13, Weight::Regular, p.text_dim, Align::Center);
 
                 let field = Rect::new(card.x + 32, y + AVATAR + 82, card.w - 64 - 110, 40);
-                if ui.secret_field(id("password"), field, &mut self.password, "Hasło") == TextEdit::Submitted {
+                if ui.secret_field(id("password"), field, &mut self.password, i18n::tr("Hasło")) == TextEdit::Submitted {
                     submit = true;
                 }
-                if ui.primary(Rect::new(field.x + field.w + 10, field.y, 100, field.h), "Zaloguj") {
+                if ui.primary(Rect::new(field.x + field.w + 10, field.y, 100, field.h), i18n::tr("Zaloguj")) {
                     submit = true;
                 }
                 if let Some(e) = &self.error {
@@ -179,10 +178,10 @@ impl Screen {
             }
 
             let bottom = Rect::new(screen.w - 330, screen.h - 58, 150, 38);
-            if ui.button(bottom, "Uruchom ponownie") {
+            if ui.button(bottom, i18n::tr("Uruchom ponownie")) {
                 outcome = Outcome::Power("reboot");
             }
-            if ui.button(Rect::new(bottom.x + 160, bottom.y, 150, 38), "Wyłącz") {
+            if ui.button(Rect::new(bottom.x + 160, bottom.y, 150, 38), i18n::tr("Wyłącz")) {
                 outcome = Outcome::Power("poweroff");
             }
             ui.text(Rect::new(24, screen.h - 50, 400, 24), &self.footer, 14, Weight::Medium, p.text_dim, Align::Left);
@@ -210,6 +209,7 @@ fn power(action: &str) {
 
 fn main() {
     vise::text::install(REGULAR, MEDIUM, BOLD);
+    vise::text::install_fallback(i18n::cjk_font);
     let Some(desk) = Desktop::start(Theme::load(THEME_PATH)) else {
         println!("[login-screen] kompozytor odmówił roli powłoki");
         rt::sys::exit(1)

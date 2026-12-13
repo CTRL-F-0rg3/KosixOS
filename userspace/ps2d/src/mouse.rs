@@ -1,3 +1,6 @@
+use alloc::format;
+use alloc::string::String;
+
 use rt::dev::{INPUT_BTN, INPUT_REL};
 use rt::hw;
 
@@ -15,6 +18,10 @@ const SET_RATE: u8 = 0xF3;
 const GET_ID: u8 = 0xF2;
 const ENABLE: u8 = 0xF4;
 
+fn byte(b: Option<u8>) -> String {
+    b.map_or(String::from("nic"), |v| format!("{v:02x}"))
+}
+
 pub struct Mouse {
     pub wheel: bool,
     packet: [u8; 4],
@@ -27,29 +34,32 @@ fn set_rate(ctl: &Controller, rate: u8) -> bool {
 }
 
 impl Mouse {
-    fn reset(ctl: &Controller) -> bool {
-        if ctl.send(true, RESET) != Some(ACK) {
-            return false;
+    fn reset(ctl: &Controller) -> Result<(), String> {
+        match ctl.send(true, RESET) {
+            Some(ACK) => {}
+            other => return Err(format!("reset: brak ACK ({})", byte(other))),
         }
-        let passed = read_within(RESET_TIMEOUT_MS) == Some(RESET_OK);
+        let result = read_within(RESET_TIMEOUT_MS);
         let _device_id = read_within(50);
-        passed
+        match result {
+            Some(RESET_OK) => Ok(()),
+            other => Err(format!("reset: zamiast AA przyszło {}", byte(other))),
+        }
     }
 
-    pub fn init(ctl: &Controller) -> Option<Mouse> {
-        if !Self::reset(ctl) {
-            return None;
-        }
-        if ctl.send(true, SET_DEFAULTS) != Some(ACK) {
-            return None;
+    pub fn init(ctl: &Controller) -> Result<Mouse, String> {
+        Self::reset(ctl)?;
+        match ctl.send(true, SET_DEFAULTS) {
+            Some(ACK) => {}
+            other => return Err(format!("set defaults: {}", byte(other))),
         }
         let knock = [200, 100, 80].iter().all(|&r| set_rate(ctl, r));
         let wheel = knock && ctl.send(true, GET_ID) == Some(ACK) && read() == Some(3);
         set_rate(ctl, 100);
-        if ctl.send(true, ENABLE) != Some(ACK) {
-            return None;
+        match ctl.send(true, ENABLE) {
+            Some(ACK) => Ok(Mouse { wheel, packet: [0; 4], len: 0, buttons: 0 }),
+            other => Err(format!("enable: {}", byte(other))),
         }
-        Some(Mouse { wheel, packet: [0; 4], len: 0, buttons: 0 })
     }
 
     pub fn feed(&mut self, byte: u8) {

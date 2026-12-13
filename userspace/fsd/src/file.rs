@@ -60,6 +60,11 @@ fn parent_of(path: &str) -> &str {
 }
 
 impl FileScheme {
+    /// The mounted file system, for the installer.
+    pub fn volume_fs(&mut self) -> Option<&mut Fs<Disk>> {
+        self.volume.as_mut().map(|v| &mut v.fs)
+    }
+
     pub fn new(volume: Option<Volume>, model: String) -> Self {
         FileScheme { volume, handles: Handles::default(), model }
     }

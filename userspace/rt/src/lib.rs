@@ -9,6 +9,7 @@ pub mod fs;
 pub mod gpu;
 pub mod heap;
 pub mod hw;
+pub mod i18n;
 pub mod io;
 pub mod ipc;
 pub mod proc;

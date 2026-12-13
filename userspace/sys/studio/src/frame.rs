@@ -86,7 +86,7 @@ pub fn eval_text(parts: &[Part], ctx: &mut Ctx, scope: &[Value]) -> String {
     let mut s = String::new();
     for p in parts {
         match *p {
-            Part::Lit(t) => s.push_str(t),
+            Part::Lit(t) => s.push_str(rt::i18n::tr(t)),
             Part::Expr(e, spec) => s.push_str(&ctx.script.eval(e, ctx.host, scope).format(spec)),
         }
     }

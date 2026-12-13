@@ -43,6 +43,19 @@ fn caller_user(c: &Cred) -> Result<User> {
     accounts::user_by_uid(c.uid).ok_or(Error::Denied)
 }
 
+/// The caller, when it is root or a member of wheel who knows their password.
+fn administrator(c: &Cred, password: &str) -> Result<User> {
+    let me = caller_user(c)?;
+    if !c.is_root() {
+        if !me.is_admin() {
+            println!("[authd] {} nie jest w grupie {}", me.name, accounts::ADMIN_GROUP);
+            return Err(Error::Denied);
+        }
+        password_ok(&me, password)?;
+    }
+    Ok(me)
+}
+
 impl Auth {
     fn handle(&mut self, request: &str) -> Result<()> {
         let (pid, c) = caller();
@@ -57,14 +70,7 @@ impl Auth {
                 rt::cred::set(pid, &target.cred())
             }
             ["sudo", password] => {
-                let me = caller_user(&c)?;
-                if !c.is_root() {
-                    if !me.is_admin() {
-                        println!("[authd] {} nie jest w grupie {}", me.name, accounts::ADMIN_GROUP);
-                        return Err(Error::Denied);
-                    }
-                    password_ok(&me, password)?;
-                }
+                let me = administrator(&c, password)?;
                 println!("[authd] pid {pid}: sudo przez {}", me.name);
                 let root = accounts::user_by_uid(0).map(|u| u.cred()).unwrap_or_default();
                 rt::cred::set(pid, &root)
@@ -88,6 +94,45 @@ impl Auth {
                     return Err(Error::Denied);
                 }
                 password_ok(&target, password)
+            }
+            ["useradd", password, name, full_name, new_password, admin] => {
+                let me = administrator(&c, password)?;
+                if new_password.is_empty() {
+                    return Err(Error::Invalid);
+                }
+                let new = accounts::NewUser { name, full_name, password: new_password, admin: admin == "1" };
+                accounts::add_user(&new)?;
+                println!("[authd] {} dodał użytkownika {name}", me.name);
+                Ok(())
+            }
+            ["userdel", password, name] => {
+                let me = administrator(&c, password)?;
+                if me.name == name {
+                    return Err(Error::Busy);
+                }
+                accounts::remove_user(name, true)?;
+                println!("[authd] {} usunął użytkownika {name}", me.name);
+                Ok(())
+            }
+            ["setadmin", password, name, admin] => {
+                let me = administrator(&c, password)?;
+                if me.name == name && admin != "1" {
+                    return Err(Error::Busy);
+                }
+                accounts::set_admin(name, admin == "1")
+            }
+            ["setpass", password, name, new_password] => {
+                administrator(&c, password)?;
+                known(name)?;
+                if new_password.is_empty() {
+                    return Err(Error::Invalid);
+                }
+                accounts::set_password(name, new_password)
+            }
+            ["lang", password, code] => {
+                administrator(&c, password)?;
+                let lang = rt::i18n::Lang::from_code(code).ok_or(Error::Invalid)?;
+                rt::i18n::set_system_lang(lang)
             }
             _ => Err(Error::Invalid),
         }

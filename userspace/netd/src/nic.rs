@@ -13,6 +13,16 @@ pub trait Driver {
     /// `Some(0)` means a frame was consumed but dropped (error/oversize).
     fn recv(&mut self, out: &mut [u8]) -> Option<usize>;
     fn counters(&self) -> (u64, u64);
+    /// Frames already waiting to be received (only a loopback knows).
+    fn pending(&self) -> bool {
+        false
+    }
+    /// Turns on receive and link change interrupts; false when unsupported.
+    fn enable_interrupts(&mut self) -> bool {
+        false
+    }
+    /// Clears the interrupt causes, before the receive ring is drained.
+    fn ack_interrupts(&mut self) {}
 }
 
 pub struct Link {
@@ -227,5 +237,9 @@ impl Driver for Loopback {
 
     fn counters(&self) -> (u64, u64) {
         (self.sent, self.sent)
+    }
+
+    fn pending(&self) -> bool {
+        !self.frames.is_empty()
     }
 }

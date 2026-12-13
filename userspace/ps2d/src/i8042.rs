@@ -33,6 +33,7 @@ const SPIN: usize = 100_000;
 pub struct Controller {
     pub keyboard: bool,
     pub mouse: bool,
+    pub report: alloc::string::String,
 }
 
 fn wait_input() -> bool {
@@ -118,9 +119,10 @@ impl Controller {
             command(CMD_ENABLE_AUX);
         }
         flush();
-        let ctl = Controller { keyboard, mouse };
+        let report = alloc::format!("config {cfg:02x}, dwa porty {dual}, test aux {aux_port_passed}, test klawiatury {keyboard}");
+        let mut ctl = Controller { keyboard, mouse, report };
         if keyboard && ctl.send(false, 0xF4) != Some(ACK) {
-            return Some(Controller { keyboard: false, mouse });
+            ctl.keyboard = false;
         }
         Some(ctl)
     }

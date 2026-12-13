@@ -21,6 +21,7 @@ enum irq_op {
   IRQ_CLAIM = 0,
   IRQ_WAIT = 1,
   IRQ_RELEASE = 2,
+  IRQ_CLAIM_MSI = 3, /* a1 = bus << 8 | slot << 3 | func; returns the line */
 };
 
 struct dev_info {
@@ -46,6 +47,7 @@ bool devio_port_allowed(uint32_t port, unsigned width);
 int64_t devio_pio(unsigned op, uint32_t port, uint32_t value);
 
 int irq_claim(unsigned irq, int pid);
+int irq_claim_msi(uint32_t bdf, int pid);
 int irq_release(unsigned irq, int pid);
 uint32_t irq_take(int pid, uint32_t mask);
 bool irq_fire(unsigned irq);

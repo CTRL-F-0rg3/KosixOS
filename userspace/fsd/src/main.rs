@@ -5,6 +5,7 @@ extern crate alloc;
 
 mod boot;
 mod file;
+mod install;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -16,10 +17,12 @@ use rt::scheme::{Scheme, Server};
 
 use crate::boot::BootScheme;
 use crate::file::{FileScheme, Volume};
+use crate::install::Installer;
 
 rt::entry!(main);
 
 const REQUEST_SECTORS: u64 = 128;
+const REQUESTS_PER_STEP: usize = 16;
 
 #[derive(Clone, Copy)]
 pub struct Disk {
@@ -96,19 +99,44 @@ fn main() {
             }
         }
     }
+    let live = devs.iter().any(|(_, info)| info.live());
     let mut server = Server::default();
     let mut file = FileScheme::new(volume, model);
     let mut boot = BootScheme::new(boot);
-    let mut table: Vec<(&str, &mut dyn Scheme)> = Vec::new();
-    if file.mounted() && server.register("file").is_ok() {
-        table.push(("file", &mut file));
-    }
-    if boot.mounted() && server.register("boot").is_ok() {
-        table.push(("boot", &mut boot));
-    }
-    if table.is_empty() {
+    let mut install = Installer::default();
+    let serve_file = file.mounted() && server.register("file").is_ok();
+    let serve_boot = boot.mounted() && server.register("boot").is_ok();
+    let serve_install = live && serve_file && server.register("install").is_ok();
+    if !serve_file && !serve_boot {
         println!("[fsd] nic do obsłużenia");
         return;
     }
-    server.serve(&mut table);
+    loop {
+        let installing = install.pending();
+        {
+            let mut table: Vec<(&str, &mut dyn Scheme)> = Vec::new();
+            if serve_file {
+                table.push(("file", &mut file));
+            }
+            if serve_boot {
+                table.push(("boot", &mut boot));
+            }
+            if serve_install {
+                table.push(("install", &mut install));
+            }
+            if installing {
+                // keep the live system responsive while the disk is written
+                for _ in 0..REQUESTS_PER_STEP {
+                    if !server.serve_once(&mut table, true) {
+                        break;
+                    }
+                }
+            } else if !server.serve_once(&mut table, false) {
+                rt::time::sleep_ms(10);
+            }
+        }
+        if installing {
+            install.step(file.volume_fs());
+        }
+    }
 }

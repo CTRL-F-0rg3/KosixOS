@@ -49,7 +49,7 @@ impl AppGrid {
         ui.glass(panel, ui.theme.metrics.radius + 6);
         let search = Rect::new(panel.x + 24, panel.y + 24, panel.w - 48, 40);
         ui.state_focus(id("grid.search"));
-        let edit = ui.text_field(id("grid.search"), search, &mut self.query, "Szukaj aplikacji…");
+        let edit = ui.text_field(id("grid.search"), search, &mut self.query, rt::i18n::tr("Szukaj aplikacji…"));
         let hits = self.filter(apps);
         let cols = ((panel.w - 48) / CELL).max(1) as usize;
         let mut moved = false;
@@ -96,7 +96,7 @@ impl AppGrid {
             }
         }
         if hits.is_empty() {
-            ui.text(grid, "Brak wyników", theme.metrics.font, Weight::Regular, theme.palette.text_dim, Align::Center);
+            ui.text(grid, rt::i18n::tr("Brak wyników"), theme.metrics.font, Weight::Regular, theme.palette.text_dim, Align::Center);
         }
         if outside && result == GridResult::None {
             return GridResult::Close;

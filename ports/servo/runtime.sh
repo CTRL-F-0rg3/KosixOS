@@ -33,3 +33,10 @@ echo "biblioteki: $(echo $LIBS | wc -w), Mesa: $(echo $MESA | wc -w)"
 mkdir -p "$STAGE/etc/ssl/certs"
 cp -L /etc/ssl/certs/ca-certificates.crt "$STAGE/etc/ssl/certs/ca-certificates.crt"
 cp -L /etc/ssl/certs/ca-certificates.crt "$STAGE/etc/ssl/cert.pem"
+mkdir -p "$STAGE/usr/share/fonts/noto"
+for font in /usr/share/fonts/noto/*; do
+	case "$(basename "$font")" in
+	NotoSerifCJK* | *Display* | *UI-* | *Looped* | *Condensed* | *Semi* | *Extra* | *Light* | *Thin* | *Black* | *Medium*) ;;
+	*-Regular.tt? | *-Bold.tt? | *-Italic.tt? | *-BoldItalic.tt? | NotoColorEmoji.ttf) cp -L "$font" "$STAGE/usr/share/fonts/noto/" ;;
+	esac
+done

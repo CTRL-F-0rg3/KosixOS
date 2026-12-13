@@ -233,7 +233,7 @@ impl<S: Script> Runtime<S> {
             }
         };
         if let Err(e) = result {
-            self.notify(target, &format!("Nie udało się uruchomić: {e:?}"), Icon::Info);
+            self.notify(target, &rt::i18n::trf("Nie udało się uruchomić: {}", &[&format!("{e:?}")]), Icon::Info);
         }
     }
 
@@ -297,7 +297,7 @@ impl<S: Script> Runtime<S> {
             Command::Power(action) => {
                 let action = if action == "reboot" { "reboot" } else { "poweroff" };
                 if rt::fs::write("sys:/power", action.as_bytes()).is_err() {
-                    self.notify("Zasilanie", "Brak dostępu do sys:/power", Icon::Power);
+                    self.notify(rt::i18n::tr("Zasilanie"), rt::i18n::tr("Brak dostępu do sys:/power"), Icon::Power);
                 }
             }
         }
@@ -604,7 +604,7 @@ impl<S: Script> Runtime<S> {
                 self.host.open.retain(|n| n != LAUNCHER);
                 if let Some(app) = self.catalog.apps.get(i).cloned() {
                     self.launch(&app.id, &[]);
-                    self.notify(&app.name, "Uruchamianie…", app.icon);
+                    self.notify(&app.name, rt::i18n::tr("Uruchamianie…"), app.icon);
                 }
             }
             GridResult::Close => {
@@ -657,7 +657,7 @@ impl<S: Script> Runtime<S> {
             }
             for (_, code) in self.launcher.reap() {
                 if code != 0 {
-                    self.notify("Program zakończony", &format!("kod wyjścia {code}"), Icon::Info);
+                    self.notify(rt::i18n::tr("Program zakończony"), &rt::i18n::trf("kod wyjścia {}", &[&format!("{code}")]), Icon::Info);
                 }
             }
             let now = now_ms();

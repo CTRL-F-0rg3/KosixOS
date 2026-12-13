@@ -69,7 +69,7 @@ impl Window {
 
     fn render(&mut self, app: &mut dyn App) -> (bool, Control) {
         let (w, h) = (self.surface.w, self.surface.h);
-        let keys = core::mem::take(&mut self.input.keys);
+        let keys = self.input.keys.clone();
         let frame = Frame { keys: &keys, now_ms: rt::time::now_ms(), width: w, height: h };
         let area = Rect::new(0, 0, w, h);
         let stride = self.surface.stride as i32;
@@ -148,6 +148,7 @@ fn font(name: &str) -> &'static [u8] {
 pub fn load_fonts() -> bool {
     let ui = vise::text::install(font("NotoSans-Regular"), font("NotoSans-Medium"), font("NotoSans-Bold"));
     let mono = vise::text::install_mono(font("NotoSansMono-Regular"), font("NotoSansMono-Bold"));
+    vise::text::install_fallback(rt::i18n::cjk_font);
     ui && mono
 }
 

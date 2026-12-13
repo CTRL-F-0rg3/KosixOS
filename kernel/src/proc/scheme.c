@@ -168,7 +168,8 @@ static bool has_input(uint32_t op) {
   return op == SOP_OPEN || op == SOP_WRITE || op == SOP_UNLINK || op == SOP_MKDIR || op == SOP_RENAME || op == SOP_CALL;
 }
 
-kret_t scheme_recv(proc_t *daemon, uint64_t scheme, struct scheme_packet *pkt, uint8_t *buf, uint64_t cap, bool nonblock) {
+kret_t scheme_recv(proc_t *daemon, uint64_t scheme, struct scheme_packet *pkt, uint8_t *buf, uint64_t cap, bool nonblock,
+                   uint64_t timeout_ns) {
   for (;;) {
     struct request *best = NULL;
     for (int i = 0; i < REQ_MAX; i++) {
@@ -179,7 +180,12 @@ kret_t scheme_recv(proc_t *daemon, uint64_t scheme, struct scheme_packet *pkt, u
     }
     if (best == NULL) {
       if (nonblock) return K_EAGAIN;
-      proc_block(daemon, W_SCHEME_RECV, (uint64_t)daemon->group->pid, 0);
+      if (timeout_ns != 0 && daemon->deadline == 0) {
+        daemon->deadline = time_ticks() + timeout_ns / (1000000000ULL / PROC_TICK_HZ) + 1;
+      } else if (timeout_ns != 0 && time_ticks() >= daemon->deadline) {
+        return K_ETIMEDOUT;
+      }
+      proc_block(daemon, W_SCHEME_RECV, (uint64_t)daemon->group->pid, daemon->deadline);
       return K_RETRY;
     }
     proc_t *client = best->pid > 0 ? proc_alive(best->pid) : NULL;

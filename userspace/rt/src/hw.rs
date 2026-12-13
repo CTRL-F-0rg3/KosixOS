@@ -191,6 +191,13 @@ pub fn irq_release(irq: u8) {
     call2(SYS_IRQ, 2, irq as usize);
 }
 
+/// Routes the device's message signalled interrupt to this process and
+/// returns its line for `irq_wait`. It also ends a wait for scheme requests.
+pub fn irq_claim_msi(dev: &PciDev) -> Option<u8> {
+    let r = call2(SYS_IRQ, 3, dev.bdf());
+    (r >= 0).then_some(r as u8)
+}
+
 pub fn irq_wait(mask: u32, timeout_ns: u64) -> u32 {
     let r = call3(SYS_IRQ, 1, mask as usize, timeout_ns as usize);
     if r > 0 { r as u32 } else { 0 }

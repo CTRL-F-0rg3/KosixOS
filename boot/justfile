@@ -46,6 +46,7 @@ img: (_disk img `echo $(( $(du -sm ../build/root 2>/dev/null | cut -f1 || echo 0
 
 # Root image that the live ISO loads into RAM (block device 0).
 live-img: (_disk live_img `echo $(( $(du -sm ../build/root 2>/dev/null | cut -f1 || echo 0) * 9 / 8 + 140 ))` "34" "../limine.conf")
+    {{limine_bin}} bios-install {{live_img}}
 
 # Hybrid ISO: boots from USB stick or DVD, UEFI (x86_64/ia32) and legacy BIOS.
 # Everything runs from RAM; physical disks are mounted read-only.
