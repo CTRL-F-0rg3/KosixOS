@@ -1,0 +1,536 @@
+# KosixOS — Japanese interface texts.
+# Each block: the Polish text, then its translation; blocks are separated by a blank line.
+
+Hasło
+パスワード
+
+Zaloguj
+ログイン
+
+Uruchom ponownie
+再起動
+
+Wyłącz
+シャットダウン
+
+Wyłącz system
+シャットダウン
+
+administrator
+管理者
+
+Konto jest zablokowane
+このアカウントはロックされています
+
+Niepoprawne hasło
+パスワードが違います
+
+Brak kont użytkowników — dodaj je poleceniem useradd
+ユーザーアカウントがありません — useradd コマンドで追加してください
+
+Aplikacje
+アプリ
+
+Szukaj aplikacji…
+アプリを検索…
+
+Brak wyników
+結果なし
+
+Szybkie ustawienia
+クイック設定
+
+Zasilanie
+電源
+
+Tryb ciemny
+ダークモード
+
+Głośność
+音量
+
+Kolor akcentu
+アクセントカラー
+
+Zmień tapetę
+壁紙を変更
+
+RAM 
+メモリ 
+
+ MB • Uptime 
+ MB • 稼働時間 
+
+%A, %e %B %Y
+%Y年%B%e日 %A
+
+%a %e %b
+%b%e日(%a)
+
+Uruchamianie…
+起動中…
+
+Nie udało się uruchomić: {}
+起動できませんでした: {}
+
+Program zakończony
+プログラムが終了しました
+
+kod wyjścia {}
+終了コード {}
+
+Ustawienia
+設定
+
+Aktualizacje
+アップデート
+
+Menedżer sterowników
+ドライバーマネージャー
+
+Krypta
+クリプタ
+
+Sklep
+ストア
+
+Widżety C++
+C++ ウィジェット
+
+Zainstaluj KosixOS
+KosixOS をインストール
+
+Wygląd
+外観
+
+Tapeta
+壁紙
+
+Użytkownicy
+ユーザー
+
+Język
+言語
+
+Sieć
+ネットワーク
+
+O systemie
+システム情報
+
+Motyw, kolor akcentu i zachowanie okien.
+テーマ、アクセントカラー、ウィンドウの動作。
+
+Ciemny
+ダーク
+
+Jasny
+ライト
+
+Animacje
+アニメーション
+
+Cienie okien
+ウィンドウの影
+
+Przyciski okna po prawej
+ウィンドウボタンを右側に
+
+Zaokrąglenie rogów: {} px
+角の丸み: {} px
+
+Podgląd okna
+ウィンドウのプレビュー
+
+Tak będą wyglądać aplikacje.
+アプリはこのように表示されます。
+
+Zapisz
+保存
+
+Zapisano. Nowe okna użyją tego wyglądu, pulpit po ponownym zalogowaniu.
+保存しました。新しいウィンドウに適用され、デスクトップは再ログイン後に変わります。
+
+Nie można zapisać {}: {}
+{} を保存できません: {}
+
+Nie można zapisać {}: {} (potrzebne uprawnienia administratora)
+{} を保存できません: {}(管理者権限が必要です)
+
+Wzory generowane przez system, zapisywane w /etc/sys/wallpaper.conf.
+システムが生成する模様。/etc/sys/wallpaper.conf に保存されます。
+
+Ustaw tapetę
+壁紙に設定
+
+Tapeta „{}” zapisana.
+壁紙「{}」を保存しました。
+
+Mgławica
+星雲
+
+Mgławica (inna)
+星雲(別)
+
+Nocne niebo
+夜空
+
+Siatka fioletowa
+紫のメッシュ
+
+Głębia oceanu
+深海
+
+Poświata
+輝き
+
+Grafit
+グラファイト
+
+Śnieg
+雪
+
+Konta, które mogą się logować. Administratorzy mogą używać sudo.
+ログインできるアカウント。管理者は sudo を使えます。
+
+Twoje hasło (administratora)
+あなたの(管理者)パスワード
+
+Nadaj administratora
+管理者にする
+
+Odbierz administratora
+管理者を解除
+
+Usuń
+削除
+
+Nowe hasło dla zaznaczonego konta
+選択したアカウントの新しいパスワード
+
+Zmień hasło
+パスワードを変更
+
+Nowe konto
+新しいアカウント
+
+Imię i nazwisko
+氏名
+
+Login (małe litery, cyfry, - i _)
+ログイン名(小文字・数字・- と _)
+
+Powtórz hasło
+パスワードの確認
+
+Administrator (może używać sudo)
+管理者(sudo を使用可能)
+
+Dodaj użytkownika
+ユーザーを追加
+
+Niepoprawny login: małe litery, cyfry, '_' i '-', zaczyna się literą.
+無効なログイン名: 英小文字・数字・'_'・'-' のみ、先頭は英字。
+
+Hasła są puste albo się różnią.
+パスワードが空か、一致しません。
+
+Odmowa: potrzebne hasło administratora (konto z grupy wheel).
+拒否されました: 管理者(wheel グループ)のパスワードが必要です。
+
+Nie udało się: {}
+失敗しました: {}
+
+Zmieniono uprawnienia.
+権限を変更しました。
+
+Usunięto konto i jego katalog domowy.
+アカウントとホームフォルダーを削除しました。
+
+Hasło zmienione.
+パスワードを変更しました。
+
+Konto utworzone.
+アカウントを作成しました。
+
+Język interfejsu całego systemu i ekranu logowania.
+システム全体とログイン画面の表示言語。
+
+Zastosuj
+適用
+
+Zapisano. Nowy język zobaczysz po ponownym zalogowaniu.
+保存しました。新しい言語は再ログイン後に反映されます。
+
+Interfejsy
+インターフェース
+
+Trasy
+ルート
+
+Serwery DNS
+DNS サーバー
+
+Odśwież
+更新
+
+Komputer:
+コンピューター:
+
+Użytkownik: {}
+ユーザー: {}
+
+Czas pracy:
+稼働時間:
+
+Procesy: {}
+プロセス: {}
+
+Pamięć: {} MiB zajęte z {} MiB
+メモリ: {} MiB / {} MiB 使用中
+
+Brak dostępu do sys:/power
+sys:/power にアクセスできません
+
+Źródło: {}
+電源: {}
+
+Instalator KosixOS
+KosixOS インストーラー
+
+Instalator działa tylko w systemie uruchomionym z nośnika live.
+インストーラーはライブメディアから起動したシステムでのみ動作します。
+
+Dysk
+ディスク
+
+Konto
+アカウント
+
+Podsumowanie
+概要
+
+Instalacja
+インストール
+
+Witaj w instalatorze KosixOS
+KosixOS インストーラーへようこそ
+
+Wybierz język systemu. Możesz go później zmienić w Ustawieniach.
+システムの言語を選んでください。後で設定から変更できます。
+
+Gdzie zainstalować system?
+どこにインストールしますか?
+
+Cały wybrany dysk zostanie wyczyszczony. Inne systemy i pliki na nim przepadną.
+選択したディスクはすべて消去されます。他のシステムやファイルは失われます。
+
+Nie znaleziono dysku NVMe, SATA ani USB, na który można instalować.
+インストール可能な NVMe・SATA・USB ディスクが見つかりません。
+
+Szukaj ponownie
+再検索
+
+wymienny
+リムーバブル
+
+Twoje konto
+あなたのアカウント
+
+To konto będzie administratorem (może używać sudo).
+このアカウントは管理者になります(sudo を使用可能)。
+
+Hasło roota (puste = konto root zablokowane)
+root のパスワード(空欄 = root をロック)
+
+Nazwa komputera
+コンピューター名
+
+Nazwa komputera: litery, cyfry i '-'.
+コンピューター名: 英字・数字・'-' のみ。
+
+Loguj mnie automatycznie
+自動的にログイン
+
+Język: {}
+言語: {}
+
+Dysk: {}
+ディスク: {}
+
+Konto: {} ({})
+アカウント: {} ({})
+
+Nazwa komputera: {}
+コンピューター名: {}
+
+Konto root: zablokowane
+root アカウント: ロック
+
+Konto root: własne hasło
+root アカウント: 独自のパスワード
+
+Logowanie automatyczne: tak
+自動ログイン: はい
+
+Logowanie automatyczne: nie
+自動ログイン: いいえ
+
+Rozumiem, że wszystkie dane na tym dysku zostaną usunięte
+このディスクのデータがすべて削除されることを理解しました
+
+Zaznacz potwierdzenie, aby kontynuować.
+続行するには確認にチェックを入れてください。
+
+Wstecz
+戻る
+
+Dalej
+次へ
+
+Zainstaluj
+インストール
+
+Nie można rozpocząć instalacji: {}
+インストールを開始できません: {}
+
+Przygotowanie…
+準備中…
+
+Tworzenie partycji i kopiowanie programu rozruchowego…
+パーティションを作成し、ブートローダーをコピーしています…
+
+Tworzenie systemu plików…
+ファイルシステムを作成しています…
+
+Kopiowanie plików: {}
+ファイルをコピー中: {}
+
+Zapisywanie kont i ustawień…
+アカウントと設定を保存しています…
+
+Instalacja zakończona.
+インストールが完了しました。
+
+Instalacja nie powiodła się: {}
+インストールに失敗しました: {}
+
+Wyjmij nośnik instalacyjny i uruchom komputer ponownie.
+インストールメディアを取り外して、コンピューターを再起動してください。
+
+Jeśli komputer nie widzi systemu, wybierz dysk w menu rozruchu (zwykle F12).
+システムが見つからない場合は、ブートメニュー(通常 F12)でディスクを選んでください。
+
+Wróć
+戻る
+
+nieprawidłowy argument
+無効な引数
+
+operacja nieobsługiwana
+サポートされていない操作
+
+brak pamięci
+メモリ不足
+
+brak uprawnień
+権限がありません
+
+nie ma takiego schematu
+そのようなスキームはありません
+
+zasób zajęty
+リソースが使用中です
+
+usługa schematu nie działa
+スキームのサービスが動作していません
+
+błędny adres
+不正なアドレス
+
+plik już istnieje
+ファイルが既に存在します
+
+nie ma takiego pliku ani katalogu
+そのようなファイルやディレクトリはありません
+
+to nie jest katalog
+ディレクトリではありません
+
+to jest katalog
+ディレクトリです
+
+katalog nie jest pusty
+ディレクトリが空ではありません
+
+brak miejsca na dysku
+ディスクの空き容量がありません
+
+błąd wejścia/wyjścia
+入出力エラー
+
+system plików tylko do odczytu
+読み取り専用のファイルシステム
+
+za długa nazwa
+名前が長すぎます
+
+nieprawidłowy uchwyt
+無効なハンドル
+
+zerwany potok
+パイプが切断されました
+
+nieznany błąd
+不明なエラー
+
+nie można odczytać nośnika live
+ライブメディアを読み込めません
+
+dysk nie potwierdził zapisu tablicy partycji
+ディスクがパーティションテーブルの書き込みを確認しませんでした
+
+niepełne żądanie instalacji
+インストール要求が不完全です
+
+system nie działa z nośnika live
+システムはライブメディアから起動していません
+
+nie ma takiego dysku
+そのようなディスクはありません
+
+na ten dysk nie można instalować
+このディスクにはインストールできません
+
+jądro nie pozwoliło zapisać tego dysku
+カーネルがこのディスクへの書き込みを許可しませんでした
+
+brak systemu plików live
+ライブファイルシステムがありません
+
+brak docelowego systemu plików
+インストール先のファイルシステムがありません
+
+dysk nie potwierdził zapisu
+ディスクが書き込みを確認しませんでした
+
+zapis na dysk nie powiódł się (sektor {})
+ディスクへの書き込みに失敗しました(セクター {})
+
+za mały dysk: potrzeba co najmniej {} MiB
+ディスクが小さすぎます: 少なくとも {} MiB 必要です
+
+formatowanie: {}
+フォーマット: {}
+
+odczyt /: {}
+/ の読み込み: {}
+
+konfiguracja: {}
+設定: {}
+
+odczyt: {}
+読み込み: {}
+
+zapis: {}
+書き込み: {}

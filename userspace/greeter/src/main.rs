@@ -14,6 +14,7 @@ rt::entry!(main);
 const SCREEN: &str = "/usr/bin/login-screen";
 const SESSION: &str = "/usr/bin/kterm";
 const CONFIG: &str = "/etc/sys/greeter.conf";
+const LIVE_USER: &str = "kosix";
 /// login-screen exits with this plus the uid of the user who logged in.
 const LOGGED_IN: i32 = 1000;
 const RETRY_MS: u64 = 2000;
@@ -25,7 +26,15 @@ fn wait_for_root_fs() {
     }
 }
 
+/// The live system (fsd serves the installer there) logs its demo account in.
+fn live_user() -> Option<User> {
+    rt::fs::schemes().iter().any(|s| s == "install").then(|| accounts::user(LIVE_USER)).flatten()
+}
+
 fn autologin() -> Option<User> {
+    if let Some(user) = live_user() {
+        return Some(user);
+    }
     let text = rt::fs::read_to_string(CONFIG).ok()?;
     let name = text.lines().filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == "autologin")?.1.trim();
     if name.is_empty() { None } else { accounts::user(name) }
@@ -69,7 +78,8 @@ fn main() {
     if let Some(user) = autologin() {
         session(&user);
     }
-    let env = alloc::vec![String::from("PATH=/bin:/usr/bin"), String::from("HOME=/root"), String::from("LANG=pl_PL.UTF-8")];
+    let lang = rt::i18n::locale_env(rt::i18n::system_lang());
+    let env = alloc::vec![String::from("PATH=/bin:/usr/bin"), String::from("HOME=/root"), lang];
     loop {
         match run(SCREEN, &env) {
             Some(code) if code >= LOGGED_IN => match accounts::user_by_uid((code - LOGGED_IN) as u32) {

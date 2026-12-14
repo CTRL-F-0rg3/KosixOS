@@ -18,6 +18,7 @@
 #include "mm/vmm.h"
 #include "ksys.h"
 #include "proc.h"
+#include "power.h"
 #include "version.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -324,6 +325,8 @@ void kmain(void) {
   syscall_init();
   acpi_init();
   timer_init(PROC_TICK_HZ);
+  power_init();
+  time_init();
   sys_init(rtc_unix_time());
   devio_init();
   proc_init();

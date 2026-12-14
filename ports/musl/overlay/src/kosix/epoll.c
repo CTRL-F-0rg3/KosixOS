@@ -158,14 +158,15 @@ static int collect(int epfd, struct epoll_event *out, int max)
 	lock();
 	struct epoll_set *set = &g_sets[epfd];
 	for (int i = 0; i < set->count && found < max; i++) {
-		struct watch *w = &set->watches[i];
-		if (w->disabled) continue;
-		int fd = w->fd;
+		if (set->watches[i].disabled) continue;
+		int fd = set->watches[i].fd;
+		probe = (struct pollfd){fd, to_poll(set->watches[i].events), 0};
 		unlock();
-		probe = (struct pollfd){fd, to_poll(w->events), 0};
 		__kosix_poll(&probe, 1, 0);
 		lock();
+		/* other threads may have added, removed or reallocated watches meanwhile */
 		if (i >= set->count || set->watches[i].fd != fd) continue;
+		struct watch *w = &set->watches[i];
 		uint32_t ready = to_epoll(probe.revents) & (w->events | EPOLLERR | EPOLLHUP);
 		if (probe.revents & POLLNVAL) ready = 0;
 		uint32_t report = ready;
@@ -234,6 +235,7 @@ long __kosix_eventfd_write(int fd, const void *buf, unsigned long len)
 	if (add == UINT64_MAX) return -EINVAL;
 	struct eventfd *e = &g_events[fd];
 	uint64_t before = __atomic_fetch_add(&e->count, add, __ATOMIC_ACQ_REL);
+	if (add) __kosix_note_drained(fd);
 	if (before == 0 && add) {
 		char token = 1;
 		KS3(K_WRITE, e->writer, &token, 1);

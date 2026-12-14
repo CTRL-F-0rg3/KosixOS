@@ -489,8 +489,21 @@ static long drained(int fd, long r)
 	return r;
 }
 
+struct kosix_fault;
+void __kosix_foreign_syscall(struct kosix_fault *f);
+
+/* Once per process image: fork keeps the kernel's copy, exec clears it. */
+static void claim_foreign_syscalls(void)
+{
+	static volatile int claimed;
+	if (claimed) return;
+	claimed = 1;
+	KS1(K_FOREIGN_ENTRY, __kosix_foreign_syscall);
+}
+
 long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 {
+	claim_foreign_syscalls();
 	switch (n) {
 	case SYS_read:
 		if (__kosix_is_eventfd(a)) return __kosix_eventfd_read(a, (void *)b, c);

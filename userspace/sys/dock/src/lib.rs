@@ -355,7 +355,7 @@ impl Dock {
             draw_icon(ui.canvas, Icon::Apps, r.centered(s, s), p.text);
         }
         if let Some(h) = self.hover.filter(|_| now >= self.hover_since + HOVER_DELAY_MS) {
-            let label = if h == self.items.len() { "Aplikacje" } else { self.items[h].label() };
+            let label = if h == self.items.len() { rt::i18n::tr("Aplikacje") } else { self.items[h].label() };
             let anchor = tiles[h];
             let (w, h) = ui.bubble_size(label);
             let cy = anchor.y + (anchor.h - h) / 2;

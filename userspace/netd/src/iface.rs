@@ -33,6 +33,8 @@ pub struct Iface {
     pub sockets: SocketSet<'static>,
     dhcp: Option<SocketHandle>,
     pub loopback: bool,
+    /// The card interrupts on receive, so it need not be polled.
+    pub interrupts: bool,
     gateway: Option<Ipv4Addr>,
     dns: Option<Ipv4Addr>,
     resolv_written: bool,
@@ -49,7 +51,7 @@ impl Iface {
         let net = Interface::new(config, &mut dev, now());
         let mut sockets = SocketSet::new(Vec::new());
         let dhcp = Some(sockets.add(dhcpv4::Socket::new()));
-        Iface { name, model, driver_name, mac, dev, net, sockets, dhcp, loopback: false, gateway: None, dns: None, resolv_written: false, was_up: false, ping_seq: 0 }
+        Iface { name, model, driver_name, mac, dev, net, sockets, dhcp, loopback: false, interrupts: false, gateway: None, dns: None, resolv_written: false, was_up: false, ping_seq: 0 }
     }
 
     pub fn loopback() -> Iface {
@@ -79,6 +81,9 @@ impl Iface {
     }
 
     pub fn poll(&mut self) -> bool {
+        if self.interrupts {
+            self.dev.nic.ack_interrupts();
+        }
         let (up, _, _) = self.dev.nic.link();
         if up != self.was_up {
             rt::println!("[netd] {}: {}", self.name, self.link_text());
@@ -111,6 +116,9 @@ impl Iface {
     }
 
     pub fn delay_ms(&mut self) -> u64 {
+        if self.dev.nic.pending() {
+            return 0;
+        }
         self.net.poll_delay(now(), &self.sockets).map_or(u64::MAX, |d| d.total_millis())
     }
 

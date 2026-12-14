@@ -8,7 +8,6 @@
 #include <sys/socket.h>
 #include "kosix_impl.h"
 
-#define PACKET_LOCKS 64
 #define PACKET_FDS_MAX 64
 
 struct frame {
@@ -16,15 +15,19 @@ struct frame {
 	uint32_t fds;
 };
 
+struct pair {
+	volatile int send[2];
+	volatile int recv[2];
+	int refs;
+};
+
 struct endpoint {
-	int used;
-	long pipe;
+	struct pair *pair;
 	int side;
 };
 
 static struct endpoint g_ends[KOSIX_FD_MAX];
-static volatile int g_send_locks[PACKET_LOCKS];
-static volatile int g_recv_locks[PACKET_LOCKS];
+static volatile int g_table_lock;
 
 static void lock(volatile int *l)
 {
@@ -41,31 +44,68 @@ static int valid(int fd)
 	return fd >= 0 && fd < KOSIX_FD_MAX;
 }
 
-static volatile int *lock_for(volatile int *table, const struct endpoint *e)
+static void release(struct endpoint *e)
 {
-	return &table[(unsigned long)(e->pipe * 2 + e->side) % PACKET_LOCKS];
+	struct pair *pair = e->pair;
+	e->pair = 0;
+	if (pair && --pair->refs == 0) free(pair);
 }
 
 void __kosix_packet_mark(int a, int b, long pipe)
 {
+	(void)pipe;
 	if (!valid(a) || !valid(b)) return;
-	g_ends[a] = (struct endpoint){1, pipe, 0};
-	g_ends[b] = (struct endpoint){1, pipe, 1};
+	struct pair *pair = calloc(1, sizeof *pair);
+	if (!pair) return;
+	pair->refs = 2;
+	lock(&g_table_lock);
+	release(&g_ends[a]);
+	release(&g_ends[b]);
+	g_ends[a] = (struct endpoint){pair, 0};
+	g_ends[b] = (struct endpoint){pair, 1};
+	unlock(&g_table_lock);
 }
 
 int __kosix_is_packet(int fd)
 {
-	return valid(fd) && g_ends[fd].used;
+	return valid(fd) && g_ends[fd].pair;
 }
 
 void __kosix_packet_dup(int from, int to)
 {
-	if (valid(from) && valid(to)) g_ends[to] = g_ends[from];
+	if (!valid(from) || !valid(to) || from == to) return;
+	lock(&g_table_lock);
+	release(&g_ends[to]);
+	if (g_ends[from].pair) {
+		g_ends[to] = g_ends[from];
+		g_ends[to].pair->refs++;
+	}
+	unlock(&g_table_lock);
 }
 
 void __kosix_packet_closed(int fd)
 {
-	if (valid(fd)) g_ends[fd].used = 0;
+	if (!valid(fd)) return;
+	lock(&g_table_lock);
+	release(&g_ends[fd]);
+	unlock(&g_table_lock);
+}
+
+static struct pair *hold(int fd, int *side)
+{
+	lock(&g_table_lock);
+	struct pair *pair = g_ends[fd].pair;
+	*side = g_ends[fd].side;
+	if (pair) pair->refs++;
+	unlock(&g_table_lock);
+	return pair;
+}
+
+static void drop(struct pair *pair)
+{
+	lock(&g_table_lock);
+	if (--pair->refs == 0) free(pair);
+	unlock(&g_table_lock);
 }
 
 static long write_all(int fd, const char *data, size_t length)
@@ -106,7 +146,6 @@ static int passed_fds(const struct msghdr *msg, int *out)
 
 long __kosix_packet_send(int fd, const struct msghdr *msg)
 {
-	struct endpoint e = g_ends[fd];
 	int fds[PACKET_FDS_MAX];
 	int count = passed_fds(msg, fds);
 	size_t length = 0;
@@ -132,10 +171,16 @@ long __kosix_packet_send(int fd, const struct msghdr *msg)
 		memcpy(at, msg->msg_iov[i].iov_base, msg->msg_iov[i].iov_len);
 		at += msg->msg_iov[i].iov_len;
 	}
-	volatile int *l = lock_for(g_send_locks, &e);
-	lock(l);
+	int side;
+	struct pair *pair = hold(fd, &side);
+	if (!pair) {
+		free(buffer);
+		return -EBADF;
+	}
+	lock(&pair->send[side]);
 	long r = write_all(fd, buffer, header + length);
-	unlock(l);
+	unlock(&pair->send[side]);
+	drop(pair);
 	free(buffer);
 	if (r < 0) {
 		for (int i = 0; i < count; i++) {
@@ -172,34 +217,31 @@ static void deliver_fds(struct msghdr *msg, const int *fds, int count, int cloex
 
 long __kosix_packet_recv(int fd, struct msghdr *msg, int flags)
 {
-	struct endpoint e = g_ends[fd];
 	int nonblock = (flags & MSG_DONTWAIT) || __kosix_is_nonblock(fd);
-	volatile int *l = lock_for(g_recv_locks, &e);
+	int side;
+	struct pair *pair = hold(fd, &side);
+	if (!pair) return -EBADF;
+	volatile int *l = &pair->recv[side];
 	lock(l);
-	if (nonblock && __kosix_would_block(fd, POLLIN)) {
-		unlock(l);
-		return -EAGAIN;
-	}
+	long r;
 	struct frame frame;
-	long r = read_all(fd, (char *)&frame, sizeof frame);
+	int fds[PACKET_FDS_MAX];
+	int count = 0;
+	char *data = 0;
+	if (nonblock && __kosix_would_block(fd, POLLIN)) {
+		r = -EAGAIN;
+	} else if ((r = read_all(fd, (char *)&frame, sizeof frame)) > 0) {
+		count = frame.fds < PACKET_FDS_MAX ? (int)frame.fds : PACKET_FDS_MAX;
+		data = malloc(frame.length ? frame.length : 1);
+		if (!data || (count && read_all(fd, (char *)fds, count * sizeof(int)) < 0) || read_all(fd, data, frame.length) < (long)frame.length) r = -EIO;
+	}
+	unlock(l);
+	drop(pair);
 	if (r <= 0) {
-		unlock(l);
+		free(data);
 		msg->msg_controllen = 0;
 		return r;
 	}
-	int fds[PACKET_FDS_MAX];
-	int count = frame.fds < PACKET_FDS_MAX ? (int)frame.fds : PACKET_FDS_MAX;
-	if (count && read_all(fd, (char *)fds, count * sizeof(int)) < 0) {
-		unlock(l);
-		return -EIO;
-	}
-	char *data = malloc(frame.length ? frame.length : 1);
-	if (!data || read_all(fd, data, frame.length) < (long)frame.length) {
-		unlock(l);
-		free(data);
-		return -EIO;
-	}
-	unlock(l);
 	msg->msg_flags = 0;
 	size_t copied = 0;
 	for (size_t i = 0; i < msg->msg_iovlen && copied < frame.length; i++) {

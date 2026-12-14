@@ -55,6 +55,8 @@ int blk_register_ram(const char *model, void *base, uint64_t size, uint32_t flag
 void blk_set_live(bool live);
 void blk_set_gone(int idx);
 bool blk_live(void);
+/* Live mode: lets one physical disk be written (the installer). */
+int blk_unlock(uint32_t idx);
 uint32_t blk_count(void);
 const struct blk_dev *blk_get(uint32_t idx);
 int32_t blk_info(uint32_t idx, struct blk_info *out);

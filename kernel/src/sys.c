@@ -14,6 +14,7 @@
 #include "kstring.h"
 #include "mm/vmm.h"
 #include "pmm.h"
+#include "power.h"
 #include "proc.h"
 #include "smp.h"
 #include "kosix.h"
@@ -233,6 +234,13 @@ kret_t sys_fault_entry(ARGS) {
   return K_OK;
 }
 
+kret_t sys_foreign_entry(ARGS) {
+  UNUSED_ARGS;
+  if (a0 >= USER_SPACE_END) return K_EINVAL;
+  proc_current()->group->foreign_entry = a0;
+  return K_OK;
+}
+
 kret_t sys_vm_unmap(ARGS) {
   UNUSED_ARGS;
   if (!user_ok(a0, a1) || (a0 & 4095)) return K_EINVAL;
@@ -437,6 +445,10 @@ kret_t sys_irq(ARGS) {
     return irq_claim((unsigned)a1, p->pid) == 0 ? K_OK : K_EINVAL;
   case IRQ_RELEASE:
     return irq_release((unsigned)a1, p->pid) == 0 ? K_OK : K_EINVAL;
+  case IRQ_CLAIM_MSI: {
+    int line = irq_claim_msi((uint32_t)a1, p->pid);
+    return line < 0 ? K_EINVAL : (kret_t)line;
+  }
   case IRQ_WAIT: {
     uint32_t fired = irq_take(p->pid, (uint32_t)a1);
     if (fired != 0 || a2 == 0) return (kret_t)fired;
@@ -543,21 +555,59 @@ kret_t sys_blk_write(ARGS) {
   return (kret_t)a2;
 }
 
+kret_t sys_blk_unlock(ARGS) {
+  UNUSED_ARGS;
+  if (!has_cap(CAP_BLK)) return K_EPERM;
+  return blk_unlock((uint32_t)a0) == 0 ? K_OK : K_EINVAL;
+}
+
 kret_t sys_blk_flush(ARGS) {
   UNUSED_ARGS;
   if (!has_cap(CAP_BLK)) return K_EPERM;
   return blk_flush((uint32_t)a0) == 0 ? K_OK : K_EFAULT;
 }
 
+enum { POWER_OP_OFF = 1, POWER_OP_REBOOT, POWER_OP_INFO, POWER_OP_PROFILE, POWER_OP_DEEP_IDLE, POWER_OP_WAKERS };
+
+static kret_t list_wakers(uint64_t buf, uint64_t max) {
+  if (max > PROC_MAX || !user_ok(buf, max * sizeof(struct power_waker))) return K_EFAULT;
+  struct power_waker *out = (struct power_waker *)buf;
+  uint64_t n = 0;
+  for (int i = 0; i < PROC_MAX && n < max; i++) {
+    proc_t *p = proc_at(i);
+    if (p == NULL || p->timer_wakeups == 0) continue;
+    out[n] = (struct power_waker){.pid = (uint32_t)p->pid, .wakeups = p->timer_wakeups};
+    memcpy(out[n].name, p->name, sizeof(out[n].name));
+    n++;
+  }
+  return (kret_t)n;
+}
+
+static bool may_tune_power(void) { return has_cap(CAP_POWER) || cred_is_root(&proc_current()->cred); }
+
 kret_t sys_power(ARGS) {
   UNUSED_ARGS;
+  switch (a0) {
+    case POWER_OP_INFO:
+      if (!user_ok(a1, sizeof(struct power_info))) return K_EFAULT;
+      power_get_info((struct power_info *)a1);
+      return K_OK;
+    case POWER_OP_WAKERS:
+      return list_wakers(a1, a2);
+    case POWER_OP_PROFILE:
+      if (!may_tune_power()) return K_EPERM;
+      return power_set_profile((uint32_t)a1) == 0 ? K_OK : K_EINVAL;
+    case POWER_OP_DEEP_IDLE:
+      if (!may_tune_power()) return K_EPERM;
+      return power_set_deep_idle(a1 != 0) == 0 ? K_OK : K_ENOSYS;
+  }
   if (!has_cap(CAP_POWER)) return K_EPERM;
   switch (a0) {
-    case 1:
+    case POWER_OP_OFF:
       kprintf("[power] poweroff\n");
       acpi_poweroff();
       return K_ENOSYS;
-    case 2:
+    case POWER_OP_REBOOT:
       kprintf("[power] reboot\n");
       acpi_reboot();
       return K_ENOSYS;
@@ -848,11 +898,15 @@ kret_t sys_scheme_create(ARGS) {
   return scheme_create((const char *)a0, a1, proc_current()->group->pid);
 }
 
+/* Flags of sys_scheme_recv's fifth argument: bit 0 non-blocking, bit 1 timeout in a5. */
+#define SCHEME_RECV_TIMEOUT 2u
+
 kret_t sys_scheme_recv(ARGS) {
   UNUSED_ARGS;
   if (!user_ok(a1, sizeof(struct scheme_packet))) return K_EFAULT;
   if (a3 > 0 && !user_ok(a2, a3)) return K_EFAULT;
-  return scheme_recv(proc_current(), a0, (struct scheme_packet *)a1, (uint8_t *)a2, a3, (a4 & 1) != 0);
+  uint64_t timeout_ns = (a4 & SCHEME_RECV_TIMEOUT) ? a5 : 0;
+  return scheme_recv(proc_current(), a0, (struct scheme_packet *)a1, (uint8_t *)a2, a3, (a4 & 1) != 0, timeout_ns);
 }
 
 kret_t sys_scheme_reply(ARGS) {

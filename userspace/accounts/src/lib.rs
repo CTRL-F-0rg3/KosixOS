@@ -78,7 +78,7 @@ impl User {
             format!("USER={}", self.name),
             format!("LOGNAME={}", self.name),
             format!("SHELL={}", self.shell),
-            String::from("LANG=pl_PL.UTF-8"),
+            rt::i18n::locale_env(rt::i18n::system_lang()),
             String::from("TERM=xterm-256color"),
         ]
     }
@@ -420,6 +420,30 @@ pub mod auth {
     /// Checks a password without changing anything (screen locks).
     pub fn check(user: &str, password: &str) -> bool {
         request(&["check", user, password]).is_ok()
+    }
+
+    // The calls below need an administrator: root, or a member of wheel
+    // giving their own password as `admin_password`.
+
+    pub fn add_user(admin_password: &str, new: &NewUser) -> Result<()> {
+        let admin = if new.admin { "1" } else { "0" };
+        request(&["useradd", admin_password, new.name, new.full_name, new.password, admin]).map(|_| ())
+    }
+
+    pub fn remove_user(admin_password: &str, name: &str) -> Result<()> {
+        request(&["userdel", admin_password, name]).map(|_| ())
+    }
+
+    pub fn set_admin(admin_password: &str, name: &str, admin: bool) -> Result<()> {
+        request(&["setadmin", admin_password, name, if admin { "1" } else { "0" }]).map(|_| ())
+    }
+
+    pub fn set_password(admin_password: &str, name: &str, password: &str) -> Result<()> {
+        request(&["setpass", admin_password, name, password]).map(|_| ())
+    }
+
+    pub fn set_system_lang(admin_password: &str, lang: rt::i18n::Lang) -> Result<()> {
+        request(&["lang", admin_password, lang.code()]).map(|_| ())
     }
 }
 

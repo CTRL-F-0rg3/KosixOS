@@ -40,6 +40,7 @@ static int has_handler(const struct k_sigaction *a)
 }
 
 void __kosix_fault(struct kosix_fault *f);
+long __kosix_syscall(long, long, long, long, long, long, long);
 
 long __kosix_sigaction(int sig, const struct k_sigaction *act, struct k_sigaction *old)
 {
@@ -102,6 +103,15 @@ static void from_context(struct kosix_fault *f, const mcontext_t *m)
 	f->rdx = g[REG_RDX], f->rax = g[REG_RAX], f->rcx = g[REG_RCX], f->rsp = g[REG_RSP];
 	f->rip = g[REG_RIP], f->rflags = g[REG_EFL];
 	if (m->fpregs && (void *)m->fpregs != f->fpu) memcpy(f->fpu, m->fpregs, sizeof f->fpu);
+}
+
+/* Entered by the kernel when the program makes a Linux system call directly
+   (the `syscall` instruction with a Linux number, as Rust's rustix does)
+   instead of through libc: run it through the same emulation. */
+void __kosix_foreign_syscall(struct kosix_fault *f)
+{
+	f->rax = __kosix_syscall(f->rax, f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
+	for (;;) KS1(K_FAULT_RETURN, f);
 }
 
 /* Entered by the kernel on the faulting thread's stack. Without a handler

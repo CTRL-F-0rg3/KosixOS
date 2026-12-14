@@ -13,6 +13,12 @@ const EERD: usize = 0x0014;
 const CTRL_EXT: usize = 0x0018;
 const ICR: usize = 0x00C0;
 const IMC: usize = 0x00D8;
+const IMS: usize = 0x00D0;
+const ITR: usize = 0x00C4;
+/// Link change, receive minimum threshold, receive overrun, receive timer.
+const RX_INTERRUPTS: u32 = (1 << 2) | (1 << 4) | (1 << 6) | (1 << 7);
+/// At most one interrupt every 50 µs (units of 256 ns).
+const THROTTLE: u32 = 200;
 const RCTL: usize = 0x0100;
 const TCTL: usize = 0x0400;
 const TIPG: usize = 0x0410;
@@ -158,6 +164,17 @@ impl E1000 {
 impl Driver for E1000 {
     fn mac(&self) -> [u8; 6] {
         self.mac
+    }
+
+    fn enable_interrupts(&mut self) -> bool {
+        self.mmio.write32(ITR, THROTTLE);
+        self.mmio.read32(ICR);
+        self.mmio.write32(IMS, RX_INTERRUPTS);
+        true
+    }
+
+    fn ack_interrupts(&mut self) {
+        self.mmio.read32(ICR);
     }
 
     fn link(&self) -> (bool, u32, bool) {

@@ -17,5 +17,6 @@ struct fault_frame {
 
 bool fault_deliver(struct trapframe *tf, uint64_t addr);
 bool fault_return(struct trapframe *tf, uint64_t frame);
+bool foreign_syscall_deliver(struct trapframe *tf);
 
 #endif

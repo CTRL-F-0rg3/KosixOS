@@ -12,6 +12,8 @@ const CHIP_CMD: usize = 0x37;
 const TX_POLL: usize = 0x38;
 const INTR_MASK: usize = 0x3C;
 const INTR_STATUS: usize = 0x3E;
+/// Receive OK, receive error, no free descriptor, link change, FIFO overflow.
+const RX_INTERRUPTS: u16 = (1 << 0) | (1 << 1) | (1 << 4) | (1 << 5) | (1 << 6);
 const TX_CONFIG: usize = 0x40;
 const RX_CONFIG: usize = 0x44;
 const CFG9346: usize = 0x50;
@@ -104,6 +106,17 @@ impl Rtl8169 {
 impl Driver for Rtl8169 {
     fn mac(&self) -> [u8; 6] {
         self.mac
+    }
+
+    fn enable_interrupts(&mut self) -> bool {
+        self.mmio.write16(INTR_STATUS, 0xFFFF);
+        self.mmio.write16(INTR_MASK, RX_INTERRUPTS);
+        true
+    }
+
+    fn ack_interrupts(&mut self) {
+        let status = self.mmio.read16(INTR_STATUS);
+        self.mmio.write16(INTR_STATUS, status);
     }
 
     fn link(&self) -> (bool, u32, bool) {

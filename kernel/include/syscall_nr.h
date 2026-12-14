@@ -99,6 +99,8 @@ enum syscall_nr {
     SYS_CRED_GET,
     SYS_CRED_SET,
     SYS_GETPPID,
+    SYS_FOREIGN_ENTRY,
+    SYS_BLK_UNLOCK,
 
     SYS_COUNT,
 };

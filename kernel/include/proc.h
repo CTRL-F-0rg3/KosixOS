@@ -76,6 +76,7 @@ typedef struct proc {
   enum proc_wait wait;
   uint64_t wait_obj;
   uint64_t deadline;
+  uint64_t timer_wakeups; /* times a deadline woke it (power top) */
   uint64_t mmap_next;
   bool call_pending;
   bool reply_ready;
@@ -93,6 +94,7 @@ typedef struct proc {
   uint32_t threads;
   uint64_t clear_tid;
   uint64_t fault_entry;
+  uint64_t foreign_entry;
   bool futex_woken;
   struct proc_fd fds[PROC_FD_MAX];
   struct proc_shm shm[PROC_SHM_MAX];
@@ -137,6 +139,7 @@ bool proc_is_idle(const proc_t *p);
 bool proc_create_idle(unsigned cpu);
 __attribute__((noreturn)) void proc_ap_start(void);
 
+void time_init(void);
 uint64_t time_ticks(void);
 uint64_t time_ns(void);
 

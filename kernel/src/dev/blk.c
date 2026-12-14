@@ -96,6 +96,15 @@ void blk_set_live(bool live) {
 }
 
 bool blk_live(void) { return g_live; }
+
+int blk_unlock(uint32_t idx) {
+  if (!g_live || idx >= g_count) return -1;
+  struct blk_dev *d = &g_devs[idx];
+  if (d->kind == BLK_RAM || (d->flags & BLK_F_GONE)) return -1;
+  d->flags &= ~BLK_F_READONLY;
+  kprintf("[blk] %u: %s odblokowany do zapisu (instalacja)\n", idx, d->model);
+  return 0;
+}
 uint32_t blk_count(void) { return g_count; }
 
 const struct blk_dev *blk_get(uint32_t idx) { return idx < g_count ? &g_devs[idx] : NULL; }

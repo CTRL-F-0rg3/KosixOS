@@ -114,6 +114,11 @@ pub fn blk_write(dev: u32, lba: u64, buf: &[u8]) -> bool {
     sectors > 0 && call4(SYS_BLK_WRITE, dev as usize, lba as usize, sectors, buf.as_ptr() as usize) == sectors as isize
 }
 
+/// Live system only: makes a physical disk writable, for the installer.
+pub fn blk_unlock(dev: u32) -> bool {
+    call1(SYS_BLK_UNLOCK, dev as usize) == 0
+}
+
 pub fn blk_flush(dev: u32) -> bool {
     call1(SYS_BLK_FLUSH, dev as usize) == 0
 }
@@ -123,6 +128,88 @@ pub const POWER_REBOOT: usize = 2;
 
 pub fn power(op: usize) -> isize {
     call1(SYS_POWER, op)
+}
+
+const POWER_INFO: usize = 3;
+const POWER_PROFILE: usize = 4;
+const POWER_DEEP_IDLE: usize = 5;
+const POWER_WAKERS: usize = 6;
+
+pub const PROFILE_SAVER: u32 = 0;
+pub const PROFILE_BALANCED: u32 = 1;
+pub const PROFILE_PERFORMANCE: u32 = 2;
+
+pub const POWER_TICKLESS: u32 = 1 << 0;
+pub const POWER_MWAIT: u32 = 1 << 1;
+pub const POWER_HWP: u32 = 1 << 2;
+pub const POWER_EPB: u32 = 1 << 3;
+pub const POWER_EIST: u32 = 1 << 4;
+pub const POWER_RAPL: u32 = 1 << 5;
+pub const POWER_TEMP: u32 = 1 << 6;
+pub const POWER_ARAT: u32 = 1 << 7;
+pub const POWER_INVARIANT_TSC: u32 = 1 << 8;
+pub const POWER_DEEP_IDLE_ON: u32 = 1 << 9;
+pub const POWER_HYPERVISOR: u32 = 1 << 10;
+
+/// CPU power state as the kernel reports it (kernel/include/power.h).
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct PowerInfo {
+    pub profile: u32,
+    pub flags: u32,
+    /// MWAIT hint of the idle state in use: C-state (bits 7:4, plus one) and sub-state.
+    pub idle_hint: u32,
+    pub cpus: u32,
+    pub mhz: u32,
+    pub min_mhz: u32,
+    pub base_mhz: u32,
+    pub max_mhz: u32,
+    pub temp_c: i32,
+    reserved: u32,
+    pub energy_uj: u64,
+    pub timer_irqs: u64,
+    pub idle_ns: u64,
+    pub uptime_ns: u64,
+}
+
+impl PowerInfo {
+    pub fn has(&self, flag: u32) -> bool {
+        self.flags & flag != 0
+    }
+}
+
+pub fn power_info() -> Option<PowerInfo> {
+    let mut info = PowerInfo::default();
+    (call2(SYS_POWER, POWER_INFO, &mut info as *mut PowerInfo as usize) == 0).then_some(info)
+}
+
+pub fn set_power_profile(profile: u32) -> isize {
+    call2(SYS_POWER, POWER_PROFILE, profile as usize)
+}
+
+pub fn set_deep_idle(on: bool) -> isize {
+    call2(SYS_POWER, POWER_DEEP_IDLE, on as usize)
+}
+
+/// A process and how many times a timeout has woken it since it started.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct PowerWaker {
+    pub pid: u32,
+    reserved: u32,
+    pub wakeups: u64,
+    pub name: [u8; 16],
+}
+
+impl PowerWaker {
+    pub fn name(&self) -> &str {
+        let len = self.name.iter().position(|&b| b == 0).unwrap_or(self.name.len());
+        core::str::from_utf8(&self.name[..len]).unwrap_or("?")
+    }
+}
+
+pub fn power_wakers(buf: &mut [PowerWaker]) -> usize {
+    call3(SYS_POWER, POWER_WAKERS, buf.as_mut_ptr() as usize, buf.len()).max(0) as usize
 }
 
 #[repr(C)]

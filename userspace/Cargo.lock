@@ -207,6 +207,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "instalator"
+version = "0.1.0"
+dependencies = [
+ "accounts",
+ "rt",
+ "sys-app",
+]
+
+[[package]]
 name = "intel-gpu"
 version = "0.1.0"
 dependencies = [
@@ -427,6 +436,7 @@ name = "sys-dock"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "rt",
  "sys-theme",
  "sys-widgets",
  "vise",
@@ -577,6 +587,7 @@ dependencies = [
 name = "ustawienia"
 version = "0.1.0"
 dependencies = [
+ "accounts",
  "rt",
  "sys-app",
 ]

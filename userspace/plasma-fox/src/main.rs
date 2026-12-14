@@ -30,6 +30,7 @@ struct Browser {
     active: usize,
     address: String,
     editing: bool,
+    address_focused: bool,
     page: Vec<u32>,
     page_size: (u32, u32),
     page_rect: Rect,
@@ -64,6 +65,7 @@ impl Browser {
             active: 0,
             address: String::new(),
             editing: false,
+            address_focused: false,
             page: Vec::new(),
             page_size: (0, 0),
             page_rect: Rect::default(),
@@ -175,6 +177,16 @@ impl Browser {
             self.navigate(HOME);
         }
         let field = row.rest();
+        let focused = ui.is_focused(id("address")) || (ui.input.pressed && field.contains(ui.input.x, ui.input.y));
+        if focused && !self.address_focused {
+            self.address.clear();
+            self.editing = true;
+        }
+        if !focused && self.address_focused {
+            self.editing = false;
+            self.sync_address();
+        }
+        self.address_focused = focused;
         let before = self.address.clone();
         match ui.text_field(id("address"), field, &mut self.address, "Wpisz adres albo szukaj w sieci") {
             TextEdit::Submitted => {
@@ -324,6 +336,7 @@ fn main() {
             unsafe { std::env::set_var(name, value) };
         }
     }
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     if !sys_app::load_fonts() {
         eprintln!("plasma-fox: brak czcionek systemowych");
     }

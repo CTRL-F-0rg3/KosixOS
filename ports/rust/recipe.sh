@@ -41,8 +41,6 @@ write_cargo_config() {
 linker = "/usr/lib/rustlib/$HOST/bin/rust-lld"
 rustflags = ["-C", "linker-flavor=ld.lld", "-C", "relocation-model=static"]
 
-[net]
-offline = true
 CONFIG
 }
 

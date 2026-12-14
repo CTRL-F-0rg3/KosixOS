@@ -116,6 +116,13 @@ pub fn recv(scheme: u64, pkt: &mut Packet, buf: &mut [u8], nonblock: bool) -> is
     call5(SYS_SCHEME_RECV, scheme as usize, pkt as *mut Packet as usize, buf.as_mut_ptr() as usize, buf.len(), nonblock as usize)
 }
 
+/// Blocking receive that gives up after `timeout_ns` with E_TIMEDOUT.
+pub fn recv_timeout(scheme: u64, pkt: &mut Packet, buf: &mut [u8], timeout_ns: u64) -> isize {
+    const WITH_TIMEOUT: usize = 2;
+    let (pkt, data, len) = (pkt as *mut Packet as usize, buf.as_mut_ptr() as usize, buf.len());
+    call6(SYS_SCHEME_RECV, scheme as usize, pkt, data, len, WITH_TIMEOUT, timeout_ns.max(1) as usize)
+}
+
 pub fn reply(id: u64, result: isize, data: &[u8]) {
     deliver(id, result, data);
 }
@@ -202,22 +209,39 @@ impl Server {
     /// away when nothing is queued, so a daemon can interleave its own work.
     pub fn serve_once(&mut self, schemes: &mut [(&str, &mut dyn Scheme)], nonblock: bool) -> bool {
         let mut pkt = Packet::default();
-        let r = recv(0, &mut pkt, &mut self.buf, nonblock);
-        if r < 0 {
+        if recv(0, &mut pkt, &mut self.buf, nonblock) < 0 {
             return false;
         }
+        self.handle(schemes, &pkt);
+        true
+    }
+
+    /// Waits at most `timeout_ms` (`u64::MAX`: no limit) for one request;
+    /// `false` when none came.
+    pub fn serve_within(&mut self, schemes: &mut [(&str, &mut dyn Scheme)], timeout_ms: u64) -> bool {
+        if timeout_ms == u64::MAX {
+            return self.serve_once(schemes, false);
+        }
+        let mut pkt = Packet::default();
+        if recv_timeout(0, &mut pkt, &mut self.buf, timeout_ms.saturating_mul(1_000_000)) < 0 {
+            return false;
+        }
+        self.handle(schemes, &pkt);
+        true
+    }
+
+    fn handle(&mut self, schemes: &mut [(&str, &mut dyn Scheme)], pkt: &Packet) {
         let name = self.names.iter().find(|n| n.0 == pkt.scheme).map(|n| n.1.as_str()).unwrap_or("");
         let Some((_, scheme)) = schemes.iter_mut().find(|s| s.0 == name) else {
             reply(pkt.id, Error::NoScheme.code(), &[]);
-            return true;
+            return;
         };
         let len = (pkt.len as usize).min(self.buf.len());
-        set_caller(&pkt);
-        let (result, out_len) = dispatch(&mut **scheme, &pkt, &mut self.buf[..len], &mut self.out);
+        set_caller(pkt);
+        let (result, out_len) = dispatch(&mut **scheme, pkt, &mut self.buf[..len], &mut self.out);
         if pkt.pid != 0 || pkt.op != OP_CLOSE {
             reply(pkt.id, result, &self.out[..out_len]);
         }
-        true
     }
 }
 

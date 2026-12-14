@@ -58,6 +58,24 @@ void kthread_sleep_ms(uint64_t ms) {
   kthread_sleep_ticks(ticks == 0 ? 1 : ticks);
 }
 
+void kthread_wait(volatile bool *event, uint64_t ms) {
+  uint64_t f = irq_save();
+  if (!*event) {
+    uint64_t deadline = ms == 0 ? 0 : time_ticks() + (ms * PROC_TICK_HZ + 999ULL) / 1000ULL;
+    proc_block(proc_current(), W_SLEEP, (uint64_t)event, deadline);
+    switch_away();
+  }
+  *event = false;
+  irq_restore(f);
+}
+
+void kthread_signal(volatile bool *event) {
+  uint64_t f = irq_save();
+  *event = true;
+  proc_wake_waiting(W_SLEEP, (uint64_t)event);
+  irq_restore(f);
+}
+
 void kthread_exit(int code) {
   (void)irq_save(); /* never restored: the thread does not come back */
   proc_kill_current(code);

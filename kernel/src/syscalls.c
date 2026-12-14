@@ -90,6 +90,8 @@ SYSCALL(sys_fork);
 SYSCALL(sys_exec);
 SYSCALL(sys_vm_query);
 SYSCALL(sys_fault_entry);
+SYSCALL(sys_foreign_entry);
+SYSCALL(sys_blk_unlock);
 SYSCALL(sys_pread);
 SYSCALL(sys_pwrite);
 SYSCALL(sys_cred_get);
@@ -183,6 +185,8 @@ static sys_fn table[SYS_COUNT] = {
     [SYS_CRED_GET] = sys_cred_get,
     [SYS_CRED_SET] = sys_cred_set,
     [SYS_GETPPID] = sys_getppid,
+    [SYS_FOREIGN_ENTRY] = sys_foreign_entry,
+    [SYS_BLK_UNLOCK] = sys_blk_unlock,
 };
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
@@ -191,7 +195,7 @@ static sys_fn table[SYS_COUNT] = {
 void syscall_dispatch(struct trapframe *tf) {
     uint64_t nr = tf->rax;
     if (nr >= SYS_COUNT) {
-        tf->rax = (uint64_t)K_ENOSYS;
+        if (!foreign_syscall_deliver(tf)) tf->rax = (uint64_t)K_ENOSYS;
         return;
     }
     if (nr == SYS_FAULT_RETURN) {

@@ -9,7 +9,7 @@ STAGE=$ROOT/build/root
 RUST_VERSION=1.99.1
 PACKAGES="build-base clang clang-dev llvm llvm-dev lld cmake curl git gperf freetype-dev harfbuzz-dev fontconfig-dev
 mesa-dev mesa-egl mesa-gles mesa-dri-gallium glib-dev xz-dev libunwind-dev m4 python3 perl nasm linux-headers zlib-dev bash rustup
-font-noto"
+font-noto font-noto-hebrew font-noto-arabic font-noto-thai font-noto-devanagari font-noto-georgian font-noto-armenian font-noto-cjk font-noto-emoji"
 in_alpine() {
 	"$ROOT/ports/servo/alpine.sh" "$@"
 }

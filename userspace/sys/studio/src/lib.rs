@@ -16,6 +16,7 @@ static BOLD: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Bold.ttf");
 
 pub fn install_fonts() {
     vise::text::install(REGULAR, MEDIUM, BOLD);
+    vise::text::install_fallback(rt::i18n::cjk_font);
 }
 
 pub mod prelude {

@@ -128,6 +128,7 @@ fn main() {
     let Ok(instance) = Endpoint::create(INSTANCE) else { return };
     vise::text::install(MONO, MONO, MONO_BOLD);
     vise::text::install_mono(MONO, MONO_BOLD);
+    vise::text::install_fallback(rt::i18n::cjk_font);
     if !pty::init("pty") {
         println!("[kterm] nie można utworzyć schematu pty");
         return;

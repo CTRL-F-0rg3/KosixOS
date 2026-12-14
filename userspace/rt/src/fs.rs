@@ -101,6 +101,10 @@ impl Error {
     }
 
     pub fn message(self) -> &'static str {
+        crate::i18n::tr(self.polish())
+    }
+
+    fn polish(self) -> &'static str {
         match self {
             Error::Invalid => "nieprawidłowy argument",
             Error::NoSys => "operacja nieobsługiwana",

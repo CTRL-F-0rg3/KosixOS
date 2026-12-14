@@ -13,17 +13,13 @@ use sys_widgets::{Input, Row, Tween, Ui, UiState, child, id};
 use vise::text::{Align, Weight};
 use vise::{Canvas, Rect};
 
-const DAYS: [&str; 7] = ["poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela"];
-const MONTHS: [&str; 12] = ["stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca", "lipca", "sierpnia", "września", "października", "listopada", "grudnia"];
 
 pub fn clock_text(d: &DateTime, seconds: bool) -> String {
     if seconds { format!("{:02}:{:02}:{:02}", d.hour, d.minute, d.second) } else { format!("{:02}:{:02}", d.hour, d.minute) }
 }
 
 pub fn date_text(d: &DateTime) -> String {
-    let day = DAYS.get(d.weekday as usize % 7).copied().unwrap_or("");
-    let month = MONTHS.get((d.month as usize).saturating_sub(1)).copied().unwrap_or("");
-    format!("{day}, {} {month} {}", d.day, d.year)
+    format!("{} {}", rt::i18n::long_date(d.weekday as usize, d.day as u32, d.month as u32), d.year)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,8 +163,11 @@ impl Panel {
 }
 
 fn short_date(d: &DateTime) -> String {
-    let day = DAYS.get(d.weekday as usize % 7).map_or("", |s| &s[..s.char_indices().nth(3).map_or(s.len(), |(i, _)| i)]);
-    format!("{day} {} {}", d.day, MONTHS.get((d.month as usize).saturating_sub(1)).map_or("", |m| &m[..m.char_indices().nth(3).map_or(m.len(), |(i, _)| i)]))
+    let (day, month) = (rt::i18n::weekday_name(d.weekday as usize, true), rt::i18n::month_name(d.month as u32, true));
+    match rt::i18n::lang() {
+        rt::i18n::Lang::Ja => format!("{month}{}日 ({day})", d.day),
+        _ => format!("{day} {} {month}", d.day),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

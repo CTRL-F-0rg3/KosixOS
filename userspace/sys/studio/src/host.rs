@@ -7,10 +7,6 @@ use vise::Color;
 
 use crate::value::Value;
 
-const WEEKDAYS: [&str; 7] = ["poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela"];
-const WEEKDAYS_SHORT: [&str; 7] = ["pon", "wt", "śr", "czw", "pią", "sob", "ndz"];
-const MONTHS: [&str; 12] = ["stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca", "lipca", "sierpnia", "września", "października", "listopada", "grudnia"];
-const MONTHS_SHORT: [&str; 12] = ["sty", "lut", "mar", "kwi", "maj", "cze", "lip", "sie", "wrz", "paź", "lis", "gru"];
 
 #[derive(Clone, Debug)]
 pub enum Command {
@@ -65,14 +61,12 @@ fn text(a: &[Value], i: usize) -> String {
 
 pub fn strftime(d: &DateTime, fmt: &str) -> String {
     let mut out = String::new();
-    let mut chars = fmt.chars();
+    let mut chars = rt::i18n::tr(fmt).chars();
     while let Some(c) = chars.next() {
         if c != '%' {
             out.push(c);
             continue;
         }
-        let wd = d.weekday as usize % 7;
-        let mo = (d.month as usize).clamp(1, 12) - 1;
         match chars.next() {
             Some('H') => out += &format!("{:02}", d.hour),
             Some('I') => out += &format!("{:02}", (d.hour + 11) % 12 + 1),
@@ -83,10 +77,10 @@ pub fn strftime(d: &DateTime, fmt: &str) -> String {
             Some('m') => out += &format!("{:02}", d.month),
             Some('Y') => out += &d.year.to_string(),
             Some('y') => out += &format!("{:02}", d.year % 100),
-            Some('A') => out += WEEKDAYS[wd],
-            Some('a') => out += WEEKDAYS_SHORT[wd],
-            Some('B') => out += MONTHS[mo],
-            Some('b') => out += MONTHS_SHORT[mo],
+            Some('A') => out += rt::i18n::weekday_name(d.weekday as usize, false),
+            Some('a') => out += rt::i18n::weekday_name(d.weekday as usize, true),
+            Some('B') => out += rt::i18n::month_name(d.month as u32, false),
+            Some('b') => out += rt::i18n::month_name(d.month as u32, true),
             Some('p') => out += if d.hour < 12 { "AM" } else { "PM" },
             Some('%') => out.push('%'),
             Some(other) => {

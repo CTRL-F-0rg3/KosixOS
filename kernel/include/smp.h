@@ -44,6 +44,8 @@ struct cpu {
   uint64_t idle_since;
   uint64_t idle_ns;
   uint64_t ticks;
+  uint32_t power_generation; /* profile last applied on this CPU */
+  bool tickless;             /* the periodic tick is stopped while idle */
 };
 
 struct cpu *this_cpu(void);

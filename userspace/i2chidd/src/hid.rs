@@ -1,7 +1,9 @@
 //! HID report descriptor parser: flattens the descriptor into fields with
 //! their bit position inside the report, usage and enclosing collections.
 
+use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt::Write;
 
 pub const PAGE_DESKTOP: u16 = 0x01;
 pub const PAGE_BUTTON: u16 = 0x09;
@@ -67,6 +69,10 @@ impl Field {
 
 pub struct Descriptor {
     pub fields: Vec<Field>,
+    /// (kind, report id, bits) with constant padding and the ID byte included
+    pub sizes: Vec<(Kind, u8, u32)>,
+    /// usages of the top level (application) collections
+    pub applications: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -104,6 +110,7 @@ pub fn parse(desc: &[u8]) -> Descriptor {
     let mut collections: Vec<u32> = Vec::new();
     let mut application: u32 = 0;
     let mut collection_seq: u32 = 0;
+    let mut applications: Vec<u32> = Vec::new();
 
     let mut i = 0;
     while i < desc.len() {
@@ -187,6 +194,7 @@ pub fn parse(desc: &[u8]) -> Descriptor {
                 let u = usages.first().copied().unwrap_or(0);
                 if collections.is_empty() {
                     application = u;
+                    applications.push(u);
                 }
                 collection_seq += 1;
                 collections.push(collection_seq);
@@ -225,25 +233,74 @@ pub fn parse(desc: &[u8]) -> Descriptor {
         }
         i += 1 + size;
     }
-    let _ = offsets;
-    Descriptor { fields }
+    Descriptor { fields, sizes: offsets, applications }
 }
 
 impl Descriptor {
     /// Size in bytes of report `id` of `kind`, report ID byte included.
     pub fn report_len(&self, kind: Kind, id: u8) -> usize {
-        let bits = self
-            .fields
-            .iter()
-            .filter(|f| f.kind == kind && f.report_id == id)
-            .map(|f| f.bit + f.size)
-            .max()
-            .unwrap_or(0);
+        let bits = self.sizes.iter().find(|s| s.0 == kind && s.1 == id).map_or(0, |s| s.2);
         bits.div_ceil(8) as usize
+    }
+
+    pub fn describe(&self) -> String {
+        let mut out = String::new();
+        let apps: Vec<String> = self.applications.iter().map(|&a| usage_name(a)).collect();
+        let _ = writeln!(out, "kolekcje: {}", apps.join(", "));
+        for (kind, id, bits) in &self.sizes {
+            let _ = writeln!(out, "raport {kind:?} id {id}: {} B", bits.div_ceil(8));
+        }
+        for f in &self.fields {
+            let _ = writeln!(
+                out,
+                "  {:?} id{} bit{}+{} {} [{}..{}]{} app {} kol {}",
+                f.kind,
+                f.report_id,
+                f.bit,
+                f.size,
+                usage_name((f.page as u32) << 16 | f.usage as u32),
+                f.logical_min,
+                f.logical_max,
+                if f.relative { " rel" } else { "" },
+                usage_name(f.application),
+                f.collection
+            );
+        }
+        out
     }
 
     pub fn find(&self, kind: Kind, app: u32, page: u16, usage: u16) -> Option<&Field> {
         self.fields.iter().find(|f| f.kind == kind && f.application == app && f.is(page, usage))
+    }
+}
+
+pub fn usage_name(u: u32) -> String {
+    let known = match u {
+        0x0001_0002 => "Mouse",
+        0x0001_0006 => "Keyboard",
+        0x0001_0030 => "X",
+        0x0001_0031 => "Y",
+        0x0001_0038 => "Wheel",
+        0x000D_0004 => "TouchScreen",
+        0x000D_0005 => "TouchPad",
+        0x000D_000E => "DeviceConfig",
+        0x000D_0022 => "Finger",
+        0x000D_0042 => "TipSwitch",
+        0x000D_0047 => "Confidence",
+        0x000D_0051 => "ContactId",
+        0x000D_0052 => "InputMode",
+        0x000D_0054 => "ContactCount",
+        0x000D_0055 => "ContactMax",
+        0x000D_0056 => "ScanTime",
+        0x000D_0057 => "SurfaceSwitch",
+        0x000D_0058 => "ButtonSwitch",
+        0x000D_0059 => "PadType",
+        _ => "",
+    };
+    match (known, (u >> 16) as u16) {
+        ("", PAGE_BUTTON) => alloc::format!("Button{}", u & 0xFFFF),
+        ("", _) => alloc::format!("{:02x}:{:02x}", u >> 16, u & 0xFFFF),
+        (name, _) => name.into(),
     }
 }
 

@@ -1,10 +1,12 @@
 #include "dev/devio.h"
+#include "dev/pci.h"
 #include "arch.h"
 #include "console.h"
 #include "ksyms.h"
 #include "mm/vmm.h"
 #include "proc.h"
 #include "fault.h"
+#include "power.h"
 #include "smp.h"
 #include "x86.h"
 
@@ -34,6 +36,11 @@ static void exception(struct trapframe *tf) {
 
 struct trapframe *trap_dispatch(struct trapframe *tf) {
   uint64_t vec = tf->vec;
+  /* power_init() probes registers before the process table exists. */
+  if (power_msr_fault(tf)) {
+    this_cpu()->trap_nolock++;
+    return tf;
+  }
   /* TLB shootdowns and NMIs must not wait for the BKL: the CPU that sent
      them may be holding it. */
   if (vec == 2 || vec == VEC_TLB || vec == VEC_HALT) {
@@ -67,6 +74,8 @@ struct trapframe *trap_dispatch(struct trapframe *tf) {
   } else if (vec == VEC_RESCHED) {
     sched_set_need_resched();
     apic_eoi();
+  } else if (vec >= VEC_MSI_BASE && vec < VEC_MSI_BASE + VEC_MSI_COUNT) {
+    pci_msi_dispatch((unsigned)vec);
   } else if (vec == VEC_SPURIOUS) {
     return tf;
   } else if (vec < 32) {
