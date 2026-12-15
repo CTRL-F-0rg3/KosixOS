@@ -8,3 +8,4 @@ license = "GPL-3.0-only"
 rt = { path = "../../rt" }
 sys-app = { path = "../../sys/app" }
 accounts = { path = "../../accounts" }
+sys-wallpaper = { path = "../../sys/wallpaper" }

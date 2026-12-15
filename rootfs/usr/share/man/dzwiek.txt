@@ -1,0 +1,28 @@
+DŹWIĘK
+
+STEROWNIK
+  soundd obsługuje karty Intel HD Audio (większość laptopów i QEMU
+  -device intel-hda -device hda-output). Wykrywa kodek, głośniki
+  i gniazdo słuchawek; po włożeniu słuchawek wycisza głośniki.
+  Format systemowy: 48 kHz, 16 bit, stereo.
+
+PLIKI URZĄDZENIA
+  audio:pcm      zapis próbek (s16le, stereo, 48 kHz); wielu
+                 programów naraz, strumienie są miksowane
+  audio:volume   głośność 0–100 (odczyt i zapis)
+  audio:mute     1 = wyciszone, 0 = nie
+  audio:status   kodek, ścieżki, stan gniazd
+
+POLECENIA
+  play plik.wav plik.mp3 ...   odtwarza pliki w terminalu
+  volume                       pokazuje głośność
+  volume 40 | volume +10 | volume mute | volume unmute
+
+APLIKACJA MUZYKA
+  Odtwarza utwory z ~/Muzyka (także podkatalogi) albo pliki podane
+  w poleceniu: muzyka utwór.mp3. Spacja: pauza, strzałki: ±5 s.
+  Głośność ustawia się też w panelu szybkich ustawień pulpitu.
+
+FORMATY
+  WAV (PCM 8/16/24/32 bit, float), MP3. Biblioteka „sound” dekoduje
+  i przelicza częstotliwość; inne formaty odtwarza VLC (man wideo).

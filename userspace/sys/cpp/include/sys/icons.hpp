@@ -8,7 +8,7 @@ namespace sys {
 enum class Icon {
 	Terminal, Folder, Settings, Power, Apps, Search, Close, Minimize, Maximize, Plus, Wifi, Volume, Battery, Clock, Home, Image,
 	Music, Code, Info, Check, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Bell, Lock, Globe, Text, Monitor, Window, Trash, Game,
-	Count
+	Play, Pause, Previous, Next, Bluetooth, Usb, File, VolumeMute, VolumeLow, Ethernet, Count
 };
 
 Path icon_path(Icon icon);

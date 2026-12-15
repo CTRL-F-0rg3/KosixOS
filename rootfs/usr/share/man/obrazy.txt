@@ -1,0 +1,8 @@
+OBRAZY — przeglądarka
+
+  obrazy                 przegląda ~/Obrazy
+  obrazy zdjęcie.jpg     otwiera plik i pozwala przeglądać sąsiednie
+
+  Strzałki ← → przełączają obrazy. „Ustaw jako tapetę” zapisuje obraz
+  w ~/.config/kosix/wallpaper.conf, zachowując dopasowanie, przyciemnienie
+  i rozmycie. Obsługiwane formaty: PNG, JPG, QOI, BMP, PPM.

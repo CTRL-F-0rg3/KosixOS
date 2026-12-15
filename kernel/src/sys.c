@@ -8,6 +8,8 @@
 #include "dev/input.h"
 #include "dev/devio.h"
 #include "dev/pci.h"
+#include "dev/usb.h"
+#include "dev/pktdev.h"
 #include "dev/acpi.h"
 #include "kipc.h"
 #include "kscheme.h"
@@ -406,6 +408,45 @@ kret_t sys_pci_list(ARGS) {
   if (!has_cap(CAP_DEV)) return K_EPERM;
   if (a1 > DEV_MAX || !user_ok(a0, a1 * sizeof(struct dev_info))) return K_EFAULT;
   return (kret_t)devio_list((struct dev_info *)a0, a1);
+}
+
+kret_t sys_usb_list(ARGS) {
+  UNUSED_ARGS;
+  if (a1 > 64 || !user_ok(a0, a1 * sizeof(struct usb_info))) return K_EFAULT;
+  return (kret_t)usb_list((struct usb_info *)a0, a1);
+}
+
+kret_t sys_pkt_list(ARGS) {
+  UNUSED_ARGS;
+  if (!has_cap(CAP_DEV)) return K_EPERM;
+  if (a1 > PKT_MAX_DEVS || !user_ok(a0, a1 * sizeof(struct pkt_info))) return K_EFAULT;
+  struct pkt_info list[PKT_MAX_DEVS];
+  size_t n = pkt_list(list, a1);
+  memcpy((void *)a0, list, n * sizeof(struct pkt_info));
+  return (kret_t)n;
+}
+
+/* a0 handle, a1 packet type, a2 data, a3 length */
+kret_t sys_pkt_send(ARGS) {
+  UNUSED_ARGS;
+  if (!has_cap(CAP_DEV)) return K_EPERM;
+  if (a3 == 0 || a3 > PKT_MAX_LEN || !user_ok(a2, a3)) return K_EFAULT;
+  uint8_t buf[PKT_MAX_LEN];
+  memcpy(buf, (const void *)a2, a3);
+  int64_t rc = pkt_send(a0, (uint8_t)a1, buf, (uint32_t)a3);
+  return rc == 0 ? K_OK : rc == -2 ? K_EDEAD : rc == -3 ? K_EAGAIN : K_EINVAL;
+}
+
+/* a0 handle, a1 buffer, a2 capacity; returns len | type << 32, 0 when empty */
+kret_t sys_pkt_recv(ARGS) {
+  UNUSED_ARGS;
+  if (!has_cap(CAP_DEV)) return K_EPERM;
+  if (a2 == 0 || !user_ok(a1, a2)) return K_EFAULT;
+  uint8_t buf[PKT_MAX_LEN];
+  int64_t rc = pkt_recv(a0, buf, a2 < PKT_MAX_LEN ? (uint32_t)a2 : PKT_MAX_LEN);
+  if (rc == -2) return K_EDEAD;
+  if (rc > 0) memcpy((void *)a1, buf, (size_t)(rc & 0xFFFFFFFF));
+  return rc;
 }
 
 kret_t sys_pci_cfg(ARGS) {

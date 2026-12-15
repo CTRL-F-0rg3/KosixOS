@@ -1,0 +1,18 @@
+WYGLĄD — motyw systemu
+
+  Plik: ~/.config/kosix/theme.conf  (systemowy: /etc/sys/theme.conf)
+  Edycja graficzna: Ustawienia → Wygląd.
+  Otwarte aplikacje wczytują zmiany same, w ciągu ok. 2 sekund.
+
+KLUCZE (klucz = wartość)
+  mode             dark albo light
+  accent           kolor akcentu, np. #8b5cf6
+  radius           zaokrąglenie rogów w pikselach
+  animations       true / false
+  shadows          true / false
+  buttons          right = przyciski okna po prawej stronie
+  blur             siła rozmycia szkła
+  font             wielkość czcionki interfejsu
+  glass            krycie szkła paneli i ramek, w procentach
+  app_background   krycie tła aplikacji, w procentach; poniżej 100
+                   pod oknem pojawia się rozmyte tło (efekt szkła)

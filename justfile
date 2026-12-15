@@ -12,7 +12,7 @@ build_dir := "build"
 obj_dir := build_dir + "/obj"
 kernel_elf := build_dir + "/kosixos.elf"
 user_target := "userspace/target/x86_64-unknown-none/release"
-drivers := "displayd ps2d seriald netd intel-gpu amd-gpu i2chidd"
+drivers := "displayd ps2d seriald netd btd intel-gpu amd-gpu i2chidd soundd"
 qemu_devices := "-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-tablet,bus=xhci.0"
 qemu := "qemu-system-x86_64 -M q35 -m 1G -drive format=raw,file=" + build_dir + "/kosixos.img -serial stdio " + qemu_devices
 logo_svg := "kosix-logo-flat.svg"
@@ -94,16 +94,32 @@ user:
     for b in login su; do cp {{user_target}}/$b {{build_dir}}/root/bin/$b; done
     mkdir -p {{build_dir}}/root/usr/bin
     cp {{user_target}}/kterm {{build_dir}}/root/usr/bin/kterm
-    for b in login-screen sudo passwd useradd userdel usermod groupadd id touchpad power; do cp {{user_target}}/$b {{build_dir}}/root/usr/bin/$b; done
+    for b in login-screen sudo passwd useradd userdel usermod groupadd id touchpad power play volume; do cp {{user_target}}/$b {{build_dir}}/root/usr/bin/$b; done
     cp {{user_target}}/sys-demo {{build_dir}}/root/usr/bin/sysdemo
     for d in userspace/de/*/; do [ -f "$d/Cargo.toml" ] || continue; n=$(basename "$d"); cp {{user_target}}/$(echo "$n" | tr - _) {{build_dir}}/root/usr/bin/$n; done
     for d in userspace/apps/*/; do [ -f "$d/Cargo.toml" ] || continue; n=$(sed -n 's/^name = "\(.*\)"/\1/p' "$d/Cargo.toml" | head -1); cp {{user_target}}/$n {{build_dir}}/root/usr/bin/$n; done
     mkdir -p {{build_dir}}/root/usr/share/icons/apps
     cp icons_app/ikony-bez-ramek/*.svg {{build_dir}}/root/usr/share/icons/apps/
+    mkdir -p {{build_dir}}/root/usr/share/fonts
+    cp userspace/assets/fonts/*.ttf userspace/assets/fonts/OFL.txt {{build_dir}}/root/usr/share/fonts/
+    rm -rf {{build_dir}}/root/usr/src/kosix
+    for c in rt wire vise vise-macros sound sys/theme sys/widgets sys/app sys/wallpaper; do mkdir -p {{build_dir}}/root/usr/src/kosix/$c && cp -r userspace/$c/Cargo.toml userspace/$c/src {{build_dir}}/root/usr/src/kosix/$c/; done
     mkdir -p {{build_dir}}/root/etc && cp {{version_file}} {{build_dir}}/root/etc/kosix-version
+    just ports-check
 
 ports *names:
     bash ports/build.sh {{names}}
+
+# Lists optional ports missing from build/root (they are not part of the git tree).
+ports-check:
+    @missing=""; \
+    for f in lib/ld-musl-x86_64.so.1:musl usr/bin/nvim:nvim usr/bin/vim:vim usr/bin/tcc:tinycc usr/bin/sysgallery:sys usr/bin/rustc:rust usr/bin/java:java usr/bin/vlc:"ffmpeg vlc-kosix"; do \
+        [ -e "{{build_dir}}/root/${f%%:*}" ] || missing="$missing ${f##*:}"; \
+    done; \
+    if [ -n "$missing" ]; then \
+        echo "uwaga: brak portów:$missing"; \
+        echo "  obraz powstanie bez nich (ok. 130 MB); pełny system: just ports, potem just iso"; \
+    fi
 
 fetch:
     ports/servo/alpine.sh "cd userspace/kosix-fetch && RUSTFLAGS='-C target-feature=-crt-static' CARGO_TARGET_DIR=/kosix/build/ports/fetch-target cargo build --release --target x86_64-unknown-linux-musl"

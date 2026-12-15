@@ -86,6 +86,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
 
 [[package]]
+name = "btd"
+version = "0.1.0"
+dependencies = [
+ "rt",
+]
+
+[[package]]
 name = "byteorder"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -299,11 +306,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "muzyka"
+version = "0.1.0"
+dependencies = [
+ "rt",
+ "sound",
+ "sys-app",
+]
+
+[[package]]
+name = "nanomp3"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "acd9a8d0592a17ee5211aae2f976e6dc2f6846135d1f49665b3f19a7afd23435"
+dependencies = [
+ "nanomp3-core",
+]
+
+[[package]]
+name = "nanomp3-core"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63fa2238e662d3d3c1a71168b3278f23422cf9bf76f6943ee6b1c2581d74eb5c"
+
+[[package]]
 name = "netd"
 version = "0.1.0"
 dependencies = [
  "rt",
  "smoltcp",
+]
+
+[[package]]
+name = "obrazy"
+version = "0.1.0"
+dependencies = [
+ "rt",
+ "sys-app",
+ "sys-wallpaper",
 ]
 
 [[package]]
@@ -320,6 +360,15 @@ name = "piped"
 version = "0.1.0"
 dependencies = [
  "rt",
+]
+
+[[package]]
+name = "pliki"
+version = "0.1.0"
+dependencies = [
+ "rt",
+ "sys-app",
+ "sys-shell",
 ]
 
 [[package]]
@@ -379,6 +428,21 @@ dependencies = [
  "defmt",
  "heapless",
  "managed",
+]
+
+[[package]]
+name = "sound"
+version = "0.1.0"
+dependencies = [
+ "nanomp3",
+ "rt",
+]
+
+[[package]]
+name = "soundd"
+version = "0.1.0"
+dependencies = [
+ "rt",
 ]
 
 [[package]]
@@ -590,6 +654,7 @@ dependencies = [
  "accounts",
  "rt",
  "sys-app",
+ "sys-wallpaper",
 ]
 
 [[package]]

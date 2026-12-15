@@ -2,6 +2,7 @@
 
 extern crate alloc;
 
+pub mod config;
 pub mod cred;
 pub mod dev;
 pub mod env;

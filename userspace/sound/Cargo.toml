@@ -1,0 +1,9 @@
+[package]
+name = "sound"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+rt = { path = "../rt" }
+nanomp3 = { version = "0.2", default-features = false, features = ["alloc", "layer12"] }

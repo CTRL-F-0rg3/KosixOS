@@ -25,7 +25,6 @@ static REGULAR: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Regular.t
 static MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Medium.ttf");
 static BOLD: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Bold.ttf");
 
-const THEME_PATH: &str = "/etc/sys/theme.conf";
 const WALLPAPER_PATH: &str = "/etc/sys/wallpaper.conf";
 const PANEL_HEIGHT: i32 = 36;
 const WORKSPACES: usize = 4;
@@ -423,7 +422,7 @@ fn settings_ui(ui: &mut Ui, area: Rect, s: &mut Settings, wallpapers: usize, clo
 
 fn main() {
     vise::text::install(REGULAR, MEDIUM, BOLD);
-    let theme = Theme::load(THEME_PATH);
+    let theme = Theme::load_personal();
     let Some(desk) = Desktop::start(theme) else {
         println!("sysdemo: kompozytor odmówił (czy działa już inna powłoka?)");
         return;

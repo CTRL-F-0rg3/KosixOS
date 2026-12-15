@@ -39,6 +39,8 @@ pub struct Iface {
     dns: Option<Ipv4Addr>,
     resolv_written: bool,
     was_up: bool,
+    /// Set when the link went down; the owner clears it.
+    pub lost_link: bool,
     ping_seq: u16,
 }
 
@@ -51,7 +53,7 @@ impl Iface {
         let net = Interface::new(config, &mut dev, now());
         let mut sockets = SocketSet::new(Vec::new());
         let dhcp = Some(sockets.add(dhcpv4::Socket::new()));
-        Iface { name, model, driver_name, mac, dev, net, sockets, dhcp, loopback: false, interrupts: false, gateway: None, dns: None, resolv_written: false, was_up: false, ping_seq: 0 }
+        Iface { name, model, driver_name, mac, dev, net, sockets, dhcp, loopback: false, interrupts: false, gateway: None, dns: None, resolv_written: false, was_up: false, lost_link: false, ping_seq: 0 }
     }
 
     pub fn loopback() -> Iface {
@@ -77,7 +79,11 @@ impl Iface {
 
     pub fn link_text(&self) -> String {
         let (up, speed, full) = self.dev.nic.link();
-        if up { format!("łącze up {speed} Mb/s {}", if full { "full" } else { "half" }) } else { String::from("łącze down") }
+        match (up, speed) {
+            (false, _) => String::from("łącze down"),
+            (true, 0) => String::from("łącze up"),
+            (true, _) => format!("łącze up {speed} Mb/s {}", if full { "full" } else { "half" }),
+        }
     }
 
     pub fn poll(&mut self) -> bool {
@@ -90,6 +96,7 @@ impl Iface {
             self.was_up = up;
             if !up {
                 self.deconfigure();
+                self.lost_link = true;
             }
         }
         if !up {
@@ -140,6 +147,11 @@ impl Iface {
         rt::println!("[netd] {}: {} brama {} DNS {}", self.name, address, opt_ip(router), opt_ip(dns));
         self.resolv_written = false;
         self.write_resolv();
+    }
+
+    /// Another interface lost its DNS server: offer ours again.
+    pub fn rewrite_resolv(&mut self) {
+        self.resolv_written = false;
     }
 
     fn write_resolv(&mut self) {

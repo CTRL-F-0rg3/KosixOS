@@ -1,0 +1,32 @@
+%rename cpp_options old_cpp_options
+
+*cpp_options:
+-nostdinc -isystem @SYSROOT@/usr/include -isystem @GCCINC@ %(old_cpp_options)
+
+*cc1:
+%(cc1_cpu) -nostdinc -isystem @SYSROOT@/usr/include -isystem @GCCINC@
+
+*link_libgcc:
+-L@SYSROOT@/usr/lib -L@GCCLIB@
+
+*libgcc:
+@GCCLIB@/libgcc.a %:if-exists(@GCCLIB@/libgcc_eh.a)
+
+*startfile:
+@SYSROOT@/usr/lib/crt1.o @SYSROOT@/usr/lib/crti.o @GCCLIB@/crtbeginT.o
+
+*endfile:
+@GCCLIB@/crtend.o @SYSROOT@/usr/lib/crtn.o
+
+*link:
+-nostdlib -static -z max-page-size=4096 %{rdynamic:-export-dynamic}
+
+*esp_link:
+
+
+*esp_options:
+
+
+*esp_cpp_options:
+
+
