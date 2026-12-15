@@ -18,6 +18,10 @@ pub const RQ_INFO: u64 = 12;
 pub const RQ_INPUT: u64 = 13;
 pub const RQ_WINDOWS: u64 = 14;
 pub const RQ_LOOK: u64 = 15;
+pub const RQ_STYLE: u64 = 16;
+pub const RQ_MOVE: u64 = 17;
+pub const RQ_ACTION: u64 = 18;
+pub const RQ_WINDOW_LOOK: u64 = 19;
 
 pub const EV_CONFIGURE: u64 = 1;
 pub const EV_POINTER: u64 = 2;
@@ -77,6 +81,8 @@ pub const WM_TILING: u64 = 10;
 pub const WM_FOCUS_DIR: u64 = 11;
 pub const WM_SNAP: u64 = 12;
 pub const WM_CYCLE: u64 = 13;
+pub const WM_OPACITY: u64 = 14;
+pub const WM_DECORATION: u64 = 15;
 
 pub const DIR_LEFT: u64 = 0;
 pub const DIR_RIGHT: u64 = 1;
@@ -92,6 +98,95 @@ pub const CURSOR_HAND: u64 = 1;
 pub const CURSOR_TEXT: u64 = 2;
 
 pub const BIND_CLEAR: u64 = u64::MAX;
+
+pub const ACTION_MINIMIZE: u64 = 1;
+pub const ACTION_MAXIMIZE: u64 = 2;
+pub const ACTION_CLOSE: u64 = 3;
+
+/// Who draws a window's title bar and frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Decoration {
+    #[default]
+    System,
+    Client,
+    None,
+}
+
+impl Decoration {
+    pub fn code(self) -> u64 {
+        match self {
+            Decoration::System => 0,
+            Decoration::Client => 1,
+            Decoration::None => 2,
+        }
+    }
+
+    pub fn from_code(code: u64) -> Decoration {
+        match code {
+            1 => Decoration::Client,
+            2 => Decoration::None,
+            _ => Decoration::System,
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Decoration> {
+        match s.trim() {
+            "system" | "systemowe" => Some(Decoration::System),
+            "client" | "własne" | "wlasne" => Some(Decoration::Client),
+            "none" | "brak" => Some(Decoration::None),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Decoration::System => "system",
+            Decoration::Client => "client",
+            Decoration::None => "none",
+        }
+    }
+}
+
+pub const STYLE_BLUR_BEHIND: u64 = 1;
+pub const STYLE_NO_SHADOW: u64 = 2;
+
+/// What an application asks for its own window. The environment can
+/// still override decoration and opacity through `WM_DECORATION` and
+/// `WM_OPACITY`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowStyle {
+    pub decoration: Decoration,
+    pub opacity: u8,
+    pub flags: u64,
+}
+
+impl Default for WindowStyle {
+    fn default() -> Self {
+        WindowStyle { decoration: Decoration::System, opacity: 255, flags: 0 }
+    }
+}
+
+/// Opacity of a window while focused and while in the background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Opacity {
+    pub active: u8,
+    pub inactive: u8,
+}
+
+impl Opacity {
+    pub const OPAQUE: Opacity = Opacity { active: 255, inactive: 255 };
+
+    pub fn pack(self) -> u64 {
+        self.active as u64 | (self.inactive as u64) << 8
+    }
+
+    pub fn unpack(v: u64) -> Opacity {
+        Opacity { active: v as u8, inactive: (v >> 8) as u8 }
+    }
+}
+
+pub const WINDOW_DEFAULTS: u64 = 0;
+pub const OVERRIDE_CLEAR: u64 = u64::MAX;
 
 pub const TITLE_BYTES: usize = 40;
 

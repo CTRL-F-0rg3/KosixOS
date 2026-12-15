@@ -13,7 +13,7 @@ use crate::{Io, Shell, file_name, split_scheme};
 
 pub const NAMES: &[&str] = &[
     "accent", "arp", "cat", "cd", "chmod", "chown", "chrt", "clear", "cp", "date", "df", "dmesg", "echo", "env", "exit", "export", "false", "free", "grep", "head", "help",
-    "history", "hostname", "ifconfig", "ip", "kill", "lock", "logout", "ls", "lua", "mkdir", "mv", "neofetch", "notify", "open", "ping", "poweroff", "ps",
+    "history", "hostname", "ifconfig", "ip", "kill", "lock", "logout", "ls", "lua", "man", "mkdir", "mv", "neofetch", "notify", "open", "ping", "poweroff", "ps",
     "pwd", "reboot", "renice", "rm", "rmdir", "sched", "schemes", "shutdown", "sleep", "source", "stat", "sync", "tail", "theme", "tiling",
     "touch", "true", "type", "uname", "unset", "uptime", "wc", "which", "whoami",
 ];
@@ -26,6 +26,7 @@ const HELP: &str = "\x1b[1mPliki\x1b[0m      ls [-la] cd pwd cat head tail wc gr
 \x1b[1mHarmonogram\x1b[0m sched [pid]  renice <nice> <pid>  chrt -f|-r <1-99> <pid>  chrt -o|-b|-i <nice> <pid>
 \x1b[1mZasilanie\x1b[0m  poweroff shutdown reboot
 \x1b[1mPowłoka\x1b[0m    echo export unset env history which type source exit clear lua true false
+\x1b[1mPodręcznik\x1b[0m man [temat]   (man kosix: od czego zacząć)
 \x1b[1mPulpit\x1b[0m     open <aplikacja|plik> theme accent tiling lock notify   (gdy działa loom)
 
 Składnia: a ; b   a && b   a || b   a | b   > plik  >> plik  < plik  2> plik  2>&1  $ZMIENNA  ~  \"…\"  '…'
@@ -167,6 +168,47 @@ fn inputs(sh: &Shell, c: &Ctx, cmd: &str, files: &[&str]) -> Result<Vec<(String,
     Ok(out)
 }
 
+const MAN_DIR: &str = "/usr/share/man";
+
+/// Topic names are file names without Polish letters: `man dźwięk` finds dzwiek.txt.
+fn man_topic(name: &str) -> String {
+    name.chars()
+        .map(|ch| match ch.to_lowercase().next().unwrap_or(ch) {
+            'ą' => 'a',
+            'ć' => 'c',
+            'ę' => 'e',
+            'ł' => 'l',
+            'ń' => 'n',
+            'ó' => 'o',
+            'ś' => 's',
+            'ź' | 'ż' => 'z',
+            other => other,
+        })
+        .collect()
+}
+
+fn man(c: &Ctx, topic: Option<&str>) -> i32 {
+    let Some(topic) = topic else {
+        let mut topics: Vec<String> = fs::read_dir(MAN_DIR)
+            .map(|entries| entries.into_iter().filter_map(|e| e.name.strip_suffix(".txt").map(String::from)).collect())
+            .unwrap_or_default();
+        topics.sort();
+        let _ = writeln!(c.out(), "Tematy podręcznika: {}\nUżycie: man <temat>", topics.join(" "));
+        return 0;
+    };
+    let path = format!("{MAN_DIR}/{}.txt", man_topic(topic));
+    match fs::read_to_string(&path) {
+        Ok(text) => {
+            c.print(&text);
+            0
+        }
+        Err(_) => {
+            let _ = writeln!(Out(c.io.err), "man: brak strony „{topic}”; lista tematów: man");
+            1
+        }
+    }
+}
+
 fn cat(sh: &Shell, c: &Ctx, files: &[&str]) -> i32 {
     if files.is_empty() {
         io::write_all(c.io.out, &c.read_input());
@@ -297,6 +339,7 @@ pub fn builtin(sh: &mut Shell, args: &[&str], io: &Io) -> Option<i32> {
             let _ = writeln!(c.out(), "{HELP}");
             0
         }
+        "man" => man(&c, rest.first().copied()),
         "true" | ":" => 0,
         "false" => 1,
         "exit" => {

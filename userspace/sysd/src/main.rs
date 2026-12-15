@@ -14,7 +14,7 @@ use rt::scheme::{Handles, Scheme, Server, caller, normalize};
 
 rt::entry!(main);
 
-const ENTRIES: [&str; 11] = ["version", "uptime", "memory", "proc", "devices", "schemes", "power", "hostname", "null", "zero", "random"];
+const ENTRIES: [&str; 12] = ["version", "uptime", "memory", "proc", "devices", "usb", "schemes", "power", "hostname", "null", "zero", "random"];
 const HOSTNAME_FILE: &str = "/etc/hostname";
 const DEFAULT_HOSTNAME: &str = "kosix";
 const DEVICES: [&str; 3] = ["null", "zero", "random"];
@@ -97,6 +97,22 @@ impl SysScheme {
                 let mut s = String::new();
                 for d in rt::hw::pci_devices() {
                     s.push_str(&format!("{:02x}:{:02x}.{} {:04x}:{:04x} {:02x}{:02x}{:02x} {}\n", d.bus, d.slot, d.func, d.vendor, d.device, d.class, d.subclass, d.prog_if, d.irq));
+                }
+                s
+            }
+            "usb" => {
+                let mut s = String::new();
+                for d in rt::hw::usb_devices() {
+                    let ifaces: Vec<String> = d.interfaces().iter().map(|i| format!("{:02x}{:02x}{:02x}", i[0], i[1], i[2])).collect();
+                    let driver = match d.driver() {
+                        rt::hw::UsbDriver::None => "-",
+                        rt::hw::UsbDriver::Hub => "hub",
+                        rt::hw::UsbDriver::Hid => "hid",
+                        rt::hw::UsbDriver::Storage => "storage",
+                        rt::hw::UsbDriver::Net => "usbnet",
+                        rt::hw::UsbDriver::Bluetooth => "btusb",
+                    };
+                    s.push_str(&format!("{:04x}:{:04x} {:02x}{:02x}{:02x} {} {} {}\n", d.vendor, d.product, d.class, d.subclass, d.protocol, d.speed_name().replace(' ', ""), driver, ifaces.join(",")));
                 }
                 s
             }

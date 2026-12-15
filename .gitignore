@@ -6,6 +6,7 @@
 *.img
 *.rom
 *.map
+!ports/**/*.map
 *.lst
 *.dis
 core
@@ -66,9 +67,10 @@ build.ninja
 compile_commands.json
 
 # ===== Cross-toolchain / sysroot =====
-toolchain/
+/toolchain/
 cross/
 sysroot/
+!ports/toolchain/
 
 # ===== Edytory / IDE =====
 .vscode/
@@ -83,3 +85,6 @@ tmp/
 # ===== Systemy =====
 .DS_Store
 Thumbs.db
+
+# Local clone of the VLC fork (SHA-1, cannot be a submodule of this SHA-256 repo); see ports/vlc-kosix/recipe.sh
+/ports/vlc/

@@ -68,6 +68,8 @@ struct Snap {
     alpha: u8,
     focused: bool,
     hover: bool,
+    opacity: u8,
+    header: i32,
     title: alloc::string::String,
 }
 
@@ -86,6 +88,7 @@ pub struct Comp {
     backdrop: Image,
     decor: Decor,
     look: Option<WindowLook>,
+    opacity: Opacity,
     wm: Wm,
     input: Input,
     clients: BTreeMap<u64, Client>,
@@ -156,6 +159,7 @@ impl Comp {
                 flags: DECOR_SHADOWS | DECOR_ANIMATIONS,
             },
             look: None,
+            opacity: Opacity::OPAQUE,
             wm: Wm::new(area, 10, false),
             input: Input::new(w, h),
             clients: BTreeMap::new(),
@@ -250,6 +254,40 @@ impl Comp {
         self.shell == Some(msg.sender)
     }
 
+    fn owns(&self, msg: &Msg, id: WinId) -> bool {
+        self.surfaces.get(&id).is_some_and(|s| s.owner == msg.sender)
+    }
+
+    fn restyle(&mut self, id: WinId, now: u64, change: impl FnOnce(&mut wm::Window)) {
+        if let Some(r) = self.wm.get(id).map(|w| w.rect) {
+            self.damage(chrome::bounds(r));
+        }
+        self.wm.restyle(id, now, change);
+        if let Some(r) = self.wm.get(id).map(|w| w.rect) {
+            self.damage(chrome::bounds(r));
+        }
+    }
+
+    fn begin_client_move(&mut self, id: WinId) {
+        if self.drag != (Drag::App { id }) {
+            return;
+        }
+        let Some(rect) = self.wm.get(id).map(|w| w.rect) else { return };
+        let (x, y) = (self.input.x, self.input.y);
+        self.app_pointer(id, wire::Pointer::Up { x, y });
+        self.drag = Drag::Pending { id, sx: x, sy: y, dx: x - rect.x, dy: y - rect.y };
+    }
+
+    fn client_action(&mut self, id: WinId, action: u64, now: u64) {
+        match action {
+            ACTION_MINIMIZE => self.wm.minimize(id),
+            ACTION_MAXIMIZE => self.wm.toggle_maximize(id, now),
+            ACTION_CLOSE => self.send_surface(id, EV_CLOSE, &[]),
+            _ => {}
+        }
+        self.damage_all();
+    }
+
     fn request(&mut self, msg: &Msg, now: u64) -> Msg {
         let r = msg.regs;
         let ok = |regs: &[u64]| msg.reply_to(OK, regs);
@@ -335,6 +373,40 @@ impl Comp {
                     }
                     _ => err(),
                 }
+            }
+            RQ_STYLE => {
+                let id = r[0] as WinId;
+                if !self.owns(msg, id) {
+                    return err();
+                }
+                let style = WindowStyle { decoration: Decoration::from_code(r[1]), opacity: r[2].min(255) as u8, flags: r[3] };
+                self.restyle(id, now, |w| w.style = style);
+                ok(&[])
+            }
+            RQ_MOVE => {
+                let id = r[0] as WinId;
+                if !self.owns(msg, id) {
+                    return err();
+                }
+                self.begin_client_move(id);
+                ok(&[])
+            }
+            RQ_ACTION => {
+                let id = r[0] as WinId;
+                if !self.owns(msg, id) {
+                    return err();
+                }
+                self.client_action(id, r[1], now);
+                ok(&[])
+            }
+            RQ_WINDOW_LOOK => {
+                let id = r[0] as WinId;
+                if !self.owns(msg, id) {
+                    return err();
+                }
+                let look = WindowLook::unpack(&r[1..6]);
+                self.restyle(id, now, |w| w.look = Some(look));
+                ok(&[])
             }
             RQ_LOOK if self.is_shell(msg) => {
                 self.look = Some(WindowLook::unpack(&r[..5]));
@@ -490,7 +562,21 @@ impl Comp {
         self.backdrop = vise::blur::frosted(&img, self.decor.blur as i32);
     }
 
+    fn environment_override(&mut self, op: u64, win: WinId, arg: u64, now: u64) {
+        let clear = arg == OVERRIDE_CLEAR;
+        match op {
+            WM_OPACITY if win == 0 => self.opacity = Opacity::unpack(arg),
+            WM_OPACITY => self.restyle(win, now, |w| w.opacity_override = (!clear).then(|| Opacity::unpack(arg))),
+            _ => self.restyle(win, now, |w| w.decoration_override = (!clear).then(|| Decoration::from_code(arg))),
+        }
+        self.damage_all();
+    }
+
     fn wm_op(&mut self, op: u64, win: WinId, arg: u64, now: u64) {
+        if matches!(op, WM_OPACITY | WM_DECORATION) {
+            self.environment_override(op, win, arg, now);
+            return;
+        }
         let target = if win == 0 { self.wm.focused() } else { Some(win) };
         let dir = match arg {
             DIR_LEFT => Dir::Left,
@@ -949,7 +1035,7 @@ impl Comp {
             if self.wm.is_tiled(w) {
                 flags |= CONF_TILED;
             }
-            let conf = (w.target.w, (w.target.h - TITLE_H).max(1), flags);
+            let conf = (w.target.w, (w.target.h - w.header()).max(1), flags);
             if self.configured.get(&id) != Some(&conf) {
                 self.configured.insert(id, conf);
                 self.send_surface(id, EV_CONFIGURE, &[conf.0 as u64, conf.1 as u64, conf.2]);
@@ -996,7 +1082,16 @@ impl Comp {
             .stacking()
             .into_iter()
             .filter_map(|id| self.wm.get(id))
-            .map(|w| Snap { id: w.id, rect: w.rect, alpha: w.alpha(now), focused: focused == Some(w.id), hover: self.hover_buttons == Some(w.id), title: w.title.clone() })
+            .map(|w| Snap {
+                id: w.id,
+                rect: w.rect,
+                alpha: w.alpha(now),
+                focused: focused == Some(w.id),
+                hover: self.hover_buttons == Some(w.id),
+                opacity: w.opacity(focused == Some(w.id), self.opacity),
+                header: w.header(),
+                title: w.title.clone(),
+            })
             .collect();
         let order_changed = snaps.len() != self.snaps.len() || snaps.iter().zip(self.snaps.iter()).any(|(a, b)| a.id != b.id);
         let mut dmg = Vec::new();
@@ -1007,7 +1102,7 @@ impl Comp {
         } else {
             for (a, b) in snaps.iter().zip(self.snaps.iter()) {
                 if a != b {
-                    if a.rect != b.rect || a.focused != b.focused {
+                    if a.rect != b.rect || a.focused != b.focused || a.opacity != b.opacity || a.header != b.header {
                         dmg.push(chrome::bounds(a.rect));
                         dmg.push(chrome::bounds(b.rect));
                     } else {
@@ -1055,7 +1150,7 @@ impl Comp {
         Self::merge(&mut dmg, self.screen);
         let focused = self.wm.focused();
         let order = self.wm.stacking();
-        let Comp { scene, backdrop, decor, look, wm, surfaces, screen, drop_target, hover_buttons, background, overlay, .. } = self;
+        let Comp { scene, backdrop, decor, look, opacity, wm, surfaces, screen, drop_target, hover_buttons, background, overlay, .. } = self;
         let stride = screen.w as usize;
         let bg = background.and_then(|id| surfaces.get(&id));
         let ov = overlay.and_then(|id| surfaces.get(&id));
@@ -1081,7 +1176,15 @@ impl Comp {
                     if !chrome::bounds(w.rect).intersects(&d) {
                         continue;
                     }
-                    let style = Style { focused: focused == Some(*id), hover_buttons: *hover_buttons == Some(*id), tiled: wm.is_tiled(w), now, look: *look };
+                    let is_focused = focused == Some(*id);
+                    let style = Style {
+                        focused: is_focused,
+                        hover_buttons: *hover_buttons == Some(*id),
+                        tiled: wm.is_tiled(w),
+                        now,
+                        look: w.look.or(*look),
+                        opacity: w.opacity(is_focused, *opacity),
+                    };
                     let content = surfaces.get(id).filter(|s| s.buf.0 > 0 && s.buf.1 > 0).map(|s| Content { pixels: &s.front, stride, w: s.buf.0, h: s.buf.1 });
                     chrome::draw(c, w, decor, &style, content);
                 }

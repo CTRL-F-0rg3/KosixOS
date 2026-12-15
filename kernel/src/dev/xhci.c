@@ -13,6 +13,7 @@
  * requests from other CPUs never meet a half-built ring.
  */
 #include "dev/usb.h"
+#include "dev/usbfn.h"
 #include "arch.h"
 #include "console.h"
 #include "dev/blk.h"
@@ -144,6 +145,18 @@ struct msc {
   char model[48];
 };
 
+/* An endpoint of a function driver (usbfn.h) and its queued transfers. */
+struct fn_ep {
+  uint8_t dci;
+  uint16_t mps;
+  bool halted;
+  struct ring ring;
+  uint32_t lens[USBFN_QUEUE];
+  uint64_t tags[USBFN_QUEUE];
+  uint8_t head;
+  uint8_t count;
+};
+
 struct usb_dev {
   bool active;
   struct xhci *hc;
@@ -164,6 +177,12 @@ struct usb_dev {
   uint8_t hub_ports;
   uint64_t hub_next_poll;
   struct msc msc;
+  struct usb_info info;
+  const struct usbfn_driver *fn;
+  void *fn_ctx;
+  struct fn_ep fn_eps[USBFN_EPS];
+  unsigned fn_count;
+  bool fn_halted;
 };
 
 static inline bool is_super(uint8_t speed) { return speed >= SPEED_SUPER; }
@@ -262,6 +281,27 @@ static struct usb_dev *dev_by_slot(struct xhci *hc, uint8_t slot) {
 
 /* ------------------------------------------------------------ events */
 
+static void fn_transfer(struct usb_dev *d, uint8_t dci, const struct trb *ev) {
+  uint32_t cc = ev->status >> 24;
+  for (unsigned i = 0; i < d->fn_count; i++) {
+    struct fn_ep *e = &d->fn_eps[i];
+    if (e->dci != dci || e->count == 0) continue;
+    if (cc != CC_SUCCESS && cc != CC_SHORT_PACKET) {
+      /* The endpoint halted; the USB thread resets it and fails what is queued. */
+      e->halted = true;
+      d->fn_halted = true;
+      return;
+    }
+    uint32_t len = e->lens[e->head];
+    uint64_t tag = e->tags[e->head];
+    e->head = (uint8_t)((e->head + 1) % USBFN_QUEUE);
+    e->count--;
+    uint32_t residue = ev->status & 0xFFFFFF;
+    d->fn->complete(d->fn_ctx, i, tag, 0, residue > len ? 0 : len - residue);
+    return;
+  }
+}
+
 static void queue_report(struct usb_dev *d, struct hid_ep *e) {
   ring_push(&e->ring, e->buf_phys, e->mps, (TRB_NORMAL << 10) | TRB_IOC | TRB_ISP);
   d->hc->db[d->slot] = e->dci;
@@ -273,6 +313,10 @@ static void handle_transfer(struct xhci *hc, const struct trb *ev) {
   uint32_t cc = ev->status >> 24;
   struct usb_dev *d = dev_by_slot(hc, slot);
   if (d == NULL) return;
+  if (d->fn != NULL) {
+    fn_transfer(d, dci, ev);
+    return;
+  }
   for (int i = 0; i < MAX_HID_IFACES; i++) {
     struct hid_ep *e = &d->eps[i];
     if (!e->active || e->dci != dci) continue;
@@ -342,20 +386,58 @@ static int command(struct xhci *hc, uint64_t param, uint32_t status, uint32_t co
   return (ev.status >> 24) == CC_SUCCESS ? 0 : -(int)(ev.status >> 24);
 }
 
+/* A transfer event of ep0 for one of the TRBs of the current request. */
+static bool wait_control(struct usb_dev *d, const uint64_t trbs[3], struct trb *out) {
+  struct xhci *hc = d->hc;
+  uint64_t start = tsc_ns();
+  for (uint64_t spins = 0;; spins++) {
+    struct trb ev;
+    if (!ev_next(hc, &ev)) {
+      if (tsc_hz() ? tsc_ns() - start > 2000000000ULL : spins > 4000000ULL) return false;
+      udelay(1);
+      continue;
+    }
+    uint32_t t = (ev.control >> 10) & 0x3F;
+    bool ours = t == TRB_TRANSFER_EVENT && (ev.control >> 24) == d->slot && ((ev.control >> 16) & 0x1F) == 1;
+    if (ours && (ev.param == trbs[0] || ev.param == trbs[1] || ev.param == trbs[2])) {
+      *out = ev;
+      return true;
+    }
+    dispatch_async(hc, &ev);
+  }
+}
+
+/* A stalled request halts ep0; it must be reset before the next one. */
+static void control_recover(struct usb_dev *d) {
+  uint32_t ids = ((uint32_t)d->slot << 24) | (1U << 16);
+  command(d->hc, 0, 0, (TRB_RESET_EP << 10) | ids, NULL);
+  uint64_t deq = d->ep0.phys + (uint64_t)d->ep0.enq * sizeof(struct trb);
+  command(d->hc, deq | d->ep0.cycle, 0, (TRB_SET_TR_DEQ << 10) | ids, NULL);
+}
+
 static int control(struct usb_dev *d, uint8_t req_type, uint8_t req, uint16_t value, uint16_t index,
                    uint64_t data_phys, uint16_t len) {
   uint64_t setup = (uint64_t)req_type | ((uint64_t)req << 8) | ((uint64_t)value << 16) |
                    ((uint64_t)index << 32) | ((uint64_t)len << 48);
   bool in = (req_type & 0x80) != 0;
   uint32_t trt = len == 0 ? 0 : (in ? 3U : 2U);
-  ring_push(&d->ep0, setup, 8, (TRB_SETUP << 10) | TRB_IDT | (trt << 16));
-  if (len > 0) ring_push(&d->ep0, data_phys, len, (TRB_DATA << 10) | (in ? TRB_DIR_IN : 0));
-  uint64_t status_trb =
-      ring_push(&d->ep0, 0, 0, (TRB_STATUS << 10) | TRB_IOC | ((len > 0 && in) ? 0 : TRB_DIR_IN));
+  uint64_t trbs[3] = {0, 0, 0};
+  trbs[0] = ring_push(&d->ep0, setup, 8, (TRB_SETUP << 10) | TRB_IDT | (trt << 16));
+  if (len > 0) trbs[1] = ring_push(&d->ep0, data_phys, len, (TRB_DATA << 10) | (in ? TRB_DIR_IN : 0));
+  trbs[2] = ring_push(&d->ep0, 0, 0, (TRB_STATUS << 10) | TRB_IOC | ((len > 0 && in) ? 0 : TRB_DIR_IN));
+  if (trbs[1] == 0) trbs[1] = trbs[2];
   d->hc->db[d->slot] = 1;
   struct trb ev;
-  if (!wait_event(d->hc, TRB_TRANSFER_EVENT, status_trb, &ev)) return -1;
+  if (!wait_control(d, trbs, &ev)) return -1;
   uint32_t cc = ev.status >> 24;
+  if (ev.param == trbs[2] && (cc == CC_SUCCESS || cc == CC_SHORT_PACKET)) return 0;
+  if (cc != CC_SUCCESS && cc != CC_SHORT_PACKET) {
+    control_recover(d);
+    return -(int)cc;
+  }
+  /* an early event on the data stage (short packet): the status stage follows */
+  if (!wait_control(d, (uint64_t[3]){trbs[2], trbs[2], trbs[2]}, &ev)) return -1;
+  cc = ev.status >> 24;
   return (cc == CC_SUCCESS || cc == CC_SHORT_PACKET) ? 0 : -(int)cc;
 }
 
@@ -410,6 +492,34 @@ static bool root_port_reset(struct xhci *hc, unsigned port) {
   return (rd32(hc->op, off) & PORTSC_PED) != 0;
 }
 
+/* Interfaces of a configuration descriptor, alternate setting 0 only. */
+static void describe_ifaces(struct usb_info *info, const uint8_t *cfg, uint16_t total) {
+  info->iface_count = 0;
+  for (uint16_t off = 0; off + 2 <= total && cfg[off] >= 2; off = (uint16_t)(off + cfg[off])) {
+    const uint8_t *p = cfg + off;
+    if (p[1] != 4 || p[0] < 9 || p[3] != 0 || info->iface_count == USB_INFO_IFACES) continue;
+    uint8_t *slot = info->ifaces[info->iface_count++];
+    slot[0] = p[5];
+    slot[1] = p[6];
+    slot[2] = p[7];
+  }
+}
+
+static bool has_iface_class(const struct usb_info *info, uint8_t cls) {
+  for (unsigned i = 0; i < info->iface_count; i++) {
+    if (info->ifaces[i][0] == cls) return true;
+  }
+  return false;
+}
+
+size_t usb_list(struct usb_info *out, size_t max) {
+  size_t n = 0;
+  for (int i = 0; i < MAX_USB_DEVS && n < max; i++) {
+    if (g_devs[i].active) out[n++] = g_devs[i].info;
+  }
+  return n;
+}
+
 static struct usb_dev *alloc_dev(void) {
   for (int i = 0; i < MAX_USB_DEVS; i++) {
     if (!g_devs[i].active && g_devs[i].hc == NULL) {
@@ -428,6 +538,7 @@ static void free_dev(struct usb_dev *d) {
   }
   ring_free(&d->msc.in.ring);
   ring_free(&d->msc.out.ring);
+  for (unsigned i = 0; i < USBFN_EPS; i++) ring_free(&d->fn_eps[i].ring);
   if (d->msc.io_phys) pmm_free_page(d->msc.io_phys);
   if (d->out_ctx) pmm_free_page(d->out_ctx);
   if (d->in_ctx) pmm_free_page(d->in_ctx);
@@ -443,6 +554,11 @@ static void detach(struct usb_dev *d) {
   if (d->msc.active) {
     d->msc.active = false;
     blk_set_gone(d->msc.blk);
+  }
+  if (d->fn != NULL) {
+    const struct usbfn_driver *fn = d->fn;
+    d->fn = NULL;
+    fn->gone(d->fn_ctx);
   }
   if (d->slot) {
     hc->dcbaa[d->slot] = 0;
@@ -779,6 +895,184 @@ static int bulk(struct usb_dev *d, struct bulk_ep *e, uint64_t phys, uint32_t le
   return -(int)cc;
 }
 
+/* ------------------------------------------------- function drivers */
+
+static uint64_t g_bounce_phys;
+static uint8_t *g_bounce;
+
+void *usbfn_alloc(uint64_t *phys, unsigned pages) { return alloc_dma(phys, pages); }
+
+void usbfn_free(uint64_t phys, unsigned pages) {
+  if (phys) pmm_free_pages(phys, pages);
+}
+
+int usbfn_control(struct usb_dev *d, uint8_t type, uint8_t request, uint16_t value, uint16_t index, void *data,
+                  uint16_t len) {
+  if (len > 4096) return -1;
+  if (g_bounce == NULL && (g_bounce = alloc_dma(&g_bounce_phys, 1)) == NULL) return -1;
+  bool in = (type & 0x80) != 0;
+  if (!in && len) memcpy(g_bounce, data, len);
+  if (in) memset(g_bounce, 0, len);
+  int rc = control(d, type, request, value, index, g_bounce_phys, len);
+  if (rc != 0) return rc;
+  if (in && len) memcpy(data, g_bounce, len);
+  return len;
+}
+
+bool usbfn_set_config(struct usb_dev *d, uint8_t value) { return control(d, 0x00, 9, value, 0, 0, 0) == 0; }
+
+int usbfn_string(struct usb_dev *d, uint8_t index, char *out, unsigned cap) {
+  uint8_t raw[255];
+  if (index == 0 || cap == 0 || usbfn_control(d, 0x80, 6, (uint16_t)(0x0300 | index), 0x0409, raw, sizeof(raw)) < 0) return -1;
+  unsigned chars = raw[0] >= 2 ? (raw[0] - 2U) / 2U : 0;
+  unsigned n = 0;
+  for (unsigned i = 0; i < chars && n + 1 < cap; i++) {
+    uint8_t lo = raw[2 + 2 * i], hi = raw[3 + 2 * i];
+    out[n++] = (hi == 0 && lo >= 0x20 && lo < 0x7F) ? (char)lo : '?';
+  }
+  out[n] = 0;
+  return (int)n;
+}
+
+uint16_t usbfn_mps(struct usb_dev *d, unsigned ep) { return ep < d->fn_count ? d->fn_eps[ep].mps : 0; }
+
+bool usbfn_bind(struct usb_dev *d, const struct usbfn_driver *drv, void *ctx, const struct usbfn_ep *eps,
+                unsigned count) {
+  if (count > USBFN_EPS) return false;
+  struct xhci *hc = d->hc;
+  volatile uint32_t *icc = ctx_at(hc, d->in_ctx, 0);
+  volatile uint32_t *sl = ctx_at(hc, d->in_ctx, 1);
+  icc[0] = 0;
+  icc[1] = 1U << 0;
+  uint32_t max_dci = 1;
+  for (unsigned i = 0; i < count; i++) {
+    struct fn_ep *e = &d->fn_eps[i];
+    bool in = (eps[i].addr & 0x80) != 0;
+    bool intr = eps[i].type == USBFN_INTERRUPT;
+    memset(e, 0, sizeof(*e));
+    e->dci = (uint8_t)((eps[i].addr & 0x0F) * 2 + (in ? 1 : 0));
+    e->mps = eps[i].mps;
+    if (!ring_init(&e->ring)) return false;
+    volatile uint32_t *ep = ctx_at(hc, d->in_ctx, 1 + e->dci);
+    for (int w = 0; w < 8; w++) ep[w] = 0;
+    uint32_t ep_type = intr ? (in ? 7U : 3U) : (in ? 6U : 2U);
+    if (intr) ep[0] = interval_for(d->speed, eps[i].interval) << 16;
+    ep[1] = (3U << 1) | (ep_type << 3) | ((uint32_t)e->mps << 16);
+    ep[2] = (uint32_t)e->ring.phys | 1U;
+    ep[3] = (uint32_t)(e->ring.phys >> 32);
+    ep[4] = intr ? (((uint32_t)e->mps << 16) | e->mps) : 3072;
+    icc[1] |= 1U << e->dci;
+    if (e->dci > max_dci) max_dci = e->dci;
+  }
+  fill_slot_ctx(d, sl, max_dci);
+  if (command(hc, d->in_ctx, 0, (TRB_CONFIGURE_EP << 10) | ((uint32_t)d->slot << 24), NULL) != 0) return false;
+  d->fn_count = count;
+  d->fn = drv;
+  d->info.driver = drv->kind;
+  d->fn_ctx = ctx;
+  return true;
+}
+
+bool usbfn_submit(struct usb_dev *d, unsigned ep, uint64_t phys, uint32_t len, uint64_t tag) {
+  if (d->fn == NULL || ep >= d->fn_count) return false;
+  struct fn_ep *e = &d->fn_eps[ep];
+  if (e->count == USBFN_QUEUE || e->halted || len == 0 || len > 0x10000 - (phys & 0xFFFF)) return false;
+  unsigned at = (e->head + e->count) % USBFN_QUEUE;
+  e->lens[at] = len;
+  e->tags[at] = tag;
+  e->count++;
+  ring_push(&e->ring, phys, len, (TRB_NORMAL << 10) | TRB_IOC | TRB_ISP);
+  d->hc->db[d->slot] = e->dci;
+  return true;
+}
+
+/* Resets halted endpoints and fails the transfers that were queued on them,
+   so the driver can queue its buffers again. Runs in the USB thread. */
+static void fn_recover(struct usb_dev *d) {
+  d->fn_halted = false;
+  for (unsigned i = 0; i < d->fn_count && d->fn != NULL; i++) {
+    struct fn_ep *e = &d->fn_eps[i];
+    if (!e->halted) continue;
+    uint32_t ids = ((uint32_t)d->slot << 24) | ((uint32_t)e->dci << 16);
+    command(d->hc, 0, 0, (TRB_RESET_EP << 10) | ids, NULL);
+    uint64_t deq = e->ring.phys + (uint64_t)e->ring.enq * sizeof(struct trb);
+    command(d->hc, deq | e->ring.cycle, 0, (TRB_SET_TR_DEQ << 10) | ids, NULL);
+    e->halted = false;
+    while (e->count > 0 && d->fn != NULL) {
+      uint64_t tag = e->tags[e->head];
+      e->head = (uint8_t)((e->head + 1) % USBFN_QUEUE);
+      e->count--;
+      d->fn->complete(d->fn_ctx, i, tag, -1, 0);
+    }
+  }
+}
+
+static void fn_recover_all(void) {
+  for (int i = 0; i < MAX_USB_DEVS; i++) {
+    if (g_devs[i].active && g_devs[i].fn != NULL && g_devs[i].fn_halted) fn_recover(&g_devs[i]);
+  }
+}
+
+unsigned usbfn_interfaces(const uint8_t *cfg, uint16_t total, struct usbfn_iface *out, unsigned max) {
+  unsigned n = 0;
+  struct usbfn_iface *cur = NULL;
+  for (uint16_t off = 0; off + 2 <= total && cfg[off] >= 2 && off + cfg[off] <= total; off = (uint16_t)(off + cfg[off])) {
+    const uint8_t *p = cfg + off;
+    if (p[1] == 4 && p[0] >= 9) {
+      cur = n < max ? &out[n++] : NULL;
+      if (cur == NULL) break;
+      memset(cur, 0, sizeof(*cur));
+      cur->number = p[2];
+      cur->alt = p[3];
+      cur->cls = p[5];
+      cur->subclass = p[6];
+      cur->protocol = p[7];
+      cur->extra = p + p[0];
+    } else if (p[1] == 5 && p[0] >= 7 && cur != NULL) {
+      if (cur->ep_count < 3) {
+        struct usbfn_ep *e = &cur->eps[cur->ep_count++];
+        e->addr = p[2];
+        e->type = p[3] & 3;
+        e->mps = (uint16_t)((p[4] | (p[5] << 8)) & 0x7FF);
+        e->interval = p[6];
+      }
+    } else if (cur != NULL && cur->ep_count == 0) {
+      cur->extra_len = (uint16_t)(p + p[0] - cur->extra);
+    }
+  }
+  return n;
+}
+
+static const struct usbfn_driver *const g_fn_drivers[] = {&usbnet_driver, &btusb_driver};
+
+/* Offers a device to the function drivers with all its configurations. */
+static bool probe_functions(struct usb_dev *d, const uint8_t *cfg0, uint16_t total0, uint8_t configs) {
+  static uint8_t cfg[USBFN_CONFIGS][4096];
+  struct usbfn_configs all = {0};
+  memcpy(cfg[0], cfg0, total0);
+  all.desc[all.count] = cfg[0];
+  all.len[all.count++] = total0;
+  for (uint8_t i = 1; i < configs && all.count < USBFN_CONFIGS; i++) {
+    uint8_t head[9];
+    if (usbfn_control(d, 0x80, 6, (uint16_t)(0x0200 | i), 0, head, 9) < 0) break;
+    uint16_t total = (uint16_t)(head[2] | (head[3] << 8));
+    if (total > 4096) total = 4096;
+    if (usbfn_control(d, 0x80, 6, (uint16_t)(0x0200 | i), 0, cfg[all.count], total) < 0) break;
+    all.desc[all.count] = cfg[all.count];
+    all.len[all.count++] = total;
+  }
+  for (unsigned i = 0; i < sizeof(g_fn_drivers) / sizeof(g_fn_drivers[0]); i++) {
+    if (g_fn_drivers[i]->probe(d, &d->info, &all)) return true;
+    /* a driver that gave up after binding leaves its endpoints behind */
+    for (unsigned e = 0; e < USBFN_EPS; e++) ring_free(&d->fn_eps[e].ring);
+    d->fn = NULL;
+    d->fn_ctx = NULL;
+    d->fn_count = 0;
+    d->info.driver = USB_DRIVER_NONE;
+  }
+  return false;
+}
+
 static void msc_reset_recovery(struct usb_dev *d) {
   struct msc *m = &d->msc;
   control(d, 0x21, 0xFF, 0, m->iface, 0, 0);
@@ -987,20 +1281,35 @@ static struct usb_dev *attach(struct xhci *hc, uint8_t root_port, uint8_t speed,
     uint8_t protocol = scratch[6];
     uint16_t vid = (uint16_t)(scratch[8] | (scratch[9] << 8));
     uint16_t pid = (uint16_t)(scratch[10] | (scratch[11] << 8));
+    uint8_t configs = scratch[17];
+    d->info = (struct usb_info){.vendor = vid, .product = pid, .dev_class = dev_class, .subclass = scratch[5],
+                                .protocol = protocol, .speed = speed, .port = d->depth ? parent_port : root_port,
+                                .depth = d->depth};
     if (control(d, 0x80, 6, 0x0200, 0, sp, 9) == 0) {
       uint16_t total = (uint16_t)(scratch[2] | (scratch[3] << 8));
       if (total > 4096) total = 4096;
       if (control(d, 0x80, 6, 0x0200, 0, sp, total) == 0) {
         uint8_t config_value = scratch[5];
+        describe_ifaces(&d->info, scratch, total);
         if (dev_class == 9) {
           ok = setup_hub(d, config_value, protocol, vid, pid);
+          d->info.driver = USB_DRIVER_HUB;
         } else if (dev_class == 0 && find_msc(scratch, total, &d->msc)) {
           ok = setup_msc(d, config_value, vid, pid);
-        } else {
+          d->info.driver = USB_DRIVER_STORAGE;
+        } else if (probe_functions(d, scratch, total, configs)) {
+          ok = true;
+        } else if (has_iface_class(&d->info, 3)) {
           /* setup_hid() reuses the scratch page for report descriptors */
           static uint8_t cfg[4096];
           memcpy(cfg, scratch, total);
           ok = setup_hid(d, cfg, total, config_value, vid, pid);
+          d->info.driver = USB_DRIVER_HID;
+        } else {
+          /* No driver for it yet; it stays listed until it is unplugged. */
+          kprintf("[usb] %04x:%04x klasa %02x: brak sterownika\n", vid, pid, dev_class);
+          d->info.driver = USB_DRIVER_NONE;
+          ok = true;
         }
       }
     }
@@ -1284,6 +1593,7 @@ static void usb_thread(void *arg) {
   uint64_t next_hub_poll = 0;
   for (;;) {
     usb_poll();
+    fn_recover_all();
     uint64_t now = tsc_ns() / 1000000ULL;
     for (unsigned i = 0; i < g_hc_count; i++) {
       struct xhci *hc = &g_hcs[i];

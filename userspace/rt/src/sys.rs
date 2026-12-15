@@ -118,8 +118,13 @@ pub const SYS_CRED_SET: usize = 88;
 pub const SYS_GETPPID: usize = 89;
 pub const SYS_FOREIGN_ENTRY: usize = 90;
 pub const SYS_BLK_UNLOCK: usize = 91;
+pub const SYS_USB_LIST: usize = 92;
+pub const SYS_PKT_LIST: usize = 93;
+pub const SYS_PKT_SEND: usize = 94;
+pub const SYS_PKT_RECV: usize = 95;
 
 pub const E_AGAIN: isize = -6;
+pub const E_DEAD: isize = -7;
 pub const E_TIMEDOUT: isize = -9;
 
 #[inline(always)]

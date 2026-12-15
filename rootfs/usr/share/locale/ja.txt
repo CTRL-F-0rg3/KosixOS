@@ -534,3 +534,441 @@ odczyt: {}
 
 zapis: {}
 書き込み: {}
+
+Zapisano. Otwarte aplikacje odświeżą wygląd za chwilę.
+保存しました。開いているアプリは間もなく外観を更新します。
+
+Nie można zapisać wyglądu: {}
+外観を保存できません: {}
+
+Szkło paneli i ramek: {}% krycia
+パネルと枠のガラス: 不透明度 {}%
+
+Tło aplikacji: {}% krycia
+アプリの背景: 不透明度 {}%
+
+Zapisano. Pulpit stosuje reguły od razu.
+保存しました。デスクトップはすぐにルールを適用します。
+
+Nie można zapisać reguł okien: {}
+ウィンドウのルールを保存できません: {}
+
+Okna
+ウィンドウ
+
+Dekoracje i przezroczystość okien. Kompozytor rysuje, pulpit decyduje według tych reguł.
+ウィンドウの装飾と透明度。コンポジターが描画し、デスクトップがこれらのルールで決定します。
+
+Wszystkie okna
+すべてのウィンドウ
+
+Dekoracje domyślnie
+既定の装飾
+
+Reguły dla aplikacji
+アプリごとのルール
+
+Brak reguł: każde okno wygląda tak samo.
+ルールなし: すべてのウィンドウが同じ外観です。
+
+Usuń regułę
+ルールを削除
+
+Tytuł okna albo nazwa programu
+ウィンドウのタイトルまたはプログラム名
+
+Dodaj regułę
+ルールを追加
+
+Podaj tytuł okna albo nazwę programu (bez znaku =).
+ウィンドウのタイトルまたはプログラム名を入力してください(= は不可)。
+
+Systemowe
+システム
+
+Aplikacji
+アプリ
+
+Brak
+なし
+
+Obecna tapeta
+現在の壁紙
+
+Wzory systemu oraz obrazy PNG i JPG z folderów Obrazy, Pobrane i Pulpit.
+システムの模様と、ピクチャ・ダウンロード・デスクトップの PNG/JPG 画像。
+
+Wypełnij
+塗りつぶし
+
+Dopasuj
+フィット
+
+Rozciągnij
+拡大
+
+Wyśrodkuj
+中央
+
+Kafelki
+並べる
+
+nie można odczytać
+読み込めません
+
+Podgląd ekranu
+画面のプレビュー
+
+Ekran: {}×{}
+画面: {}×{}
+
+Przyciemnienie: {}%
+暗さ: {}%
+
+Rozmycie: {} px
+ぼかし: {} px
+
+Tapeta ustawiona.
+壁紙を設定しました。
+
+Nie można zapisać tapety: {}
+壁紙を保存できません: {}
+
+Muzyka
+ミュージック
+
+{} — Muzyka
+{} — ミュージック
+
+Biblioteka
+ライブラリ
+
+{} utworów · ~/Muzyka
+{} 曲 · ~/Muzyka
+
+Brak muzyki. Skopiuj pliki WAV lub MP3 do katalogu Muzyka.
+音楽がありません。WAV または MP3 ファイルを Muzyka フォルダにコピーしてください。
+
+Nic nie gra
+再生していません
+
+Wybierz utwór z biblioteki
+ライブラリから曲を選んでください
+
+wycisz.
+ミュート
+
+{} — czy działa sterownik soundd?
+{} — soundd ドライバーは動作していますか?
+
+nie można odczytać pliku
+ファイルを読み込めません
+
+nieznany format pliku
+不明なファイル形式
+
+nieobsługiwany wariant formatu
+サポートされていない形式
+
+brak urządzenia audio (audio:pcm)
+オーディオデバイスがありません (audio:pcm)
+
+Obrazy
+ピクチャ
+
+{} — Obrazy
+{} — ピクチャ
+
+Brak obrazów w katalogu Obrazy.
+Obrazy フォルダに画像がありません。
+
+Nie można otworzyć {}
+{} を開けません
+
+Ustaw jako tapetę
+壁紙に設定
+
+Karta {} {}:{} — sterownik Wi-Fi jeszcze nie powstał
+{} カード {}:{} — Wi-Fi ドライバーはまだありません
+
+Nie wykryto karty Wi-Fi
+Wi-Fi カードが見つかりません
+
+Nie wykryto adaptera Bluetooth
+Bluetooth アダプターが見つかりません
+
+Podłącz telefon kablem i włącz w nim tethering USB
+電話をケーブルで接続し、USB テザリングをオンにしてください
+
+Brak połączenia kablowego
+有線接続がありません
+
+Połączono · {}
+接続済み · {}
+
+Kabel odłączony
+ケーブルが抜けています
+
+Tethering USB
+USB テザリング
+
+Szczegóły
+詳細
+
+Trasa: {}
+経路: {}
+
+DNS: {}
+DNS: {}
+
+Adapter {} {} — brak sterownika
+{} アダプター {} — ドライバーがありません
+
+Usługa Bluetooth (btd) nie działa
+Bluetooth サービス (btd) が動作していません
+
+Włączony · {}
+オン · {}
+
+Włączony · {} · {}
+オン · {} · {}
+
+Uruchamianie adaptera {}…
+アダプター {} を起動中…
+
+Adapter {} potrzebuje firmware producenta, którego KosixOS jeszcze nie wgrywa
+アダプター {} にはメーカーのファームウェアが必要ですが、KosixOS はまだ読み込めません
+
+Adapter {} nie odpowiada
+アダプター {} が応答しません
+
+Połączono przez {} · {} · {}
+{} 経由で接続済み · {} · {}
+
+{}: czekam na adres od telefonu (DHCP)…
+{}: 電話からのアドレスを待っています (DHCP)…
+
+Telefon {} {} ({}) podłączony — uruchamianie…
+{} 電話 {} ({}) を接続しました — 起動中…
+
+Telefon {} {} ({}) — ten protokół nie jest jeszcze obsługiwany
+{} 電話 {} ({}) — このプロトコルはまだ対応していません
+
+Zatrzymaj
+停止
+
+Szukaj urządzeń
+デバイスを検索
+
+Szukanie… znaleziono: {}
+検索中… 見つかった数: {}
+
+Znaleziono: {}
+見つかった数: {}
+
+(bez nazwy)
+(名前なし)
+
+Nie można otworzyć folderu: {}
+フォルダーを開けません: {}
+
+Nie ma takiego folderu: {}
+フォルダーがありません: {}
+
+Otwieranie {}…
+{} を開いています…
+
+Nie udało się uruchomić {}: {}
+{} を起動できませんでした: {}
+
+Brak programu do otwarcia {}
+{} を開くプログラムがありません
+
+Wycięto: {}
+切り取り: {}
+
+Skopiowano: {}
+コピー: {}
+
+Nie udało się wkleić {}: {}
+{} を貼り付けできませんでした: {}
+
+Wklejono: {}
+貼り付け: {}
+
+Nie można przenieść do kosza {}: {}
+{} をゴミ箱に移動できません: {}
+
+Przeniesiono do kosza: {}
+ゴミ箱に移動: {}
+
+Nie można usunąć {}: {}
+{} を削除できません: {}
+
+Usunięto: {}
+削除: {}
+
+Nie można przywrócić {}: {}
+{} を復元できません: {}
+
+Przywrócono.
+復元しました。
+
+Nowy folder
+新しいフォルダー
+
+Nowy plik.txt
+新しいファイル.txt
+
+Nieprawidłowa nazwa.
+無効な名前です。
+
+Wklej
+貼り付け
+
+Przywróć
+復元
+
+Usuń na zawsze
+完全に削除
+
+Otwórz
+開く
+
+Wytnij
+切り取り
+
+Kopiuj
+コピー
+
+Zmień nazwę
+名前を変更
+
+Przenieś do kosza
+ゴミ箱に移動
+
+Nowy plik
+新しいファイル
+
+Pokaż ukryte pliki
+隠しファイルを表示
+
+Ukryj ukryte
+隠しファイルを隠す
+
+Pokaż ukryte
+隠しファイルを表示
+
+Szukaj w folderze
+フォルダー内を検索
+
+Miejsca
+場所
+
+Nazwa
+名前
+
+Rozmiar
+サイズ
+
+Typ
+種類
+
+Ten folder jest pusty
+このフォルダーは空です
+
+Nic nie pasuje do wyszukiwania
+検索に一致するものはありません
+
+Opróżnij kosz
+ゴミ箱を空にする
+
+Elementów: {}
+項目: {}
+
+Zaznaczono {} z {}
+{} / {} 選択
+
+Zaznaczono {} z {} · {}
+{} / {} 選択 · {}
+
+Usunąć na zawsze ({})?
+完全に削除しますか ({})?
+
+Tego nie da się cofnąć.
+元に戻せません。
+
+Anuluj
+キャンセル
+
+Kosz
+ゴミ箱
+
+{} — Pliki
+{} — ファイル
+
+Pliki
+ファイル
+
+Pulpit
+デスクトップ
+
+Dokumenty
+ドキュメント
+
+Pobrane
+ダウンロード
+
+Wideo
+ビデオ
+
+Katalog domowy
+ホーム
+
+System
+システム
+
+Ustawienia sieci
+ネットワーク設定
+
+Szukaj
+検索
+
+Dźwięk
+サウンド
+
+Wycisz
+ミュート
+
+Brak karty dźwiękowej albo usługa soundd nie działa.
+サウンドカードがないか、soundd サービスが動作していません。
+
+Bateria
+バッテリー
+
+Brak działającej karty sieciowej. Podłącz kabel albo telefon z tetheringiem USB.
+動作中のネットワークアダプターがありません。ケーブルか USB テザリング中の電話を接続してください。
+
+Folder
+フォルダー
+
+Obraz
+画像
+
+Tekst
+テキスト
+
+Kod źródłowy
+ソースコード
+
+Strona WWW
+ウェブページ
+
+Aplikacja
+アプリケーション
+
+Archiwum
+アーカイブ
+
+Plik
+ファイル

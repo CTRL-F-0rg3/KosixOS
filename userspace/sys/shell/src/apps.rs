@@ -59,6 +59,7 @@ impl Catalog {
                         let text = rt::fs::read_to_string(&format!("{dir}/{}", e.name)).ok()?;
                         App::parse(id, &text)
                     })
+                    .filter(|app| rt::fs::exists(&app.exec))
                     .collect()
             })
             .unwrap_or_default();
