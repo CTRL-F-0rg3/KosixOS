@@ -37,6 +37,16 @@ impl Endpoint {
         if r > 0 { Ok(Endpoint(r as usize)) } else { Err(r) }
     }
 
+    pub fn destroy(self) {
+        call1(SYS_EP_DESTROY, self.0);
+    }
+
+    pub fn recv_timeout(&self, timeout_ms: u64) -> Option<Msg> {
+        let mut m = Msg::default();
+        let r = call4(SYS_IPC_RECV, self.0, &mut m as *mut Msg as usize, TIMEOUT, (timeout_ms * 1_000_000) as usize);
+        (r == 0).then_some(m)
+    }
+
     pub fn lookup(name: &str) -> Option<Self> {
         let r = call2(SYS_EP_LOOKUP, name.as_ptr() as usize, name.len());
         (r > 0).then_some(Endpoint(r as usize))
@@ -98,7 +108,24 @@ impl Shm {
         (addr > 0).then_some(Shm { id, addr: addr as usize, len })
     }
 
+    /// Physical address of the (contiguous) segment; drivers only.
+    pub fn phys(&self) -> Option<u64> {
+        let mut phys: u64 = 0;
+        let r = call2(SYS_SHM_PHYS, self.id as usize, &mut phys as *mut u64 as usize);
+        (r > 0).then_some(phys)
+    }
+
     pub fn as_u32_mut(&mut self) -> &mut [u32] {
         unsafe { core::slice::from_raw_parts_mut(self.addr as *mut u32, self.len / 4) }
+    }
+
+    pub fn as_u32(&self) -> &[u32] {
+        unsafe { core::slice::from_raw_parts(self.addr as *const u32, self.len / 4) }
+    }
+}
+
+impl Drop for Shm {
+    fn drop(&mut self) {
+        call2(SYS_SHM_UNMAP, self.id as usize, self.addr);
     }
 }

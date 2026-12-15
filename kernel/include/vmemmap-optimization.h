@@ -1,7 +1,6 @@
-#ifndef vmemmap-optimization_H
-#define vmemmap-optimization_H
+#ifndef KOSIX_VMEMMAP_OPTIMIZATION_H
+#define KOSIX_VMEMMAP_OPTIMIZATION_H
 
-struct vmemmap-optimization {
- arg,
-}
-#endif 
+#define VMEMMAP_OPTIMIZATION_ENABLED 0
+
+#endif

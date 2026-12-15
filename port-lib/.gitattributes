@@ -1,0 +1,8 @@
+egui/** linguist-vendored
+wgpu/** linguist-vendored
+winit/** linguist-vendored
+accesskit/** linguist-vendored
+bytemuck/** linguist-vendored
+web-time/** linguist-vendored
+thiserror/** linguist-vendored
+puffin/** linguist-vendored

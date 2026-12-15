@@ -13,16 +13,41 @@
 extern char **__environ;
 int __execvpe(const char *, char *const *, char *const *);
 
+/* The child's descriptor table as the file actions shape it: fds[i] is the
+   parent descriptor behind child descriptor i, and cloexec[i] says whether
+   it would be closed by the exec that follows. A descriptor opened here was
+   free in the parent, so nothing inherited can refer to it yet. */
 struct plan {
-	int stdio[3];
+	int fds[KOSIX_FD_MAX];
+	unsigned char cloexec[KOSIX_FD_MAX];
 	int opened[16];
 	int nopened;
 	char cwd[PATH_MAX];
 };
 
-static int child_fd(struct plan *p, int fd)
+static void start_plan(struct plan *p)
 {
-	return fd >= 0 && fd < 3 ? p->stdio[fd] : fd;
+	for (int fd = 0; fd < KOSIX_FD_MAX; fd++) {
+		p->fds[fd] = fd;
+		p->cloexec[fd] = __kosix_is_cloexec(fd);
+	}
+	p->nopened = 0;
+	strcpy(p->cwd, __kosix_cwd());
+}
+
+static void finish_plan(struct plan *p)
+{
+	for (int fd = 0; fd < KOSIX_FD_MAX; fd++) {
+		if (p->cloexec[fd]) p->fds[fd] = -1;
+	}
+}
+
+static int place(struct plan *p, int fd, int source)
+{
+	if (fd < 0 || fd >= KOSIX_FD_MAX) return EBADF;
+	p->fds[fd] = source;
+	p->cloexec[fd] = 0;
+	return 0;
 }
 
 static int apply(struct plan *p, const struct fdop *op)
@@ -30,18 +55,19 @@ static int apply(struct plan *p, const struct fdop *op)
 	int fd;
 	switch (op->cmd) {
 	case FDOP_CLOSE:
-		if (op->fd < 3) p->stdio[op->fd] = -1;
-		return 0;
+		return place(p, op->fd, -1);
 	case FDOP_DUP2:
-		if (op->fd < 3) p->stdio[op->fd] = child_fd(p, op->srcfd);
-		return 0;
+		if (op->srcfd < 0 || op->srcfd >= KOSIX_FD_MAX) return EBADF;
+		return place(p, op->fd, p->fds[op->srcfd]);
 	case FDOP_OPEN:
 		if (p->nopened == (int)(sizeof p->opened / sizeof *p->opened)) return EMFILE;
 		fd = __syscall(SYS_open, op->path, op->oflag, op->mode);
 		if (fd < 0) return -fd;
 		p->opened[p->nopened++] = fd;
-		if (op->fd < 3) p->stdio[op->fd] = fd;
-		return 0;
+		for (int i = 0; i < KOSIX_FD_MAX; i++) {
+			if (p->fds[i] == fd) p->fds[i] = -1;
+		}
+		return place(p, op->fd, fd);
 	case FDOP_CHDIR: {
 		char full[PATH_MAX];
 		struct kosix_stat st;
@@ -58,7 +84,7 @@ static int apply(struct plan *p, const struct fdop *op)
 
 static long spawn_search(const char *file, char *const argv[], char *const envp[], struct plan *p)
 {
-	if (strchr(file, '/') || strchr(file, ':')) return __kosix_spawn_cwd(file, argv, envp, p->stdio, p->cwd);
+	if (strchr(file, '/') || strchr(file, ':')) return __kosix_spawn_cwd(file, argv, envp, p->fds, p->cwd);
 	const char *path = getenv("PATH");
 	if (!path) path = "/usr/local/bin:/bin:/usr/bin";
 	size_t fl = strnlen(file, NAME_MAX + 1);
@@ -72,7 +98,7 @@ static long spawn_search(const char *file, char *const argv[], char *const envp[
 			memcpy(buf, s, dl);
 			buf[dl] = '/';
 			memcpy(buf + dl + (dl > 0), file, fl + 1);
-			long r = __kosix_spawn_cwd(buf, argv, envp, p->stdio, p->cwd);
+			long r = __kosix_spawn_cwd(buf, argv, envp, p->fds, p->cwd);
 			if (r >= 0) return r;
 			if (r != -ENOENT && r != -ENOTDIR) err = r;
 		}
@@ -87,8 +113,8 @@ int posix_spawn(pid_t *restrict res, const char *restrict path,
 	const posix_spawnattr_t *restrict attr,
 	char *const argv[restrict], char *const envp[restrict])
 {
-	struct plan p = {.stdio = {0, 1, 2}};
-	strcpy(p.cwd, __kosix_cwd());
+	struct plan p;
+	start_plan(&p);
 	int err = 0;
 	if (fa && fa->__actions) {
 		const struct fdop *op;
@@ -96,8 +122,9 @@ int posix_spawn(pid_t *restrict res, const char *restrict path,
 		for (; op && !err; op = op->prev) err = apply(&p, op);
 	}
 	if (!err) {
+		finish_plan(&p);
 		int search = attr && attr->__fn == (void *)__execvpe;
-		long r = search ? spawn_search(path, argv, envp, &p) : __kosix_spawn_cwd(path, argv, envp, p.stdio, p.cwd);
+		long r = search ? spawn_search(path, argv, envp, &p) : __kosix_spawn_cwd(path, argv, envp, p.fds, p.cwd);
 		if (r < 0) err = -r;
 		else if (res) *res = r;
 	}

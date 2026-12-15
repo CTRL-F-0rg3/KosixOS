@@ -11,5 +11,6 @@ struct trapframe {
 };
 
 #define TRAP_SYSCALL 0x80
+#define TRAP_PAGE_FAULT 14
 
 #endif

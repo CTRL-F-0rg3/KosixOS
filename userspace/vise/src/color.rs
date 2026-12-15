@@ -79,6 +79,21 @@ pub fn blend(dst: u32, src: u32, alpha: u32) -> u32 {
 }
 
 #[inline(always)]
+pub fn over(dst: u32, src: u32, alpha: u32) -> u32 {
+    let da = dst >> 24;
+    if da == 0 {
+        return (src & 0x00FF_FFFF) | alpha << 24;
+    }
+    if da == 255 {
+        return blend(dst, src, alpha);
+    }
+    let keep = da * (255 - alpha) / 255;
+    let out = alpha + keep;
+    let ch = |s: u32| ((((src >> s) & 0xFF) * alpha + ((dst >> s) & 0xFF) * keep) / out) << s;
+    out << 24 | ch(16) | ch(8) | ch(0)
+}
+
+#[inline(always)]
 pub fn mul_alpha(a: u32, b: u32) -> u32 {
     (a * b + 127) / 255
 }

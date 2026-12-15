@@ -1,3 +1,4 @@
+#include "smp.h"
 #include "mm/vmm.h"
 #include "mm/caps.h"
 #include "pmm.h"
@@ -24,6 +25,10 @@
 #define PTE_PCD (1ULL << 4)
 #define PTE_PS (1ULL << 7)
 #define PTE_OWNED (1ULL << 9)
+/* Software bits of a non-present entry: a reserved page that gets a frame
+   on first touch, and a page the process may not touch at all. */
+#define PTE_LAZY (1ULL << 10)
+#define PTE_NOACCESS (1ULL << 11)
 #define PTE_NX (1ULL << 63)
 #define PTE_ADDR 0x000FFFFFFFFFF000ULL
 
@@ -102,8 +107,8 @@ static uint64_t *walk(uint64_t space, uint64_t va, int stop_level, bool create, 
   return &t[(va >> (12 + 9 * (stop_level - 1))) & 0x1FF];
 }
 
-bool vmm_map_in(uint64_t space, uint64_t virt_addr, uint64_t phys_addr,
-                uint64_t size, uint64_t flags) {
+static bool map_in_unlocked(uint64_t space, uint64_t virt_addr, uint64_t phys_addr,
+                            uint64_t size, uint64_t flags) {
   const mm_caps_t *caps = mm_caps_get();
   if (caps == NULL || size == 0ULL) {
     return false;
@@ -141,6 +146,14 @@ bool vmm_map_in(uint64_t space, uint64_t virt_addr, uint64_t phys_addr,
   return true;
 }
 
+bool vmm_map_in(uint64_t space, uint64_t virt_addr, uint64_t phys_addr,
+                uint64_t size, uint64_t flags) {
+  uint64_t irq = irq_save();
+  bool ok = map_in_unlocked(space, virt_addr, phys_addr, size, flags);
+  irq_restore(irq);
+  return ok;
+}
+
 bool vmm_map_range(uint64_t virt_addr, uint64_t phys_addr, uint64_t size,
                    uint64_t flags) {
   return vmm_map_in(read_cr3() & PTE_ADDR, virt_addr, phys_addr, size, flags);
@@ -150,11 +163,90 @@ void vmm_unmap_in(uint64_t space, uint64_t virt_addr, uint64_t size) {
   bool current = (read_cr3() & PTE_ADDR) == space;
   for (uint64_t off = 0; off < size; off += SZ_4K) {
     uint64_t *pte = walk(space, virt_addr + off, 1, false, 0);
-    if (pte == NULL || !(*pte & PTE_P)) continue;
-    if (*pte & PTE_OWNED) pmm_free_page(*pte & PTE_ADDR);
+    if (pte == NULL || !(*pte & (PTE_P | PTE_LAZY))) continue;
+    if ((*pte & PTE_OWNED) && (*pte & PTE_ADDR)) pmm_free_page(*pte & PTE_ADDR);
     *pte = 0;
     if (current) invlpg(virt_addr + off);
   }
+  smp_tlb_shootdown(space);
+}
+
+static uint64_t protected_entry(uint64_t old, uint64_t flags) {
+  uint64_t frame = old & (PTE_ADDR | PTE_OWNED | PTE_PCD | PTE_PWT);
+  uint64_t access = leaf_bits((flags & (VMM_WRITE | VMM_EXEC)) | VMM_USER) & ~PTE_P;
+  if (!(flags & (VMM_READ | VMM_WRITE | VMM_EXEC))) return frame | access | PTE_LAZY | PTE_NOACCESS;
+  if (!(old & PTE_ADDR)) return access | PTE_LAZY;
+  return frame | access | PTE_P;
+}
+
+bool vmm_protect_in(uint64_t space, uint64_t virt_addr, uint64_t size, uint64_t flags) {
+  bool current = (read_cr3() & PTE_ADDR) == space;
+  bool all = true;
+  for (uint64_t off = 0; off < size; off += SZ_4K) {
+    uint64_t *pte = walk(space, virt_addr + off, 1, false, 0);
+    bool user_page = pte != NULL && ((*pte & PTE_LAZY) || ((*pte & PTE_P) && (*pte & PTE_U)));
+    if (!user_page) {
+      all = false;
+      continue;
+    }
+    *pte = protected_entry(*pte, flags);
+    if (current) invlpg(virt_addr + off);
+  }
+  smp_tlb_shootdown(space);
+  return all;
+}
+
+bool vmm_reserve_in(uint64_t space, uint64_t virt_addr, uint64_t size, uint64_t flags) {
+  uint64_t entry = protected_entry(0, flags);
+  for (uint64_t off = 0; off < size; off += SZ_4K) {
+    uint64_t *pte = walk(space, virt_addr + off, 1, true, VMM_USER);
+    if (pte == NULL) return false;
+    *pte = entry;
+  }
+  return true;
+}
+
+bool vmm_fault_in(uint64_t space, uint64_t virt_addr) {
+  uint64_t *pte = walk(space, virt_addr, 1, false, 0);
+  if (pte == NULL) return false;
+  if (*pte & PTE_P) return true;
+  if (!(*pte & PTE_LAZY) || (*pte & PTE_NOACCESS)) return false;
+  uint64_t page = pmm_alloc_pages_zeroed(1);
+  if (page == 0) return false;
+  *pte = page | (*pte & ~(PTE_ADDR | PTE_LAZY)) | PTE_P | PTE_U | PTE_OWNED;
+  return true;
+}
+
+uint64_t vmm_backing(uint64_t space, uint64_t virt_addr) {
+  uint64_t phys = vmm_translate(space, virt_addr);
+  if (phys == 0 && vmm_fault_in(space, virt_addr)) phys = vmm_translate(space, virt_addr);
+  return phys;
+}
+
+bool vmm_copy(uint64_t space, uint64_t va, void *buf, uint64_t len, bool to_space) {
+  uint8_t *at = buf;
+  while (len > 0) {
+    if (va >= USER_SPACE_END) return false;
+    uint64_t phys = vmm_backing(space, va);
+    if (phys == 0) return false;
+    uint64_t chunk = SZ_4K - (va & (SZ_4K - 1));
+    if (chunk > len) chunk = len;
+    uint8_t *mapped = phys_to_virt(phys);
+    if (to_space) {
+      memcpy(mapped, at, chunk);
+    } else {
+      memcpy(at, mapped, chunk);
+    }
+    va += chunk;
+    at += chunk;
+    len -= chunk;
+  }
+  return true;
+}
+
+bool vmm_is_mapped(uint64_t space, uint64_t virt_addr) {
+  uint64_t *pte = walk(space, virt_addr, 1, false, 0);
+  return pte != NULL && (*pte & (PTE_P | PTE_LAZY));
 }
 
 bool vmm_unmap_range(uint64_t virt_addr, uint64_t size) {
@@ -202,13 +294,48 @@ uint64_t vmm_space_create(void) {
   return space;
 }
 
+static bool clone_level(uint64_t *dst, const uint64_t *src, int level, int count) {
+  for (int i = 0; i < count; i++) {
+    uint64_t e = src[i];
+    if (!(e & PTE_P) && !(level == 1 && (e & PTE_LAZY))) continue;
+    if (level > 1 && !(e & PTE_PS)) {
+      uint64_t t = new_table();
+      if (t == 0) return false;
+      dst[i] = t | (e & ~PTE_ADDR);
+      if (!clone_level(table(t), table(e & PTE_ADDR), level - 1, 512)) return false;
+      continue;
+    }
+    if (level == 1 && (e & PTE_OWNED) && (e & PTE_ADDR)) {
+      uint64_t page = pmm_alloc_pages(1);
+      if (page == 0) return false;
+      memcpy(table(page), table(e & PTE_ADDR), SZ_4K);
+      e = page | (e & ~PTE_ADDR);
+    }
+    dst[i] = e;
+  }
+  return true;
+}
+
+/* Pages the process owns are copied; shared memory and device mappings
+   keep pointing at the same frames. */
+uint64_t vmm_space_clone(uint64_t space) {
+  uint64_t copy = vmm_space_create();
+  if (copy == 0) return 0;
+  if (!clone_level(table(copy), table(space), 4, 256)) {
+    vmm_space_destroy(copy);
+    return 0;
+  }
+  return copy;
+}
+
 static void free_level(uint64_t phys, int level) {
   uint64_t *t = table(phys);
   for (int i = 0; i < 512; i++) {
     uint64_t e = t[i];
-    if (!(e & PTE_P)) continue;
     if (level == 1) {
-      if (e & PTE_OWNED) pmm_free_page(e & PTE_ADDR);
+      if ((e & PTE_OWNED) && (e & PTE_ADDR)) pmm_free_page(e & PTE_ADDR);
+    } else if (!(e & PTE_P)) {
+      continue;
     } else if (!(e & PTE_PS)) {
       free_level(e & PTE_ADDR, level - 1);
     }

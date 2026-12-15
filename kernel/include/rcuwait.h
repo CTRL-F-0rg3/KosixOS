@@ -1,7 +1,12 @@
-#ifndef rcuwait_H
-#define rcuwait_H
+#ifndef KOSIX_RCUWAIT_H
+#define KOSIX_RCUWAIT_H
+
+struct proc;
 
 struct rcuwait {
- arg,
-}
-#endif 
+  struct proc *task;
+};
+
+#define __RCUWAIT_INITIALIZER(name) {.task = 0}
+
+#endif

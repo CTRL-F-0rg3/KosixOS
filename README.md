@@ -45,6 +45,11 @@ daemons, services, system libraries, the compositor and other
 components that are part of this system remain under their own
 licenses (GPLv3 unless stated otherwise).
 
+The license of each userspace component (MIT, Apache 2.0 or GPLv3)
+is listed in [userspace/LICENSE.md](userspace/LICENSE.md). Libraries
+under MIT or Apache 2.0, such as the runtime and the desktop toolkit,
+may be linked from programs under any license.
+
 Linking with a system library is permitted only as allowed by
 that library's license. This exception does not apply to code
 copied or derived from this system.

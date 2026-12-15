@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kosix Soft Nebula Wallpaper</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #050811;
+    }
+
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    .vignette {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(
+        ellipse at 52% 48%,
+        rgba(5, 8, 17, 0) 45%,
+        rgba(3, 5, 12, 0.65) 100%
+      );
+    }
+  </style>
+</head>
+<body>
+  <canvas id="nebula"></canvas>
+  <div class="vignette"></div>
+
+  <script>
+    const canvas = document.getElementById("nebula");
+    const ctx = canvas.getContext("2d");
+
+    // Bufor offscreen dla miękkiej tekstury mgławicy (żeby nie obciążać CPU w każdej klatce)
+    const offscreen = document.createElement("canvas");
+    const offCtx = offscreen.getContext("2d");
+
+    let width = 0;
+    let height = 0;
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    const stars = [];
+    const dustClouds = [];
+
+    // Prosty, szybki generator szumu pseudo-losowego 2D (value noise + fBm)
+    function hash2(x, y) {
+      const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
+      return s - Math.floor(s);
+    }
+
+    function smoothNoise(x, y) {
+      const ix = Math.floor(x);
+      const iy = Math.floor(y);
+      const fx = x - ix;
+      const fy = y - iy;
+
+      const ux = fx * fx * (3 - 2 * fx);
+      const uy = fy * fy * (3 - 2 * fy);
+
+      const a = hash2(ix, iy);
+      const b = hash2(ix + 1, iy);
+      const c = hash2(ix, iy + 1);
+      const d = hash2(ix + 1, iy + 1);
+
+      return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+    }
+
+    function fbm(x, y, octaves = 5) {
+      let value = 0;
+      let amp = 0.5;
+      let freq = 1;
+      for (let i = 0; i < octaves; i++) {
+        value += amp * smoothNoise(x * freq, y * freq);
+        freq *= 2.03;
+        amp *= 0.5;
+      }
+      return value;
+    }
+
+    // Generuje organiczną strukturę mgławicy na niskiej rozdzielczości i skaluje miękko
+    function buildNebulaTexture() {
+      const scale = 0.28; // mniejsza rozdzielczość daje naturalne rozmycie obłoków
+      const w = Math.max(240, Math.floor(width * scale));
+      const h = Math.max(160, Math.floor(height * scale));
+      offscreen.width = w;
+      offscreen.height = h;
+
+      const img = offCtx.createImageData(w, h);
+      const data = img.data;
+
+      for (let y = 0; y < h; y++) {
+        const ny = y / h;
+        for (let x = 0; x < w; x++) {
+          const nx = x / w;
+
+          // Ukośne pasmo mgławicy przez ekran (jak na zdjęciach astrofotografii)
+          const diag = (nx * 0.78 + ny * 0.62) - 0.72;
+          const bandMask = Math.exp(-(diag * diag) * 10.5);
+
+          // Warstwowe zniekształcenie obłoków (domain warping)
+          const wx = fbm(nx * 3.2 + 1.4, ny * 3.2 + 2.1, 4);
+          const wy = fbm(nx * 3.2 + 5.2, ny * 3.2 + 1.3, 4);
+
+          const cloudMain = fbm(nx * 4.5 + wx * 1.45, ny * 4.5 + wy * 1.45, 5);
+          const cloudDetail = fbm(nx * 9.0 - wy * 1.1, ny * 9.0 + wx * 1.1, 4);
+
+          // Ciemne pasma pyłu przesłaniające mgławicę (charakterystyczne dla zdjęć kosmosu)
+          const darkLaneRaw = fbm(nx * 5.2 + wx * 1.8 + 3.1, ny * 5.2 + wy * 1.8 - 1.7, 4);
+          const darkLane = Math.max(0, 1 - Math.pow(Math.max(0, darkLaneRaw - 0.46) * 2.6, 1.6));
+
+          const density = Math.max(0, (cloudMain * 0.72 + cloudDetail * 0.28) - 0.34) * bandMask * 1.9;
+          const glow = Math.pow(Math.min(1, density), 1.35) * darkLane;
+
+          // Delikatne przejścia kolorów: głęboki granat -> chłodny indygo -> miękki błękit/fiolet -> ciepły pył w rdzeniu
+          const core = Math.pow(Math.max(0, glow - 0.38) / 0.62, 1.8);
+
+          // Bazowy kolor głębokiego nieba
+          let r = 6 + nx * 5;
+          let g = 10 + (1 - ny) * 7;
+          let b = 22 + nx * 10;
+
+          // Zewnętrzna poświata mgławicy (stonowany kobalt / indygo)
+          r += glow * 34;
+          g += glow * 54;
+          b += glow * 105;
+
+          // Delikatny akcent fioletowo-różowy w gęstszych pasmach
+          const tintShift = smoothNoise(nx * 3.5 + 2.0, ny * 3.5 + 4.0);
+          r += glow * tintShift * 36;
+          b += glow * (1 - tintShift) * 24;
+
+          // Subtelny, ciepły złoto-kremowy blask w samym środku mgławicy
+          r += core * 52;
+          g += core * 44;
+          b += core * 36;
+
+          const idx = (y * w + x) * 4;
+          data[idx] = Math.min(255, r);
+          data[idx + 1] = Math.min(255, g);
+          data[idx + 2] = Math.min(255, b);
+          data[idx + 3] = 255;
+        }
+      }
+
+      offCtx.putImageData(img, 0, 0);
+    }
+
+    function initStarsAndDust() {
+      stars.length = 0;
+      dustClouds.length = 0;
+
+      const starCount = Math.floor((width * height) / 7500);
+      const starColors = [
+        [219, 234, 254], // chłodna błękitna
+        [248, 250, 252], // czysta biel
+        [254, 243, 199], // ciepły złoty odcień
+        [199, 210, 254]  // jasny indygo
+      ];
+
+      for (let i = 0; i < starCount; i++) {
+        const x = Math.random();
+        const y = Math.random();
+        // Więcej drobnych gwiazd w pobliżu pasma mgławicy
+        const diag = (x * 0.78 + y * 0.62) - 0.72;
+        const nearBand = Math.exp(-(diag * diag) * 9.0);
+        const isBright = Math.random() < (0.06 + nearBand * 0.08);
+        const color = starColors[Math.floor(Math.random() * starColors.length)];
+
+        stars.push({
+          x,
+          y,
+          size: isBright ? (Math.random() * 1.3 + 1.1) : (Math.random() * 0.9 + 0.35),
+          baseAlpha: isBright ? (0.55 + Math.random() * 0.35) : (0.14 + Math.random() * 0.32),
+          color,
+          hasHalo: isBright && Math.random() < 0.45,
+          phase: Math.random() * Math.PI * 2,
+          speed: 0.0006 + Math.random() * 0.0014
+        });
+      }
+
+      // 3 bardzo subtelne, powoli dryfujące poświaty dla wrażenia głębi
+      dustClouds.push(
+        { x: 0.34, y: 0.56, r: 0.36, color: "rgba(96, 165, 250, 0.07)", dx: 0.02, dy: -0.015, speed: 0.00014 },
+        { x: 0.62, y: 0.38, r: 0.38, color: "rgba(167, 139, 250, 0.06)", dx: -0.02, dy: 0.02, speed: 0.00012 },
+        { x: 0.48, y: 0.48, r: 0.28, color: "rgba(253, 230, 138, 0.045)", dx: 0.015, dy: 0.015, speed: 0.0001 }
+      );
+    }
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      width = window.innerWidth;
+      height = window.innerHeight;
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      buildNebulaTexture();
+      initStarsAndDust();
+    }
+
+    function render(time) {
+      // Miękkie rozciągnięcie wygenerowanej mgławicy na cały ekran
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(offscreen, 0, 0, width, height);
+
+      // Subtelny ruch poświaty w rdzeniu mgławicy
+      ctx.save();
+      ctx.globalCompositeOperation = "screen";
+      for (const c of dustClouds) {
+        const cx = (c.x + Math.sin(time * c.speed) * c.dx) * width;
+        const cy = (c.y + Math.cos(time * c.speed * 0.85) * c.dy) * height;
+        const rad = Math.max(width, height) * c.r;
+
+        const g = ctx.createRadialGradient(cx, cy, rad * 0.05, cx, cy, rad);
+        g.addColorStop(0, c.color);
+        g.addColorStop(1, "rgba(0, 0, 0, 0)");
+
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Gwiazdy
+      for (const s of stars) {
+        const sx = s.x * width;
+        const sy = s.y * height;
+        const twinkle = Math.sin(time * s.speed + s.phase) * 0.14;
+        const alpha = Math.max(0.04, Math.min(0.95, s.baseAlpha + twinkle));
+        const [r, g, b] = s.color;
+
+        if (s.hasHalo) {
+          const haloRad = s.size * 5.5;
+          const halo = ctx.createRadialGradient(sx, sy, 0, sx, sy, haloRad);
+          halo.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha * 0.38})`);
+          halo.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(sx, sy, haloRad, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha})`;
+        ctx.beginPath();
+        ctx.arc(sx, sy, s.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      requestAnimationFrame(render);
+    }
+
+    window.addEventListener("resize", resize);
+    resize();
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>

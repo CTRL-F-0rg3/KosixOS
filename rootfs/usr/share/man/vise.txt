@@ -1,0 +1,58 @@
+VISE — grafika 2D i język vise!
+
+  vise to biblioteka rysowania KosixOS: płótno (Canvas) z kolorami ARGB,
+  zaokrąglonymi prostokątami, gradientami, szkłem (rozmycie tła), cieniami,
+  tekstem, ścieżkami wektorowymi, SVG i obrazami. Działa bez FPU w jądrze
+  i bez systemu okien, więc rysuje nim i kompozytor, i aplikacje.
+
+MAKRO vise!
+  vise! { płótno =>
+      węzeł(argumenty) { właściwość: wartość; ... }
+      ...
+  }
+
+  shadow(r)           radius, blur, color, offset: dx, dy
+  rect(r)             radius, radii: tl, tr, br, bl, fill, gradient: od, do,
+                      hgradient: od, do, border: grubość, kolor, opacity
+  glass(r)            szkło: radius, radii, tint, border, opacity
+  circle(x, y, r)     fill, border
+  line(x0, y0, x1, y1) width, color
+  text(napis)         at: x, y | inside: rect, size, weight, color,
+                      align, max_width
+  image(obraz)        at: x, y
+  mask(maska)         at, center_in: rect, fill, gradient
+
+  Zakresy z dziećmi:
+  clip(r) { ... }               rysuje tylko wewnątrz prostokąta
+  layer() { opacity: 50%; ... } grupa z wspólną przezroczystością
+
+  W środku działają if / else, for, let oraz zwykły blok Rusta { ... }.
+
+WARTOŚCI
+  #8b5cf6, #fff, #8b5cf680   kolory (#rgb, #rrggbb, #rrggbbaa)
+  "#1e1f26"                  ten sam kolor jako napis (zawsze bezpieczny)
+  12px                       liczba pikseli (to samo co 12)
+  50%                        część z 255, np. do opacity
+  regular medium bold        grubość tekstu
+  left center right          wyrównanie tekstu
+  dowolne wyrażenie Rusta    np. Color::BLACK.with_alpha(120)
+
+PRZYKŁAD
+  use vise::{vise, Canvas, Color, Rect};
+
+  fn karta(c: &mut Canvas, r: Rect, tytul: &str, aktywna: bool) {
+      vise! { c =>
+          shadow(r) { radius: 16px; blur: 24; color: Color::BLACK.with_alpha(110); offset: 0, 8; }
+          glass(r) { radius: 16px; tint: "#1b1035"; border: 1, #ffffff30; }
+          if aktywna {
+              rect(r.inset(6)) { radius: 12px; gradient: #8b5cf6, #3b82f6; opacity: 60%; }
+          }
+          text(tytul) { inside: r; align: center; size: 15; weight: bold; color: #ffffff; }
+      }
+  }
+
+MAKRO palette!
+  palette! {
+      pub CIEMNA: Paleta { tlo: #100c1c; akcent: #8b5cf6; tekst: "#e8e6f0"; }
+  }
+  tworzy stałą CIEMNA typu Paleta z kolorami w zapisie vise.

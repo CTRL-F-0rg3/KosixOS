@@ -1,0 +1,172 @@
+<desktop wallpaper="nebula: 3" workspaces="4">
+
+  <!-- GÓRNY PASEK: WSKAŹNIK RAM ODSUNIĘTY OD ŚRODKA -->
+  <panel id="top">
+    <row class="side">
+      <button class="launch" onclick="toggle('launcher')" tooltip="Aplikacje">
+        <icon name="apps"/>
+      </button>
+      <workspaces labels="true"/>
+      <spacer/>
+      <title/>
+    </row>
+
+    <row class="center-group">
+      <button class="clock" onclick="toggle('calendar')">
+        <clock format="%H:%M"/>
+        <date/>
+      </button>
+      <spacer/>
+      <row class="mem-pill" tooltip="RAM {mem_used}/{mem_total} MB • Uptime {uptime()}">
+        <icon name="monitor"/>
+        <progress class="mem-bar" value="mem_percent" max="100"/>
+        <text class="mono">{mem_percent}%</text>
+      </row>
+    </row>
+
+    <row class="side tray">
+      <spacer/>
+      <row class="status">
+        <button class="tray" onclick="toggle('network')" checked="is_open('network')" tooltip="{net_text}">
+          <icon if="net_up" name="{net_icon}"/>
+          <icon if="not net_up" class="off" name="{net_icon}"/>
+        </button>
+        <button if="bt_state != 'none'" class="tray" onclick="toggle('network')" checked="is_open('network')" tooltip="Bluetooth: {bt_text}">
+          <icon if="bt_state == 'ready'" name="bluetooth"/>
+          <icon if="bt_state != 'ready'" class="off" name="bluetooth"/>
+        </button>
+        <button class="tray" onclick="toggle('sound')" onrightclick="set_mute(not muted)" checked="is_open('sound')" tooltip="Głośność {volume}%{' (wyciszone)' if muted else ''}">
+          <icon name="{volume_icon}"/>
+        </button>
+        <button if="battery_present" class="tray battery" onclick="toggle('battery')" checked="is_open('battery')" tooltip="{battery_text}">
+          <icon name="battery"/>
+          <text class="mono">{battery}%</text>
+        </button>
+      </row>
+      <button class="tray" onclick="toggle('quick')" checked="is_open('quick')" tooltip="Szybkie ustawienia">
+        <icon name="settings"/>
+      </button>
+      <button class="tray" onclick="toggle('power')" checked="is_open('power')" tooltip="Zasilanie">
+        <icon name="power"/>
+      </button>
+    </row>
+  </panel>
+
+  <!-- KOMPAKTOWY, ANIMOWANY DOCK PO PRAWEJ STRONIE -->
+  <dock edge="right" tile="36" magnify="16"/>
+
+  <!-- WYSKAKUJĄCE OKNA (POPUPS) -->
+  <popup id="quick">
+    <text class="heading">Szybkie ustawienia</text>
+
+    <row class="setting">
+      <text>Tryb ciemny</text>
+      <spacer/>
+      <toggle bind="dark" onchange="set_dark(dark)"/>
+    </row>
+
+    <text class="label">Kolor akcentu</text>
+    <row class="swatches">
+      <button class="swatch violet" checked="accent == '#8b5cf6'" onclick="pick('#8b5cf6')"/>
+      <button class="swatch coral" checked="accent == '#ff7a59'" onclick="pick('#ff7a59')"/>
+      <button class="swatch teal" checked="accent == '#14b8a6'" onclick="pick('#14b8a6')"/>
+      <button class="swatch sky" checked="accent == '#3b82f6'" onclick="pick('#3b82f6')"/>
+      <button class="swatch rose" checked="accent == '#f43f5e'" onclick="pick('#f43f5e')"/>
+    </row>
+
+    <button class="primary" onclick="next_wallpaper()">
+      <icon name="image"/>
+      <text>Zmień tapetę</text>
+    </button>
+  </popup>
+
+  <popup id="network">
+    <row class="popup-head">
+      <icon name="{net_icon}"/>
+      <text class="heading">Sieć</text>
+      <spacer/>
+      <text class="label">{net_text}</text>
+    </row>
+    <for each="n in net_list">
+      <row class="entry">
+        <icon name="{n['icon']}"/>
+        <column class="entry-text">
+          <text>{n['title']}</text>
+          <text class="label">{n['detail']}</text>
+        </column>
+        <spacer/>
+        <box if="n['up']" class="led on"/>
+        <box if="not n['up']" class="led"/>
+      </row>
+    </for>
+    <text if="len(net_list) == 0" class="label">Brak działającej karty sieciowej. Podłącz kabel albo telefon z tetheringiem USB.</text>
+    <row if="bt_state != 'none'" class="entry">
+      <icon name="bluetooth"/>
+      <column class="entry-text">
+        <text>Bluetooth</text>
+        <text class="label">{bt_text}</text>
+      </column>
+      <spacer/>
+      <button if="bt_state == 'ready'" class="small" onclick="bt_scan()">Szukaj</button>
+    </row>
+    <button class="item" onclick="open_settings('siec')">
+      <icon name="settings"/>
+      <text>Ustawienia sieci</text>
+    </button>
+  </popup>
+
+  <popup id="sound">
+    <row class="popup-head">
+      <icon name="{volume_icon}"/>
+      <text class="heading">Dźwięk</text>
+      <spacer/>
+      <text class="mono">{volume}%</text>
+    </row>
+    <slider bind="volume" min="0" max="100" onchange="set_volume(volume)"/>
+    <row class="setting">
+      <text>Wycisz</text>
+      <spacer/>
+      <toggle bind="muted" onchange="set_mute(muted)"/>
+    </row>
+    <text if="not sound_ok" class="label">Brak karty dźwiękowej albo usługa soundd nie działa.</text>
+    <button class="item" onclick="launch('muzyka')">
+      <icon name="music"/>
+      <text>Muzyka</text>
+    </button>
+  </popup>
+
+  <popup id="battery">
+    <row class="popup-head">
+      <icon name="battery"/>
+      <text class="heading">Bateria</text>
+      <spacer/>
+      <text class="mono">{battery}%</text>
+    </row>
+    <progress value="battery" max="100"/>
+    <text class="label">{battery_text}</text>
+  </popup>
+
+  <popup id="power">
+    <text class="label">Działa od {uptime()}</text>
+    <button class="item" onclick="open_settings('system')">
+      <icon name="info"/>
+      <text>O systemie</text>
+    </button>
+    <button class="item" onclick="power('reboot')">
+      <icon name="chevron-right"/>
+      <text>Uruchom ponownie</text>
+    </button>
+    <button class="item danger" onclick="power('poweroff')">
+      <icon name="power"/>
+      <text>Wyłącz system</text>
+    </button>
+  </popup>
+
+  <popup id="calendar">
+    <text class="big">{time('%H:%M:%S')}</text>
+    <text class="day">{time('%A, %e %B %Y').capitalize()}</text>
+  </popup>
+
+  <launcher/>
+  <toasts/>
+</desktop>

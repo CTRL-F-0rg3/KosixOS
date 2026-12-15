@@ -1,0 +1,30 @@
+PLIKI
+
+  Menedżer plików: /usr/bin/pliki [folder]. Ikona folderu w docku.
+
+PRZEGLĄDANIE
+  Po lewej Miejsca: katalog domowy, Dokumenty, Pobrane, Muzyka, Obrazy,
+  Wideo (tworzone przy pierwszym uruchomieniu), cały system i Kosz.
+  Kliknij ścieżkę u góry (albo Ctrl+L), żeby wpisać ją ręcznie.
+  Pole „Szukaj w folderze” filtruje bieżący folder.
+
+OTWIERANIE (dwuklik albo Enter)
+  obrazy → Obrazy, muzyka → Muzyka, wideo → vlc (jeśli zainstalowany),
+  .html → Plasma Fox, tekst i kod → Aurola IDE, pliki .app i programy
+  są uruchamiane.
+
+SKRÓTY
+  Ctrl+C / Ctrl+X / Ctrl+V   kopiuj, wytnij, wklej
+  Ctrl+A                     zaznacz wszystko (Ctrl/Shift+klik też)
+  F2                         zmień nazwę
+  Delete                     do kosza (w Koszu: usuń na zawsze)
+  Shift+Delete               usuń na zawsze
+  Ctrl+Shift+N               nowy folder
+  Ctrl+H                     pokaż ukryte pliki
+  Backspace, Alt+←/→/↑       w górę, wstecz, dalej
+  F5                         odśwież
+  Prawy przycisk myszy otwiera menu.
+
+KOSZ
+  ~/.local/share/Trash (układ freedesktop, jak w Linuksie). Z menu
+  elementu w Koszu: Przywróć wraca na pierwotne miejsce.

@@ -17,7 +17,7 @@ struct idt_ptr {
   uint64_t base;
 } __attribute__((packed));
 
-extern uint64_t isr_table[48];
+extern uint64_t isr_table[256];
 extern void syscall_entry(void);
 
 static struct idt_entry g_idt[256];
@@ -26,14 +26,19 @@ static void set_gate(int n, uint64_t handler, uint8_t ist) {
   g_idt[n].off_lo = handler & 0xFFFF;
   g_idt[n].sel = GDT_KCODE;
   g_idt[n].ist = ist;
-  g_idt[n].type = 0x8E;
+  g_idt[n].type = 0x8E; /* present, DPL0, 64-bit interrupt gate */
   g_idt[n].off_mid = (handler >> 16) & 0xFFFF;
   g_idt[n].off_hi = (uint32_t)(handler >> 32);
   g_idt[n].zero = 0;
 }
 
 void idt_init(void) {
-  for (int i = 0; i < 48; i++) set_gate(i, isr_table[i], i == 8 ? 1 : 0);
+  /* Double fault and NMI / machine check run on their own IST stack. */
+  for (int i = 0; i < 256; i++) set_gate(i, isr_table[i], (i == 8 || i == 2 || i == 18) ? 1 : 0);
+  idt_load();
+}
+
+void idt_load(void) {
   struct idt_ptr ptr = {.limit = sizeof(g_idt) - 1, .base = (uint64_t)g_idt};
   __asm__ volatile("lidt %0" : : "m"(ptr));
 }

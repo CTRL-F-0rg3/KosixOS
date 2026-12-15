@@ -163,6 +163,8 @@ long __kosix_open(int dirfd, const char *path, int flags)
 	if (fd < KOSIX_FD_MAX) {
 		display(full, g_fd_path[fd], FD_PATH);
 		__kosix_dir_reset(fd);
+		__kosix_set_nonblock(fd, flags & O_NONBLOCK);
+		__kosix_set_cloexec(fd, flags & O_CLOEXEC);
 	}
 	return fd;
 }
@@ -204,11 +206,21 @@ void __kosix_fd_dup(int from, int to)
 	if (from < 0 || from >= KOSIX_FD_MAX || to < 0 || to >= KOSIX_FD_MAX || from == to) return;
 	memcpy(g_fd_path[to], g_fd_path[from], FD_PATH);
 	__kosix_dir_reset(to);
+	__kosix_epoll_dup(from, to);
+	__kosix_memfd_dup(from, to);
+	__kosix_packet_dup(from, to);
+	__kosix_set_nonblock(to, __kosix_is_nonblock(from));
+	__kosix_set_cloexec(to, 0);
 }
 
 void __kosix_fd_closed(int fd)
 {
 	if (fd < 0 || fd >= KOSIX_FD_MAX) return;
+	__kosix_epoll_closed(fd);
+	__kosix_memfd_closed(fd);
+	__kosix_packet_closed(fd);
 	g_fd_path[fd][0] = 0;
 	__kosix_dir_reset(fd);
+	__kosix_set_nonblock(fd, 0);
+	__kosix_set_cloexec(fd, 0);
 }

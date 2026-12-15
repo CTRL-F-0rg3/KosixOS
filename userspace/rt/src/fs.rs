@@ -20,6 +20,8 @@ pub const SEEK_END: usize = 2;
 pub const KIND_FILE: u32 = 1;
 pub const KIND_DIR: u32 = 2;
 pub const KIND_CHAR: u32 = 3;
+pub const KIND_FIFO: u32 = 4;
+pub const KIND_SOCKET: u32 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -41,6 +43,7 @@ pub enum Error {
     ReadOnly,
     NameTooLong,
     BadHandle,
+    BrokenPipe,
     Other(isize),
 }
 
@@ -67,6 +70,7 @@ impl Error {
             Error::ReadOnly => -26,
             Error::NameTooLong => -27,
             Error::BadHandle => -28,
+            Error::BrokenPipe => -29,
             Error::Other(c) => c,
         }
     }
@@ -91,11 +95,16 @@ impl Error {
             -26 => Error::ReadOnly,
             -27 => Error::NameTooLong,
             -28 => Error::BadHandle,
+            -29 => Error::BrokenPipe,
             c => Error::Other(c),
         }
     }
 
     pub fn message(self) -> &'static str {
+        crate::i18n::tr(self.polish())
+    }
+
+    fn polish(self) -> &'static str {
         match self {
             Error::Invalid => "nieprawidłowy argument",
             Error::NoSys => "operacja nieobsługiwana",
@@ -115,6 +124,7 @@ impl Error {
             Error::ReadOnly => "system plików tylko do odczytu",
             Error::NameTooLong => "za długa nazwa",
             Error::BadHandle => "nieprawidłowy uchwyt",
+            Error::BrokenPipe => "zerwany potok",
             Error::Other(_) => "nieznany błąd",
         }
     }
@@ -134,14 +144,36 @@ pub struct Stat {
     pub ctime: u64,
     pub ino: u64,
     pub nlink: u32,
-    pub pad: u32,
+    /// Owner packed as `uid | gid << 16`, so the record keeps the 48-byte
+    /// layout that existing binaries expect.
+    pub owner: u32,
 }
 
 impl Stat {
     pub fn is_dir(&self) -> bool {
         self.kind == KIND_DIR
     }
+
+    pub fn uid(&self) -> u32 {
+        self.owner & 0xffff
+    }
+
+    pub fn gid(&self) -> u32 {
+        self.owner >> 16
+    }
+
+    pub fn pack_owner(uid: u32, gid: u32) -> u32 {
+        (uid & 0xffff) | (gid & 0xffff) << 16
+    }
 }
+
+pub const MODE_SETUID: u32 = 0o4000;
+pub const MODE_SETGID: u32 = 0o2000;
+pub const MODE_STICKY: u32 = 0o1000;
+
+/// `File::call` requests understood by file systems that keep ownership.
+pub const CALL_CHMOD: usize = 0x4b01;
+pub const CALL_CHOWN: usize = 0x4b02;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirEntry {
@@ -285,6 +317,30 @@ pub fn mkdir(path: &str) -> Result<()> {
 
 pub fn remove(path: &str) -> Result<()> {
     check(call2(SYS_UNLINK, path.as_ptr() as usize, path.len())).map(|_| ())
+}
+
+pub fn chmod(path: &str, mode: u32) -> Result<()> {
+    let f = File::open(path, O_STAT)?;
+    f.call(CALL_CHMOD, &mut mode.to_le_bytes()).map(|_| ())
+}
+
+/// `None` keeps the current value, like `chown user:` in a shell.
+pub fn chown(path: &str, uid: Option<u32>, gid: Option<u32>) -> Result<()> {
+    let f = File::open(path, O_STAT)?;
+    let mut req = [0u8; 8];
+    req[..4].copy_from_slice(&uid.unwrap_or(u32::MAX).to_le_bytes());
+    req[4..].copy_from_slice(&gid.unwrap_or(u32::MAX).to_le_bytes());
+    f.call(CALL_CHOWN, &mut req).map(|_| ())
+}
+
+/// Resolves a path given on the command line against `PWD`, the working
+/// directory the shell passes to its children.
+pub fn absolute(path: &str) -> String {
+    if path.starts_with('/') || path.contains(':') {
+        return String::from(path);
+    }
+    let cwd = crate::env::var("PWD").filter(|p| p.starts_with('/')).unwrap_or("/");
+    crate::scheme::normalize(&alloc::format!("{cwd}/{path}"))
 }
 
 pub fn split_scheme(path: &str) -> (&str, &str) {

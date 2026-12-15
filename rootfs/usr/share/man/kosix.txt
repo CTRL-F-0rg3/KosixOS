@@ -1,0 +1,30 @@
+KOSIX — podręcznik systemu
+
+  man <temat>     pokazuje stronę podręcznika
+  man             wypisuje wszystkie tematy
+  help            krótka ściąga poleceń powłoki kosh
+
+TEMATY
+  okna            dekoracje i przezroczystość okien (windows.conf)
+  wyglad          motyw, akcent, szkło (theme.conf)
+  tapeta          tapety, dopasowanie do ekranu (wallpaper.conf)
+  dzwiek          sterownik soundd, play, volume, aplikacja Muzyka
+  obrazy          przeglądarka obrazów
+  pliki           menedżer plików, kosz, skróty klawiszowe
+  pasek           górny pasek: sieć, dźwięk, bateria, zasilanie
+  siec            Ethernet, Wi-Fi, Bluetooth, tethering USB
+  wideo           odtwarzanie wideo przez VLC
+  programowanie   jak pisać programy na KosixOS (Rust, C, C++)
+  vise            język grafiki vise! i biblioteka vise
+
+PODZIAŁ ODPOWIEDZIALNOŚCI
+  Kompozytor (loom) to kompozytor, środowisko to środowisko.
+  loom rysuje okna, cienie, szkło i przezroczystość, ale niczego nie
+  ustala sam. O wyglądzie okien decyduje środowisko (pulpit), według
+  plików konfiguracji, i przekazuje to kompozytorowi protokołem wire.
+
+PLIKI KONFIGURACJI
+  Ustawienia osobiste leżą w ~/.config/kosix/<nazwa>, systemowe
+  w /etc/sys/<nazwa>. Plik osobisty ma pierwszeństwo. Aplikacja
+  Ustawienia zapisuje zawsze do pliku osobistego, więc nie wymaga
+  uprawnień administratora.

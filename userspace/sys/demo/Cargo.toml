@@ -1,0 +1,16 @@
+[package]
+name = "sys-demo"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+rt = { path = "../../rt" }
+vise = { path = "../../vise" }
+wire = { path = "../../wire" }
+sys-theme = { path = "../theme" }
+sys-widgets = { path = "../widgets" }
+sys-wallpaper = { path = "../wallpaper" }
+sys-dock = { path = "../dock" }
+sys-panel = { path = "../panel" }
+sys-shell = { path = "../shell" }

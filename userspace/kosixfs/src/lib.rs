@@ -22,6 +22,7 @@ const PTRS: u64 = (BLOCK / 4) as u64;
 const DIRECT: u64 = 12;
 const BITS: u64 = (BLOCK * 8) as u64;
 const CACHE_BLOCKS: usize = 512;
+const MAX_RUN: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -53,6 +54,8 @@ pub struct Inode {
     pub size: u64,
     pub mtime: u64,
     pub ctime: u64,
+    pub uid: u32,
+    pub gid: u32,
     direct: [u32; DIRECT as usize],
     indirect: u32,
     double: u32,
@@ -175,6 +178,8 @@ impl Inode {
             direct,
             indirect: get32(b, 80),
             double: get32(b, 84),
+            uid: get32(b, 88),
+            gid: get32(b, 92),
         }
     }
 
@@ -191,6 +196,8 @@ impl Inode {
         }
         put32(b, 80, self.indirect);
         put32(b, 84, self.double);
+        put32(b, 88, self.uid);
+        put32(b, 92, self.gid);
     }
 
     pub fn is_dir(&self) -> bool {
@@ -620,7 +627,16 @@ impl<D: Device> Fs<D> {
             let pos = offset + done as u64;
             let within = (pos % BLOCK as u64) as usize;
             let n = (BLOCK - within).min(len - done);
-            let b = self.map(&mut inode, pos / BLOCK as u64, false)?;
+            let index = pos / BLOCK as u64;
+            let b = self.map(&mut inode, index, false)?;
+            if within == 0 && n == BLOCK && self.uncached(b) {
+                let run = self.uncached_run(&mut inode, index, b, (len - done) / BLOCK)?;
+                if !self.dev.read(b as u64, &mut buf[done..done + run * BLOCK]) {
+                    return Err(Error::Io);
+                }
+                done += run * BLOCK;
+                continue;
+            }
             if b == 0 {
                 buf[done..done + n].fill(0);
             } else {
@@ -629,6 +645,24 @@ impl<D: Device> Fs<D> {
             done += n;
         }
         Ok(len)
+    }
+
+    fn uncached(&self, block: u32) -> bool {
+        block != 0 && !self.cache.contains_key(&(block as u64))
+    }
+
+    /// Whole data blocks that lie next to each other on disk and are not
+    /// cached can be read straight into the caller's buffer in one request.
+    fn uncached_run(&mut self, inode: &mut Inode, index: u64, first: u32, limit: usize) -> Result<usize> {
+        let mut run = 1;
+        while run < limit.min(MAX_RUN) {
+            let next = self.map(inode, index + run as u64, false)?;
+            if next != first + run as u32 || !self.uncached(next) {
+                break;
+            }
+            run += 1;
+        }
+        Ok(run)
     }
 
     fn write_raw(&mut self, ino: u32, inode: &mut Inode, offset: u64, data: &[u8]) -> Result<usize> {
@@ -746,6 +780,11 @@ impl<D: Device> Fs<D> {
     }
 
     pub fn create(&mut self, path: &str, kind: u16) -> Result<u32> {
+        let mode = if kind == KIND_DIR { 0o755 } else { 0o644 };
+        self.create_owned(path, kind, mode, 0, 0)
+    }
+
+    pub fn create_owned(&mut self, path: &str, kind: u16, mode: u32, uid: u32, gid: u32) -> Result<u32> {
         let (parent, name) = split(path);
         check_name(name)?;
         let dir = self.lookup(parent)?;
@@ -757,8 +796,7 @@ impl<D: Device> Fs<D> {
         }
         let ino = self.alloc_inode()?;
         let now = self.now();
-        let mode = if kind == KIND_DIR { 0o755 } else { 0o644 };
-        self.write_inode(ino, &Inode { kind, links: 1, mode, mtime: now, ctime: now, ..Inode::default() })?;
+        self.write_inode(ino, &Inode { kind, links: 1, mode: mode & 0o7777, uid, gid, mtime: now, ctime: now, ..Inode::default() })?;
         if let Err(e) = self.add_entry(dir, name, ino, kind) {
             self.free_inode(ino)?;
             return Err(e);
@@ -787,6 +825,21 @@ impl<D: Device> Fs<D> {
         self.clear_entry(dir, offset)?;
         self.release(e.inode)?;
         self.touch(dir)
+    }
+
+    pub fn set_attr(&mut self, ino: u32, mode: Option<u32>, uid: Option<u32>, gid: Option<u32>) -> Result<()> {
+        let mut inode = self.inode(ino)?;
+        if let Some(mode) = mode {
+            inode.mode = mode & 0o7777;
+        }
+        if let Some(uid) = uid {
+            inode.uid = uid;
+        }
+        if let Some(gid) = gid {
+            inode.gid = gid;
+        }
+        inode.ctime = self.now();
+        self.write_inode(ino, &inode)
     }
 
     fn touch(&mut self, ino: u32) -> Result<()> {

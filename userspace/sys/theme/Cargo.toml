@@ -1,0 +1,10 @@
+[package]
+name = "sys-theme"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+rt = { path = "../../rt" }
+vise = { path = "../../vise" }
+wire = { path = "../../wire" }

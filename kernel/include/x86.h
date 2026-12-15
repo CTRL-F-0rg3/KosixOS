@@ -55,13 +55,23 @@ static inline void invlpg(uint64_t va) { __asm__ volatile("invlpg (%0)" : : "r"(
 
 static inline void cpu_relax(void) { __asm__ volatile("pause"); }
 
+/* Disabling interrupts is not enough for mutual exclusion once more than
+   one CPU runs: irq_save() also takes the recursive big kernel lock
+   (src/arch/x86_64/smp.c), irq_restore() drops it. */
+void bkl_lock(void);
+void bkl_unlock(void);
+
 static inline uint64_t irq_save(void) {
   uint64_t f;
   __asm__ volatile("pushfq; popq %0; cli" : "=r"(f) : : "memory");
+  bkl_lock();
   return f;
 }
 
-static inline void irq_restore(uint64_t f) { __asm__ volatile("pushq %0; popfq" : : "r"(f) : "memory", "cc"); }
+static inline void irq_restore(uint64_t f) {
+  bkl_unlock();
+  __asm__ volatile("pushq %0; popfq" : : "r"(f) : "memory", "cc");
+}
 
 #define MSR_EFER 0xC0000080U
 #define MSR_STAR 0xC0000081U

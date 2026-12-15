@@ -2,6 +2,7 @@
 
 #define PAGE 4096UL
 #define USER_LIMIT 0x0000800000000000UL
+#define DYN_BASE 0x0000600000000000UL
 
 #define VMM_READ  (1u << 0)
 #define VMM_WRITE (1u << 1)
@@ -35,16 +36,17 @@ static uint32_t seg_flags(uint32_t pf) {
     return f;
 }
 
-static int load_segment(const uint8_t *image, size_t size, const elf64_phdr_t *ph) {
+static int load_segment(const uint8_t *image, size_t size, const elf64_phdr_t *ph, uintptr_t bias) {
+    uintptr_t vaddr = ph->vaddr + bias;
     if (ph->offset > size || ph->filesz > size - ph->offset) return -1;
     if (ph->filesz > ph->memsz) return -1;
-    if (ph->vaddr == 0 || ph->vaddr >= USER_LIMIT) return -1;
-    if (ph->memsz > USER_LIMIT - ph->vaddr) return -1;
+    if (vaddr == 0 || vaddr >= USER_LIMIT) return -1;
+    if (ph->memsz > USER_LIMIT - vaddr) return -1;
 
-    uintptr_t start = ph->vaddr & ~(PAGE - 1);
-    uintptr_t end = (ph->vaddr + ph->memsz + PAGE - 1) & ~(PAGE - 1);
-    uintptr_t file_lo = ph->vaddr;
-    uintptr_t file_hi = ph->vaddr + ph->filesz;
+    uintptr_t start = vaddr & ~(PAGE - 1);
+    uintptr_t end = (vaddr + ph->memsz + PAGE - 1) & ~(PAGE - 1);
+    uintptr_t file_lo = vaddr;
+    uintptr_t file_hi = vaddr + ph->filesz;
 
     for (uintptr_t va = start; va < end; va += PAGE) {
         uintptr_t pa = vmm_translate(current_space(), va) & ~(PAGE - 1);
@@ -78,27 +80,28 @@ int elf_load_info(const void *image, size_t size, struct elf_info *info) {
     const elf64_ehdr_t *eh = image;
     if (*(const uint32_t *)eh->ident != ELF_MAGIC) return -1;
     if (eh->ident[4] != 2 || eh->ident[5] != 1) return -1;
-    if (eh->type != ET_EXEC || eh->machine != EM_NATIVE) return -1;
+    if ((eh->type != ET_EXEC && eh->type != ET_DYN) || eh->machine != EM_NATIVE) return -1;
     if (eh->phentsize != sizeof(elf64_phdr_t)) return -1;
     if (eh->phoff > size) return -1;
     if ((size_t)eh->phnum * sizeof(elf64_phdr_t) > size - eh->phoff) return -1;
-    if (eh->entry == 0 || eh->entry >= USER_LIMIT) return -1;
+    uintptr_t bias = eh->type == ET_DYN ? DYN_BASE : 0;
+    if (eh->entry + bias == 0 || eh->entry + bias >= USER_LIMIT) return -1;
 
     const elf64_phdr_t *ph = (const elf64_phdr_t *)((const uint8_t *)image + eh->phoff);
     info->phdr = 0;
     info->end = 0;
     for (uint16_t i = 0; i < eh->phnum; i++) {
-        if (ph[i].type == PT_PHDR) info->phdr = ph[i].vaddr;
+        if (ph[i].type == PT_PHDR) info->phdr = ph[i].vaddr + bias;
         if (ph[i].type != PT_LOAD) continue;
-        if (load_segment(image, size, &ph[i]) != 0) return -1;
+        if (load_segment(image, size, &ph[i], bias) != 0) return -1;
         if (info->phdr == 0 && ph[i].offset <= eh->phoff && eh->phoff < ph[i].offset + ph[i].filesz)
-            info->phdr = ph[i].vaddr + (eh->phoff - ph[i].offset);
-        uintptr_t top = (ph[i].vaddr + ph[i].memsz + PAGE - 1) & ~(PAGE - 1);
+            info->phdr = ph[i].vaddr + bias + (eh->phoff - ph[i].offset);
+        uintptr_t top = (ph[i].vaddr + bias + ph[i].memsz + PAGE - 1) & ~(PAGE - 1);
         if (top > info->end) info->end = top;
     }
 
     sync_icache();
-    info->entry = eh->entry;
+    info->entry = eh->entry + bias;
     info->phnum = eh->phnum;
     info->phent = eh->phentsize;
     return 0;

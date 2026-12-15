@@ -2,5 +2,15 @@
 name = "svgvec"
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
 
 [dependencies]
+ab_glyph = { version = "0.2", default-features = false, features = ["libm"] }
+
+[[bin]]
+name = "svgvec"
+path = "src/main.rs"
+
+[[bin]]
+name = "fontgen"
+path = "src/bin/fontgen.rs"

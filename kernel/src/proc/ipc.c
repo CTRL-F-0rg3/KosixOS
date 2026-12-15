@@ -47,11 +47,27 @@ kret_t ep_create(const char *name, size_t len, int owner) {
   return K_ENOMEM;
 }
 
+kret_t ep_destroy(cap_t ep, int pid) {
+  struct endpoint *e = ep_get(ep);
+  if (e == NULL) return K_EBADCAP;
+  if (e->owner != pid) return K_EPERM;
+  e->used = false;
+  proc_wake_waiting(W_IPC_RECV, ep);
+  return K_OK;
+}
+
+void ep_proc_exit(int pid) {
+  for (int i = 0; i < EP_MAX; i++) {
+    if (g_eps[i].used && g_eps[i].owner == pid) g_eps[i].used = false;
+  }
+}
+
 kret_t ipc_send(cap_t ep, const struct ipc_msg *msg, uint32_t flags) {
   (void)flags;
   struct endpoint *e = ep_get(ep);
   if (e == NULL) return K_EBADCAP;
-  if (proc_by_pid(e->owner) == NULL) return K_EDEAD;
+  proc_t *owner = proc_by_pid(e->owner);
+  if (owner == NULL) return K_EDEAD;
   if (e->count == EP_QUEUE) return K_EAGAIN;
   struct ipc_msg *slot = &e->queue[(e->head + e->count) % EP_QUEUE];
   *slot = *msg;
@@ -59,6 +75,7 @@ kret_t ipc_send(cap_t ep, const struct ipc_msg *msg, uint32_t flags) {
   slot->ncaps = 0;
   e->count++;
   proc_wake_waiting(W_IPC_RECV, ep);
+  proc_poke(owner);
   return K_OK;
 }
 

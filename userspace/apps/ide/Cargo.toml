@@ -1,0 +1,9 @@
+[package]
+name = "aurola-ide"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+rt = { path = "../../rt" }
+sys-app = { path = "../../sys/app" }

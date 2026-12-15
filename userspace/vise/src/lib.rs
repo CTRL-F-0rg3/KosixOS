@@ -12,6 +12,7 @@ pub mod global;
 pub mod image;
 pub mod path;
 pub mod shadow;
+pub mod svg;
 pub mod text;
 
 pub use canvas::{Canvas, Paint};

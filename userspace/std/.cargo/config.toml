@@ -1,0 +1,9 @@
+[build]
+target = "x86_64-unknown-kosix.json"
+
+[unstable]
+build-std = ["std", "panic_abort"]
+json-target-spec = true
+
+[target.x86_64-unknown-kosix]
+linker = "../../build/toolchain/bin/x86_64-kosix-gcc"

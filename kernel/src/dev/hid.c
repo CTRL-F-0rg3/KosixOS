@@ -1,6 +1,7 @@
 #include "dev/hid.h"
 #include "dev/input.h"
 #include "kstring.h"
+#include "console.h"
 
 #define PAGE_DESKTOP 0x01
 #define PAGE_BUTTON 0x09
@@ -26,66 +27,89 @@ static uint32_t item_u(const uint8_t *p, uint8_t size) {
   return v;
 }
 
-struct parse_state {
+#define STACK_DEPTH 4
+
+struct globals {
   uint16_t page;
   int32_t lmin;
   int32_t lmax;
   uint8_t rsize;
   uint8_t rcount;
   uint8_t rid;
+};
+
+struct parse_state {
+  struct globals g;
+  struct globals stack[STACK_DEPTH];
+  uint8_t depth;
   uint32_t usages[MAX_USAGES];
   uint8_t nusages;
   uint32_t umin;
   uint32_t umax;
   bool has_range;
   uint16_t bits;
+  int target_rid;
+  int xy_rid;
 };
 
 static void take_field(hid_dev_t *dev, struct parse_state *s, uint32_t usage, uint16_t bit, bool rel) {
-  uint16_t page = usage >> 16 ? (uint16_t)(usage >> 16) : s->page;
+  uint16_t page = usage >> 16 ? (uint16_t)(usage >> 16) : s->g.page;
   usage &= 0xFFFF;
+  if (page != PAGE_DESKTOP) return;
+  if (s->target_rid < 0) {
+    if ((usage == USAGE_X || usage == USAGE_Y) && s->xy_rid < 0) s->xy_rid = s->g.rid;
+    return;
+  }
   hid_field_t *f = NULL;
-  if (page == PAGE_DESKTOP && usage == USAGE_X) f = &dev->x;
-  if (page == PAGE_DESKTOP && usage == USAGE_Y) f = &dev->y;
-  if (page == PAGE_DESKTOP && usage == USAGE_WHEEL) f = &dev->wheel;
+  if (usage == USAGE_X) f = &dev->x;
+  if (usage == USAGE_Y) f = &dev->y;
+  if (usage == USAGE_WHEEL) f = &dev->wheel;
   if (f == NULL || f->present) return;
   f->present = true;
   f->relative = rel;
   f->bit = bit;
-  f->size = s->rsize;
-  f->min = s->lmin;
-  f->max = s->lmax;
-  if (dev->report_id == 0) dev->report_id = s->rid;
+  f->size = s->g.rsize;
+  f->min = s->g.lmin;
+  f->max = s->g.lmax;
+}
+
+static uint32_t usage_at(const struct parse_state *s, uint8_t i, bool *ok) {
+  *ok = true;
+  if (s->has_range) {
+    uint32_t usage = s->umin + i;
+    *ok = usage <= s->umax;
+    return usage;
+  }
+  if (s->nusages > 0) return s->usages[i < s->nusages ? i : s->nusages - 1];
+  *ok = false;
+  return 0;
 }
 
 static void input_item(hid_dev_t *dev, struct parse_state *s, uint32_t flags) {
   bool constant = flags & 1;
   bool rel = (flags & 4) != 0;
-  if (!constant && s->page == PAGE_BUTTON && dev->buttons_count == 0) {
+  bool in_target = s->target_rid >= 0 && s->g.rid == s->target_rid;
+  if (!constant && s->g.page == PAGE_BUTTON && in_target && dev->buttons_count == 0) {
     dev->buttons_bit = s->bits;
-    dev->buttons_count = s->rcount > 8 ? 8 : s->rcount;
-  } else if (!constant) {
-    for (uint8_t i = 0; i < s->rcount; i++) {
-      uint32_t usage;
-      if (s->has_range) {
-        usage = s->umin + i;
-        if (usage > s->umax) break;
-      } else if (s->nusages > 0) {
-        usage = s->usages[i < s->nusages ? i : s->nusages - 1];
-      } else {
-        break;
-      }
-      take_field(dev, s, usage, (uint16_t)(s->bits + i * s->rsize), rel);
+    dev->buttons_count = s->g.rcount > 8 ? 8 : s->g.rcount;
+  } else if (!constant && (in_target || s->target_rid < 0)) {
+    for (uint8_t i = 0; i < s->g.rcount; i++) {
+      bool ok;
+      uint32_t usage = usage_at(s, i, &ok);
+      if (!ok) break;
+      take_field(dev, s, usage, (uint16_t)(s->bits + i * s->g.rsize), rel);
     }
   }
-  s->bits = (uint16_t)(s->bits + s->rsize * s->rcount);
+  s->bits = (uint16_t)(s->bits + s->g.rsize * s->g.rcount);
 }
 
-bool hid_init_pointer(hid_dev_t *dev, const uint8_t *desc, uint16_t len) {
-  memset(dev, 0, sizeof(*dev));
-  struct parse_state s;
-  memset(&s, 0, sizeof(s));
-  bool target_found = false;
+static void clear_locals(struct parse_state *s) {
+  s->nusages = 0;
+  s->has_range = false;
+}
+
+static void parse(hid_dev_t *dev, struct parse_state *s, const uint8_t *desc, uint16_t len) {
+  uint16_t bits_per_report[256] = {0};
   for (uint16_t i = 0; i < len;) {
     uint8_t prefix = desc[i];
     if (prefix == 0xFE) {
@@ -96,45 +120,77 @@ bool hid_init_pointer(hid_dev_t *dev, const uint8_t *desc, uint16_t len) {
     uint8_t size = (uint8_t)((prefix & 3) == 3 ? 4 : (prefix & 3));
     if (i + 1 + size > len) break;
     uint32_t v = item_u(desc + i + 1, size);
-    uint8_t tag = prefix & 0xFC;
-    switch (tag) {
-      case 0x04: s.page = (uint16_t)v; break;
-      case 0x14: s.lmin = sign_extend(v, (uint8_t)(size * 8)); break;
-      case 0x24: s.lmax = s.lmin < 0 ? sign_extend(v, (uint8_t)(size * 8)) : (int32_t)v; break;
-      case 0x74: s.rsize = (uint8_t)v; break;
-      case 0x94: s.rcount = (uint8_t)v; break;
+    switch (prefix & 0xFC) {
+      case 0x04: s->g.page = (uint16_t)v; break;
+      case 0x14: s->g.lmin = sign_extend(v, (uint8_t)(size * 8)); break;
+      case 0x24: s->g.lmax = s->g.lmin < 0 ? sign_extend(v, (uint8_t)(size * 8)) : (int32_t)v; break;
+      case 0x74: s->g.rsize = (uint8_t)v; break;
+      case 0x94: s->g.rcount = (uint8_t)v; break;
       case 0x84:
-        if (target_found) goto done;
-        s.rid = (uint8_t)v;
-        s.bits = 8;
+        bits_per_report[s->g.rid] = s->bits;
+        s->g.rid = (uint8_t)v;
+        s->bits = bits_per_report[s->g.rid] ? bits_per_report[s->g.rid] : 8;
+        break;
+      case 0xA4:
+        if (s->depth < STACK_DEPTH) s->stack[s->depth++] = s->g;
+        break;
+      case 0xB4:
+        if (s->depth > 0) s->g = s->stack[--s->depth];
         break;
       case 0x08:
-        if (s.nusages < MAX_USAGES) s.usages[s.nusages++] = v;
+        if (s->nusages < MAX_USAGES) s->usages[s->nusages++] = size == 4 ? v : (v & 0xFFFF);
         break;
-      case 0x18: s.umin = v; s.has_range = true; break;
-      case 0x28: s.umax = v; s.has_range = true; break;
+      case 0x18: s->umin = v; s->has_range = true; break;
+      case 0x28: s->umax = v; s->has_range = true; break;
       case 0x80:
-        input_item(dev, &s, v);
-        if (dev->x.present && dev->y.present) target_found = true;
-        s.nusages = 0;
-        s.has_range = false;
+        input_item(dev, s, v);
+        clear_locals(s);
         break;
       case 0x90:
       case 0xB0:
       case 0xA0:
       case 0xC0:
-        s.nusages = 0;
-        s.has_range = false;
+        clear_locals(s);
         break;
       default:
         break;
     }
     i = (uint16_t)(i + 1 + size);
   }
-done:
+}
+
+static int find_pointer_report(const uint8_t *desc, uint16_t len) {
+  hid_dev_t scratch;
+  struct parse_state s;
+  memset(&scratch, 0, sizeof(scratch));
+  memset(&s, 0, sizeof(s));
+  s.target_rid = -1;
+  s.xy_rid = -1;
+  parse(&scratch, &s, desc, len);
+  return s.xy_rid;
+}
+
+bool hid_init_pointer(hid_dev_t *dev, const uint8_t *desc, uint16_t len) {
+  memset(dev, 0, sizeof(*dev));
+  int rid = find_pointer_report(desc, len);
+  if (rid < 0) return false;
+  struct parse_state s;
+  memset(&s, 0, sizeof(s));
+  s.target_rid = rid;
+  s.xy_rid = rid;
+  parse(dev, &s, desc, len);
   if (!dev->x.present || !dev->y.present) return false;
-  if (dev->report_id == 0 && s.rid != 0) dev->report_id = s.rid;
+  dev->report_id = (uint8_t)rid;
   return true;
+}
+
+void hid_describe(const hid_dev_t *dev, char *out, size_t max) {
+  if (dev->keyboard) {
+    ksnprintf(out, max, "klawiatura (protokół boot)");
+    return;
+  }
+  ksnprintf(out, max, "raport %u, X %u bit %s, przyciski %u, kółko %s", dev->report_id, dev->x.size,
+            dev->x.relative ? "względne" : "bezwzględne", dev->buttons_count, dev->wheel.present ? "tak" : "nie");
 }
 
 static uint32_t extract(const uint8_t *data, uint32_t len, uint16_t bit, uint8_t size) {

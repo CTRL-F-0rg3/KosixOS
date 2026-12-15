@@ -1,0 +1,22 @@
+TAPETA
+
+  Plik: ~/.config/kosix/wallpaper.conf  (systemowy: /etc/sys/wallpaper.conf)
+  Edycja graficzna: Ustawienia → Tapeta albo Obrazy → „Ustaw jako tapetę”.
+
+KLUCZE
+  source       file: /ścieżka/obraz.png   obraz PNG, JPG, QOI, BMP, PPM
+               solid: #1e1f26              jednolity kolor
+               linear: #od #do kąt         gradient liniowy
+               radial: #środek #brzeg      gradient kołowy
+               mesh: #a #b #c #d           siatka czterech kolorów
+               night: ziarno               nocne niebo
+               nebula: ziarno              mgławica
+  fit          fill (wypełnij, przytnij)   fit (dopasuj, z marginesem)
+               stretch (rozciągnij)         center (wyśrodkuj)  tile (kafelki)
+  background   kolor marginesu dla fit i center
+  dim          przyciemnienie w procentach
+  blur         rozmycie w pikselach
+
+  Obraz jest skalowany do rozdzielczości ekranu przy każdym wczytaniu.
+  Ustawienia szukają obrazów w ~/Obrazy, ~/Obrazy/Tapety, ~/Pobrane,
+  ~/Pulpit i /usr/share/wallpapers.

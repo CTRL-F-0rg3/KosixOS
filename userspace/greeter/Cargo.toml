@@ -1,0 +1,23 @@
+[package]
+name = "greeter"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[[bin]]
+name = "greeter"
+path = "src/main.rs"
+
+[[bin]]
+name = "login-screen"
+path = "src/bin/login_screen.rs"
+
+[dependencies]
+rt = { path = "../rt" }
+vise = { path = "../vise" }
+wire = { path = "../wire" }
+accounts = { path = "../accounts" }
+sys-theme = { path = "../sys/theme" }
+sys-widgets = { path = "../sys/widgets" }
+sys-wallpaper = { path = "../sys/wallpaper" }
+sys-shell = { path = "../sys/shell" }

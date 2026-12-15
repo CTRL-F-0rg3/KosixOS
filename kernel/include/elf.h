@@ -6,6 +6,7 @@
 
 #define ELF_MAGIC 0x464C457Fu
 #define ET_EXEC 2
+#define ET_DYN 3
 #define PT_LOAD 1
 #define PT_PHDR 6
 #define PF_X 1u

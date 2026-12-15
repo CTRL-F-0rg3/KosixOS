@@ -1,0 +1,13 @@
+[package]
+name = "sys-wallpaper"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+rt = { path = "../../rt" }
+vise = { path = "../../vise" }
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+libm = "0.2"
+zune-jpeg = { version = "0.5", default-features = false }
+zune-core = { version = "0.5", default-features = false }

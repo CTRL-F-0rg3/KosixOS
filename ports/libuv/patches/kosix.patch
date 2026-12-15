@@ -1,0 +1,119 @@
+diff --color -ruN a/include/uv/unix.h b/include/uv/unix.h
+--- a/include/uv/unix.h	2024-02-07 21:20:07.000000000 +0100
++++ b/include/uv/unix.h	2026-12-11 16:19:11.034620606 +0100
+@@ -45,7 +45,9 @@
+ 
+ #include "uv/threadpool.h"
+ 
+-#if defined(__linux__)
++#if defined(__kosix__)
++# include "uv/posix.h"
++#elif defined(__linux__)
+ # include "uv/linux.h"
+ #elif defined (__MVS__)
+ # include "uv/os390.h"
+diff --color -ruN a/src/unix/internal.h b/src/unix/internal.h
+--- a/src/unix/internal.h	2024-02-07 21:20:07.000000000 +0100
++++ b/src/unix/internal.h	2026-12-11 16:19:11.034720987 +0100
+@@ -322,6 +322,14 @@
+ int uv__search_path(const char* prog, char* buf, size_t* buflen);
+ void uv__wait_children(uv_loop_t* loop);
+ 
++#if defined(__kosix__)
++#define UV__KOSIX_CHILD_POLL_MS 20
++int uv__kosix_spawn(const uv_process_options_t* options,
++                    int stdio_count,
++                    int (*pipes)[2],
++                    pid_t* pid);
++#endif
++
+ /* random */
+ int uv__random_devurandom(void* buf, size_t buflen);
+ int uv__random_getrandom(void* buf, size_t buflen);
+diff --color -ruN a/src/unix/posix-poll.c b/src/unix/posix-poll.c
+--- a/src/unix/posix-poll.c	2024-02-07 21:20:07.000000000 +0100
++++ b/src/unix/posix-poll.c	2026-12-11 16:19:11.034796025 +0100
+@@ -210,10 +210,19 @@
+     if (pset != NULL)
+       if (pthread_sigmask(SIG_BLOCK, pset, NULL))
+         abort();
++#if defined(__kosix__)
++    if (!uv__queue_empty(&loop->process_handles) &&
++        (timeout < 0 || timeout > UV__KOSIX_CHILD_POLL_MS))
++      timeout = UV__KOSIX_CHILD_POLL_MS;
++#endif
+     nfds = poll(loop->poll_fds, (nfds_t)loop->poll_fds_used, timeout);
+     if (pset != NULL)
+       if (pthread_sigmask(SIG_UNBLOCK, pset, NULL))
+         abort();
++#if defined(__kosix__)
++    if (!uv__queue_empty(&loop->process_handles))
++      uv__wait_children(loop);
++#endif
+ 
+     /* Update loop->time unconditionally. It's tempting to skip the update when
+      * timeout == 0 (i.e. non-blocking poll) but there is no guarantee that the
+diff --color -ruN a/src/unix/process.c b/src/unix/process.c
+--- a/src/unix/process.c	2024-02-07 21:20:07.000000000 +0100
++++ b/src/unix/process.c	2026-12-11 16:19:11.047768388 +0100
+@@ -188,6 +188,20 @@
+  * avoided. Since this isn't called on those targets, the function
+  * doesn't even need to be defined for them.
+  */
++#if defined(__kosix__)
++/* Without socketpair() each stdio stream is a one-way pipe; the direction
++   follows the readable/writable flags seen from the child. */
++static int uv__kosix_stdio_pipe(int flags, int fds[2]) {
++  int ends[2];
++  int child_reads = (flags & UV_READABLE_PIPE) || !(flags & UV_WRITABLE_PIPE);
++  if (pipe2(ends, O_CLOEXEC) != 0)
++    return UV__ERR(errno);
++  fds[0] = child_reads ? ends[1] : ends[0];
++  fds[1] = child_reads ? ends[0] : ends[1];
++  return 0;
++}
++#endif
++
+ static int uv__process_init_stdio(uv_stdio_container_t* container, int fds[2]) {
+   int mask;
+   int fd;
+@@ -202,8 +216,11 @@
+     assert(container->data.stream != NULL);
+     if (container->data.stream->type != UV_NAMED_PIPE)
+       return UV_EINVAL;
+-    else
+-      return uv_socketpair(SOCK_STREAM, 0, fds, 0, 0);
++#if defined(__kosix__)
++    return uv__kosix_stdio_pipe(container->flags, fds);
++#else
++    return uv_socketpair(SOCK_STREAM, 0, fds, 0, 0);
++#endif
+ 
+   case UV_INHERIT_FD:
+   case UV_INHERIT_STREAM:
+@@ -847,6 +864,17 @@
+   return 0;
+ }
+ 
++#if defined(__kosix__)
++static int uv__spawn_and_init_child(
++    uv_loop_t* loop,
++    const uv_process_options_t* options,
++    int stdio_count,
++    int (*pipes)[2],
++    pid_t* pid) {
++  (void) loop;
++  return uv__kosix_spawn(options, stdio_count, pipes, pid);
++}
++#else
+ static int uv__spawn_and_init_child(
+     uv_loop_t* loop,
+     const uv_process_options_t* options,
+@@ -951,6 +979,7 @@
+ 
+   return err;
+ }
++#endif /* __kosix__ */
+ #endif /* ISN'T TARGET_OS_TV || TARGET_OS_WATCH */
+ 
+ int uv_spawn(uv_loop_t* loop,
