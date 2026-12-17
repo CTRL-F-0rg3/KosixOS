@@ -40,6 +40,72 @@ static int has_handler(const struct k_sigaction *a)
 }
 
 void __kosix_fault(struct kosix_fault *f);
+
+/* sigaltstack per thread, by kernel thread id */
+#define ALTSTACKS 256
+
+static struct {
+	long tid;
+	stack_t stack;
+} g_altstacks[ALTSTACKS];
+static volatile int g_alt_lock[1];
+
+static stack_t *altstack_of(long tid, int create)
+{
+	stack_t *found = 0;
+	LOCK(g_alt_lock);
+	for (int i = 0; i < ALTSTACKS && !found; i++)
+		if (g_altstacks[i].tid == tid) found = &g_altstacks[i].stack;
+	for (int i = 0; i < ALTSTACKS && !found && create; i++) {
+		if (g_altstacks[i].tid == 0) {
+			g_altstacks[i].tid = tid;
+			g_altstacks[i].stack = (stack_t){.ss_flags = SS_DISABLE};
+			found = &g_altstacks[i].stack;
+		}
+	}
+	UNLOCK(g_alt_lock);
+	return found;
+}
+
+static int on_stack(const stack_t *s, uintptr_t sp)
+{
+	return sp > (uintptr_t)s->ss_sp && sp <= (uintptr_t)s->ss_sp + s->ss_size;
+}
+
+long __kosix_sigaltstack(const stack_t *ss, stack_t *old)
+{
+	long tid = KS0(K_GETTID);
+	stack_t *cur = altstack_of(tid, ss != 0);
+	uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
+	if (old) {
+		*old = cur ? *cur : (stack_t){.ss_flags = SS_DISABLE};
+		if (cur && !(cur->ss_flags & SS_DISABLE) && on_stack(cur, sp)) old->ss_flags |= SS_ONSTACK;
+	}
+	if (ss) {
+		if (!cur) return -ENOMEM;
+		if (!(cur->ss_flags & SS_DISABLE) && on_stack(cur, sp)) return -EPERM;
+		if (!(ss->ss_flags & SS_DISABLE) && ss->ss_size < MINSIGSTKSZ) return -ENOMEM;
+		*cur = *ss;
+		cur->ss_flags &= SS_DISABLE;
+	}
+	return 0;
+}
+
+/* Calls fn(arg) with the stack pointer at `top` (16-byte aligned). */
+void __kosix_on_stack(void *arg, void (*fn)(void *), void *top);
+__asm__(".text\n"
+	".global __kosix_on_stack\n"
+	".hidden __kosix_on_stack\n"
+	".type __kosix_on_stack,@function\n"
+	"__kosix_on_stack:\n"
+	"	push %rbp\n"
+	"	mov %rsp, %rbp\n"
+	"	and $-16, %rdx\n"
+	"	mov %rdx, %rsp\n"
+	"	call *%rsi\n"
+	"	mov %rbp, %rsp\n"
+	"	pop %rbp\n"
+	"	ret\n");
 long __kosix_syscall(long, long, long, long, long, long, long);
 
 long __kosix_sigaction(int sig, const struct k_sigaction *act, struct k_sigaction *old)
@@ -117,24 +183,46 @@ void __kosix_foreign_syscall(struct kosix_fault *f)
 /* Entered by the kernel on the faulting thread's stack. Without a handler
    the fault entry is dropped, so returning faults again and the kernel ends
    the process with its usual crash report. */
+struct delivery {
+	struct kosix_fault *f;
+	struct k_sigaction action;
+	int sig, code;
+	stack_t stack;
+};
+
+static void deliver(void *arg)
+{
+	struct delivery *d = arg;
+	siginfo_t info = {.si_signo = d->sig, .si_code = d->code};
+	info.si_addr = (void *)d->f->addr;
+	ucontext_t context = {0};
+	context.uc_stack = d->stack;
+	to_context(&context.uc_mcontext, d->f);
+	if (d->action.flags & SA_SIGINFO)
+		((void (*)(int, siginfo_t *, void *))d->action.handler)(d->sig, &info, &context);
+	else
+		d->action.handler(d->sig);
+	from_context(d->f, &context.uc_mcontext);
+}
+
 void __kosix_fault(struct kosix_fault *f)
 {
-	int code;
-	int sig = signal_for(f, &code);
-	struct k_sigaction action = g_actions[sig];
-	if (!has_handler(&action)) {
+	struct delivery d = {.f = f};
+	d.sig = signal_for(f, &d.code);
+	d.action = g_actions[d.sig];
+	if (!has_handler(&d.action)) {
 		KS1(K_FAULT_ENTRY, 0);
+		for (;;) KS1(K_FAULT_RETURN, f);
+	}
+	if (d.action.flags & SA_RESETHAND) g_actions[d.sig].handler = SIG_DFL;
+	stack_t *alt = (d.action.flags & SA_ONSTACK) ? altstack_of(KS0(K_GETTID), 0) : 0;
+	if (alt && !(alt->ss_flags & SS_DISABLE) && !on_stack(alt, f->rsp)) {
+		d.stack = *alt;
+		d.stack.ss_flags = SS_ONSTACK;
+		__kosix_on_stack(&d, deliver, (char *)alt->ss_sp + alt->ss_size);
 	} else {
-		siginfo_t info = {.si_signo = sig, .si_code = code};
-		info.si_addr = (void *)f->addr;
-		ucontext_t context = {0};
-		to_context(&context.uc_mcontext, f);
-		if (action.flags & SA_RESETHAND) g_actions[sig].handler = SIG_DFL;
-		if (action.flags & SA_SIGINFO)
-			((void (*)(int, siginfo_t *, void *))action.handler)(sig, &info, &context);
-		else
-			action.handler(sig);
-		from_context(f, &context.uc_mcontext);
+		d.stack = (stack_t){.ss_flags = SS_DISABLE};
+		deliver(&d);
 	}
 	for (;;) KS1(K_FAULT_RETURN, f);
 }

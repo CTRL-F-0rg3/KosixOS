@@ -9,4 +9,5 @@ vise = { path = "../../vise" }
 wire = { path = "../../wire" }
 rt = { path = "../../rt" }
 sys-theme = { path = "../theme" }
+sys-wallpaper = { path = "../wallpaper" }
 libm = "0.2"

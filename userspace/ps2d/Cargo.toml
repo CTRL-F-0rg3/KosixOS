@@ -6,3 +6,4 @@ license = "GPL-3.0-only"
 
 [dependencies]
 rt = { path = "../rt" }
+gesture = { path = "../gesture" }

@@ -1,3 +1,6 @@
+//! Wallpapers: decoding PNG, JPEG, QOI, BMP and PPM, fitting images to the
+//! screen and generated wallpapers.
+
 #![no_std]
 
 extern crate alloc;

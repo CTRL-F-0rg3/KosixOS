@@ -1,3 +1,7 @@
+//! The application skeleton of KosixOS: implement [`App`] and call [`run`]
+//! to get a window with the system theme, fonts, input, decorations and
+//! transparency.
+
 #![no_std]
 
 extern crate alloc;

@@ -1,3 +1,6 @@
+//! A desktop shell on top of loom: the application catalogue from
+//! `/usr/share/apps/*.app`, the launcher, global shortcuts and window rules.
+
 #![no_std]
 
 extern crate alloc;
@@ -21,6 +24,8 @@ pub struct Desktop {
     pub theme: Theme,
     pub state: State,
     pub windows: Vec<(WindowInfo, String)>,
+    /// Icons windows set for themselves (RQ_ICON): window id, image path.
+    pub icons: Vec<(u64, String)>,
     background: Surface,
     overlay: Surface,
     backdrop: Image,
@@ -52,6 +57,7 @@ impl Desktop {
             theme,
             state: State::default(),
             windows: Vec::new(),
+            icons: Vec::new(),
             background,
             overlay,
             backdrop: Image::new(w, h, 0xFF10_0C1C),
@@ -153,6 +159,7 @@ impl Desktop {
 
     pub fn refresh_windows(&mut self) {
         self.windows = self.conn.windows();
+        self.icons = self.windows.iter().filter_map(|(w, _)| self.conn.icon_of(w.id).map(|p| (w.id, p))).collect();
         self.styled.retain(|(id, _)| self.windows.iter().any(|(w, _)| w.id == *id));
         let fresh: Vec<(WindowInfo, String)> = self.windows.iter().filter(|(w, title)| !self.styled.iter().any(|(id, t)| *id == w.id && t == title)).cloned().collect();
         for (info, title) in fresh {

@@ -4,7 +4,7 @@ SHA256=dbd75c6332ad995d20b6e25624b84652ef332d6babee4e9ddac3f36ee38d57be
 STAGE=$ROOT/build/root
 HOME_DIR=/usr/lib/jvm/java-25
 TOOLS="java javac jar jshell javap"
-APPS="snake"
+APPS="snake kalkulator minecraft"
 APP_SOURCES=$ROOT/userspace/java
 
 install_jdk() {
@@ -41,4 +41,6 @@ build() {
 	install_jdk "$src"
 	install_launchers
 	build_app snake Snake
+	build_app kalkulator Kalkulator
+	build_app minecraft Minecraft
 }

@@ -4,20 +4,36 @@ SIEĆ
   i telefon podłączony kablem USB.
 
 ETHERNET
-  netd obsługuje karty Intel e1000/e1000e (82540–I219) i Realtek
-  RTL8111/8168/8169/8136.
+  netd obsługuje karty Intel e1000/e1000e (82540–82583, 82577–82579,
+  I217, I218 i I219 aż do Meteor/Arrow Lake) oraz Realtek
+  RTL8111/8168/8169/8136. Kontrolery wbudowane w chipset (I217/I218/I219)
+  bywają po Windowsie lub uśpieniu w trybie niskiego poboru (ULP) —
+  netd sam je wybudza. Gdy firmware nie wpisał adresu MAC do karty,
+  netd czyta go z pamięci NVM we flashu płyty (I219: rejestry flash
+  w BAR0, starsze: BAR1); jeśli i to się nie uda, nadaje adres losowy
+  (02:…). Kolejki zostawione przez UEFI na I219 są opróżniane przed
+  resetem, inaczej karta potrafi się zawiesić.
+  Intel I210/I211/I225/I226 (igb/igc) są wykrywane, ale nie mają
+  jeszcze sterownika.
   Adres dostaje z DHCP. Polecenia: ip, ifconfig, ping <adres>, arp.
 
 TETHERING USB (internet z telefonu)
   1. Podłącz telefon kablem USB.
   2. W telefonie: Ustawienia → Hotspot i tethering → Tethering USB.
-  Kernel (sterownik usbnet) obsługuje RNDIS (Android) i CDC-ECM
-  (większość przejściówek USB-Ethernet i urządzenia z Linuksem).
+  iPhone: Ustawienia → Hotspot osobisty → Zezwalaj innym na dołączanie,
+  a po podłączeniu potwierdź „Ufaj temu komputerowi”.
+  Kernel (sterownik usbnet) obsługuje:
+    RNDIS    starszy Android,
+    CDC-NCM  Android 12+ (np. Pixel) i nowsze przejściówki,
+    CDC-ECM  większość przejściówek USB-Ethernet i urządzenia z Linuksem,
+    ipheth   iPhone (Apple USB Ethernet, wybierana jest konfiguracja
+             USB, w której telefon ją udostępnia).
   netd dodaje interfejs usb0 i pobiera adres z DHCP od telefonu.
   Po odłączeniu interfejs zostaje jako „łącze down”, a ponowne
   podłączenie tworzy kolejny (usb1, usb2…).
-  CDC-NCM (część iPhone'ów i nowszych telefonów) nie jest jeszcze
-  obsługiwany; iPhone używa własnego protokołu, którego też nie ma.
+  Kabel Ethernet i telefon mogą działać jednocześnie: ruch do sieci
+  lokalnej lub serwera DNS danego interfejsu idzie przez niego, reszta
+  przez pierwszy skonfigurowany interfejs (zwykle eth0).
   Sprawdzenie: cat net:/interfaces, ping 1.1.1.1, test-net.
 
 BLUETOOTH

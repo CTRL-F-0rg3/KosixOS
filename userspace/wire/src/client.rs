@@ -60,6 +60,18 @@ impl Conn {
         self.request(RQ_TITLE, &regs);
     }
 
+    pub fn set_icon(&self, s: &Surface, path: &str) {
+        let mut regs = [0u64; 6];
+        regs[0] = s.id;
+        pack_text(path, &mut regs[1..]);
+        self.request(RQ_ICON, &regs);
+    }
+
+    pub fn icon_of(&self, win: u64) -> Option<alloc::string::String> {
+        let r = self.request(RQ_ICON_OF, &[win])?;
+        Some(unpack_text(&r.regs)).filter(|p| !p.is_empty())
+    }
+
     pub fn destroy(&self, s: Surface) {
         self.request(RQ_DESTROY, &[s.id]);
     }

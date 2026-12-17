@@ -73,7 +73,16 @@ static ICONS: IconCache = IconCache(UnsafeCell::new(Vec::new()));
 /// A file that cannot be read yet (early in boot) is tried again after this.
 const ICON_RETRY_MS: u64 = 2000;
 
-/// Renders an SVG icon once per path and size; processes are single-threaded.
+/// Draws an SVG, or scales a bitmap (PNG, JPEG, QOI, BMP) to fit `size`.
+fn render_icon(bytes: &[u8], size: i32) -> Option<Image> {
+    if let Ok(img) = sys_wallpaper::decode::decode(bytes) {
+        let scale = |v: i32| (v as i64 * size as i64 / img.width.max(img.height) as i64).max(1) as i32;
+        return Some(sys_wallpaper::fit::resize(&img, scale(img.width), scale(img.height)));
+    }
+    core::str::from_utf8(bytes).ok().and_then(|t| vise::svg::render(t, size))
+}
+
+/// Renders an icon once per path and size; processes are single-threaded.
 pub fn svg_icon(path: &str, size: i32) -> Option<&'static Image> {
     let cache = unsafe { &mut *ICONS.0.get() };
     let now = rt::time::now_ms();
@@ -82,7 +91,7 @@ pub fn svg_icon(path: &str, size: i32) -> Option<&'static Image> {
         return cache[i].image.as_deref().map(|img| unsafe { &*(img as *const Image) });
     }
     let (image, retry_at) = match rt::fs::read(path) {
-        Ok(bytes) => (core::str::from_utf8(&bytes).ok().and_then(|t| vise::svg::render(t, size)).map(Box::new), 0),
+        Ok(bytes) => (render_icon(&bytes, size).map(Box::new), 0),
         Err(_) => (None, now + ICON_RETRY_MS),
     };
     let ptr = image.as_deref().map(|img| img as *const Image);

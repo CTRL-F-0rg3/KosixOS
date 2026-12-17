@@ -1,0 +1,31 @@
+KALKULATOR
+
+  Kalkulator z menu aplikacji albo polecenie kalkulator. Napisany
+  w Javie (/usr/share/java/kalkulator.jar, źródła userspace/java/kalkulator).
+
+  Liczy z kolejnością działań (2 + 3 × 4 = 14) i dokładnie na liczbach
+  dziesiętnych (0,1 + 0,2 = 0,3). Nad wynikiem widać wpisane wyrażenie
+  i podgląd wartości przed naciśnięciem =.
+
+KLAWISZE
+  0–9            cyfry
+  , albo .       przecinek dziesiętny
+  + - * /        działania (x i : też działają)
+  %              bieżąca liczba / 100
+  Enter, =       wynik
+  Backspace      usuń ostatni znak
+  Esc, Delete    wyczyść (C)
+  Przycisk +/- zmienia znak bieżącej liczby.
+
+OKNA W JAVIE
+  Java nie ma tu AWT ani Swinga. Okno daje biblioteka C libkosix
+  (/usr/lib/libkosix.so), wołana przez Foreign Function & Memory API:
+
+    SymbolLookup lib = SymbolLookup.libraryLookup(
+        Path.of("/usr/lib/libkosix.so"), Arena.global());
+    kx_window_open, kx_ui_next_event, kx_fill_rect, kx_text,
+    kx_window_present ... (nagłówki: /usr/include/kosix/ui.h, draw.h)
+
+  Gotowe opakowanie: Ui.java w źródłach kalkulatora. Program
+  uruchamiany przez java -jar potrzebuje w manifeście linii
+  Enable-Native-Access: ALL-UNNAMED (albo --enable-native-access).

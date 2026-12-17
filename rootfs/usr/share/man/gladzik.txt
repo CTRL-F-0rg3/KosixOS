@@ -1,0 +1,45 @@
+GŁADZIK — dotyk, przewijanie i gesty
+
+  Gesty działają na gładzikach:
+    I2C-HID (precyzyjne, PTP)   i2chidd; kontrolery I2C Intel LPSS (PCI),
+                                AMD (AMDI0010) i Intel w trybie ACPI
+    Synaptics na PS/2           ps2d, tryb absolutny z liczbą palców
+    Elantech v4 na PS/2         ps2d, do pięciu palców
+  Inne gładziki PS/2 (ALPS, starsze Elantech) i gładziki USB działają
+  jak zwykła mysz, bez gestów.
+  Gdy gładzik I2C nie potwierdzi trybu wielodotyku, i2chidd czyta oba
+  rodzaje raportów (mysz i dotyk), więc gesty działają, jeśli przyjdą
+  raporty dotyku.
+  Stan i dziennik I2C: cat i2c:status, cat i2c:log; pomoc: cat i2c:ctl.
+  Który gładzik PS/2 wykryto: dmesg (wiersz [ps2d]).
+
+JEDEN PALEC
+  przesunięcie          ruch wskaźnika
+  stuknięcie            lewy przycisk
+  stuknięcie i dotyk    przeciąganie: stuknij, w ciągu 0,25 s połóż palec
+                        ponownie i przesuwaj; podniesienie puszcza przycisk
+
+DWA PALCE
+  stuknięcie            prawy przycisk
+  przesunięcie          przewijanie w pionie albo w poziomie; kierunek
+                        ustala się po krótkim ruchu i trzyma do końca dotyku
+
+TRZY LUB CZTERY PALCE (gesty)
+  w lewo                następny pulpit
+  w prawo               poprzedni pulpit
+  w górę                menu aplikacji
+  w dół                 minimalizacja aktywnego okna
+  Gest wymaga przesunięcia o około 1/6 gładzika, jeden na dotyk.
+  Stuknięcie trzema palcami to środkowy przycisk. Kliknięcie gładzika
+  dwoma palcami to prawy przycisk.
+
+TEST BEZ GŁADZIKA (root lub grupa wheel)
+  echo "gesture left" > i2c:ctl     (także right, up, down)
+
+DLA PROGRAMISTÓW
+  Gest trafia do jądra jako zdarzenie INPUT_GESTURE (kod: kierunek,
+  wartość: liczba palców) i obsługuje go kompozytor loom. Przewijanie
+  poziome to INPUT_REL z kodem AXIS_HWHEEL; aplikacje dostają je w polu
+  dx zdarzenia Pointer::Scroll (wire), w eframe jako przewijanie w bok.
+  Rozpoznawanie gestów jest wspólne (biblioteka userspace/gesture):
+  sterownik podaje pozycje palców, biblioteka zwraca zdarzenia.

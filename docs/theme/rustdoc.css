@@ -1,0 +1,87 @@
+:root[data-theme="light"], :root[data-theme="dark"], :root:not([data-theme]) {
+  --font-family: var(--kx-font);
+  --font-family-code: var(--kx-font-code);
+  --main-background-color: var(--kx-bg);
+  --main-color: var(--kx-text);
+  --sidebar-background-color: var(--kx-sidebar);
+  --sidebar-background-color-hover: var(--kx-accent-soft);
+  --sidebar-border-color: var(--kx-border);
+  --sidebar-link-color: var(--kx-text);
+  --sidebar-current-link-background-color: var(--kx-accent-soft);
+  --code-block-background-color: var(--kx-code-bg);
+  --headings-border-bottom-color: var(--kx-border);
+  --border-color: var(--kx-border);
+  --button-background-color: var(--kx-surface);
+  --right-side-color: var(--kx-muted);
+  --link-color: var(--kx-accent);
+  --mod-link-color: var(--kx-accent);
+  --keyword-link-color: var(--kx-accent);
+  --attribute-link-color: var(--kx-accent);
+  --assoc-item-link-color: var(--kx-accent);
+  --type-link-color: var(--kx-type);
+  --trait-link-color: var(--kx-macro);
+  --function-link-color: var(--kx-fn);
+  --macro-link-color: var(--kx-string);
+  --search-input-focused-border-color: var(--kx-accent);
+  --search-tab-button-selected-border-top-color: var(--kx-accent);
+  --search-tab-button-selected-background: var(--kx-bg);
+  --search-tab-button-not-selected-background: var(--kx-surface);
+  --search-tab-button-not-selected-border-top-color: var(--kx-surface);
+  --search-result-link-focus-background-color: var(--kx-accent-soft);
+  --search-color: var(--kx-text);
+  --table-alt-row-background-color: var(--kx-surface);
+  --target-background-color: var(--kx-accent-soft);
+  --target-border-color: var(--kx-accent);
+  --src-line-number-highlighted-background-color: var(--kx-accent-soft);
+  --code-highlight-kw-color: var(--kx-kw);
+  --code-highlight-kw-2-color: var(--kx-kw);
+  --code-highlight-lifetime-color: var(--kx-number);
+  --code-highlight-prelude-color: var(--kx-type);
+  --code-highlight-prelude-val-color: var(--kx-type);
+  --code-highlight-number-color: var(--kx-number);
+  --code-highlight-string-color: var(--kx-string);
+  --code-highlight-literal-color: var(--kx-number);
+  --code-highlight-attribute-color: var(--kx-muted);
+  --code-highlight-self-color: var(--kx-kw);
+  --code-highlight-macro-color: var(--kx-macro);
+  --code-highlight-question-mark-color: var(--kx-warn);
+  --code-highlight-comment-color: var(--kx-comment);
+  --code-highlight-doc-comment-color: var(--kx-comment);
+  --sidebar-resizer-hover: var(--kx-accent);
+  --sidebar-resizer-active: var(--kx-accent-strong);
+}
+
+h1, h2, h3, h4, .sidebar, .mobile-topbar, .search-input, .item-table, .docblock, .main-heading, rustdoc-toolbar {
+  font-family: var(--kx-font);
+}
+
+.docblock pre, .rustdoc .example-wrap {
+  border-radius: var(--kx-radius);
+}
+
+.docblock .example-wrap > pre.rust {
+  border-left: 3px solid var(--kx-accent);
+}
+
+.main-heading h1 {
+  border-bottom: 2px solid var(--kx-accent);
+  padding-bottom: 8px;
+}
+
+.sidebar-crate h2 a, .sidebar-crate .logo-container {
+  color: var(--kx-text);
+}
+
+.kx-home {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 12px 4px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font: 600 14px/1.2 var(--kx-font);
+  color: var(--kx-accent) !important;
+  background: var(--kx-accent-soft);
+}
+
+.kx-home svg { width: 20px; height: 20px; flex: none; }

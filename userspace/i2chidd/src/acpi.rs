@@ -167,3 +167,42 @@ pub fn scan() -> Hints {
     }
     hints
 }
+
+/// DesignWare I2C controllers the firmware describes only in ACPI (AMD FCH,
+/// Intel LPSS switched to ACPI mode): `_HID` and the Memory32Fixed range
+/// from the `_CRS` that follows it (only its base is used, the core fits
+/// in one page).
+const DW_ACPI_IDS: [&str; 9] = ["AMDI0010", "AMDI0019", "AMDI0510", "AMD0010", "INT33C2", "INT33C3", "INT3432", "INT3433", "80860F41"];
+
+pub struct AcpiController {
+    pub id: String,
+    pub base: u64,
+}
+
+pub fn dw_controllers() -> Vec<AcpiController> {
+    let mut out: Vec<AcpiController> = Vec::new();
+    for t in tables() {
+        for i in 0..t.len().saturating_sub(16) {
+            if &t[i..i + 4] != b"_HID" || t[i + 4] != 0x0D {
+                continue;
+            }
+            let rest = &t[i + 5..];
+            let Some(end) = rest.iter().take(16).position(|&b| b == 0) else { continue };
+            let id = String::from_utf8_lossy(&rest[..end]).into_owned();
+            if !DW_ACPI_IDS.contains(&id.as_str()) {
+                continue;
+            }
+            let window = &t[i + 5 + end..(i + 1024).min(t.len())];
+            let stop = window.windows(4).position(|w| w == b"_HID").unwrap_or(window.len());
+            // Memory32Fixed: 86 09 00 <rw> <base u32> <length u32>
+            let found = window[..stop].windows(12).find(|w| w[0] == 0x86 && w[1] == 0x09 && w[2] == 0x00 && w[3] <= 1);
+            if let Some(w) = found {
+                let base = u32::from_le_bytes([w[4], w[5], w[6], w[7]]) as u64;
+                if base != 0 && !out.iter().any(|c| c.base == base) {
+                    out.push(AcpiController { id, base });
+                }
+            }
+        }
+    }
+    out
+}

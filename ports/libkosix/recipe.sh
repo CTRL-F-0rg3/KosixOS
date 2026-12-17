@@ -14,6 +14,13 @@ build_library() {
 	done
 	$TARGET-g++ $CXXFLAGS_COMMON -c "$LIBKOSIX/src/cxxrt.cpp" -o "$out/cxxrt.o"
 	ar rcs "$out/libkosix.a" "$out"/*.o
+	# shared copy for languages that call C through an FFI (Java FFM)
+	mkdir -p "$out/pic"
+	for src in "$LIBKOSIX"/src/*.c; do
+		$TARGET-dynamic-gcc $CFLAGS_COMMON -fPIC -c "$src" -o "$out/pic/$(basename "$src" .c).o"
+	done
+	$TARGET-dynamic-gcc -shared "$out"/pic/*.o -o "$out/libkosix.so"
+	install -Dm755 "$out/libkosix.so" "$STAGE/usr/lib/libkosix.so"
 	for dest in "$SYSROOT" "$STAGE"; do
 		install -Dm644 "$out/libkosix.a" "$dest/usr/lib/libkosix.a"
 		mkdir -p "$dest/usr/include/kosix"

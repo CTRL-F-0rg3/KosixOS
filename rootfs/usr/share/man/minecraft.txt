@@ -1,0 +1,66 @@
+MINECRAFT — Minecraft: Java Edition na KosixOS
+
+  Launcher pobiera grę z serwerów Mojang i uruchamia ją na KosixOS.
+  Gra wymaga kupionego Minecraft: Java Edition. Bez logowania działa
+  tryb offline: świat jednoosobowy i serwery w trybie offline (Realms
+  i zwykłe serwery wymagają logowania).
+
+POLECENIA
+  minecraft login     logowanie: pokazuje adres i kod do wpisania na
+                      telefonie lub komputerze
+  minecraft           uruchamia grę (za pierwszym razem pobiera ok. 600 MB);
+                      bez logowania gra offline
+  minecraft offline <nick>
+                      zapisuje profil offline (3-16 znaków: litery,
+                      cyfry, _); minecraft login wraca do konta Microsoft
+  minecraft pobierz [wersja]
+                      tylko pobiera grę
+  minecraft 26.4      uruchamia konkretną wersję
+  minecraft wersje    lista wydań
+  minecraft logout    usuwa zapisane logowanie
+  W menu aplikacji: Minecraft (otwiera terminal z launcherem).
+
+KONFIGURACJA
+  /etc/sys/minecraft.conf, osobiście ~/.config/kosix/minecraft.conf
+  client_id    identyfikator aplikacji Microsoft (Azure), wymagany
+  wersja       najnowsza (domyślnie) albo numer wersji
+  pamiec       pamięć dla gry, np. 2G (domyślnie), 3G
+  katalog      katalog gry (domyślnie ~/.minecraft)
+  nick         nazwa gracza offline (domyślnie nazwa użytkownika)
+
+  client_id: zarejestruj aplikację w portalu Azure (Microsoft Entra,
+  „konta osobiste Microsoft”, włączone „public client flows”) i złóż
+  wniosek do Mojang o dostęp do usług Minecraft (aka.ms/mce-reviewappid).
+  Logowanie działa dopiero po zatwierdzeniu wniosku. Bez tego Microsoft
+  albo usługi Minecraft odrzucają logowanie; wtedy: minecraft offline.
+
+GRA W OBRAZIE SYSTEMU
+  just minecraft-gra [wersja] pobiera grę do build/root/home/kosix/.minecraft,
+  więc obraz ma ją od razu (ok. 600 MB więcej). Taki obraz jest tylko dla
+  siebie: nie udostępniaj go, gra należy do Mojang.
+
+STEROWANIE
+  Kliknięcie w okno gry chwyta mysz (kursor znika, ruch obraca kamerę).
+  Esc otwiera menu gry i oddaje kursor; klawisz Super oddaje go zawsze.
+
+WYDAJNOŚĆ
+  Obraz liczy procesor (Mesa llvmpipe, OpenGL 4.6). Przy pierwszym
+  uruchomieniu launcher ustawia oszczędne opcje: zasięg 4 chunki,
+  30 kl./s, bez chmur i cieni. Okno mniejsze niż pełny ekran gra
+  płynniej. Ustawienia graficzne zmienia się w grze.
+
+DŹWIĘK
+  OpenAL gra przez soundd (audio:pcm). Narrator (synteza mowy) nie działa.
+
+PLIKI
+  ~/.minecraft                      gra, światy, zasoby, logs/latest.log
+  ~/.minecraft/kosix-konto.properties   logowanie (tylko dla właściciela)
+  /usr/lib/minecraft                SDL3 z obsługą okien KosixOS, OpenAL,
+                                    zgodność z bibliotekami dla glibc
+
+DLA PROGRAMISTÓW
+  Gra używa LWJGL i SDL3. SDL3 ma sterownik wideo „kosix”: okno przez
+  libkosix, OpenGL przez EGL (pbuffer kopiowany do okna po każdej
+  klatce), mysz względna przez kx_window_grab(KX_GRAB_RELATIVE).
+  Biblioteki natywne LWJGL są zbudowane dla glibc; libglibc-shim.so
+  (LD_PRELOAD) dodaje brakujące symbole. Port: ports/minecraft/build.sh.

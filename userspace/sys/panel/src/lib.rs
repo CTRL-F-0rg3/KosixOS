@@ -1,3 +1,5 @@
+//! The top panel of the desktop.
+
 #![no_std]
 
 extern crate alloc;

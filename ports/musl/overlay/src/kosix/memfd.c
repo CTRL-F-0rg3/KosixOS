@@ -51,9 +51,22 @@ static void release(struct memfd *m)
 	*m = (struct memfd){0};
 }
 
+extern char **__environ;
+
+/* A memfd lives in this process's memory, so it cannot be shared with
+ * another process. Programs that pass them on (wineserver) have a file
+ * fallback; KOSIX_MEMFD=0 makes them use it. */
+static int memfd_disabled(void)
+{
+	for (char **e = __environ; e && *e; e++)
+		if (!strcmp(*e, "KOSIX_MEMFD=0")) return 1;
+	return 0;
+}
+
 long __kosix_memfd_create(const char *name, unsigned flags)
 {
 	(void)name;
+	if (memfd_disabled()) return -ENOSYS;
 	if (flags & ~(MFD_CLOEXEC | MFD_ALLOW_SEALING)) return -EINVAL;
 	int ends[2];
 	long r = __kosix_pipe(ends, flags & MFD_CLOEXEC ? O_CLOEXEC : 0);
