@@ -1,3 +1,6 @@
+//! User accounts: `/etc/passwd`, `/etc/group` and `/etc/shadow` with
+//! PBKDF2-SHA256 password hashes.
+
 #![no_std]
 
 extern crate alloc;

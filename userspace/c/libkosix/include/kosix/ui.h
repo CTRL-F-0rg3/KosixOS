@@ -50,6 +50,16 @@ enum kx_event_type {
 	KX_EVENT_POINTER_UP,
 	KX_EVENT_SCROLL,
 	KX_EVENT_CLOSE,
+	/* x, y carry the movement while the window holds KX_GRAB_RELATIVE */
+	KX_EVENT_POINTER_RELATIVE,
+};
+
+enum kx_grab {
+	KX_GRAB_NONE,
+	KX_GRAB_INPUT,
+	KX_GRAB_LOCK,
+	/* hides the cursor and reports raw movement; Super gives it back */
+	KX_GRAB_RELATIVE,
 };
 
 struct kx_event {
@@ -63,6 +73,7 @@ struct kx_event {
 	bool repeat;
 	uint32_t text;
 	uint8_t mods;
+	int scroll_x;
 };
 
 struct kx_canvas {
@@ -88,6 +99,11 @@ void kx_window_close(struct kx_window *w);
 void kx_window_set_title(struct kx_window *w, const char *title);
 void kx_window_present(struct kx_window *w);
 void kx_window_present_rect(struct kx_window *w, int x, int y, int width, int height);
+void kx_window_grab(struct kx_window *w, enum kx_grab mode);
+/* Image shown for the window in the dock: a file (SVG, PNG, QOI…, path up
+ * to 40 bytes), or ARGB pixels the library saves under /tmp/ikony. */
+void kx_window_set_icon(struct kx_window *w, const char *path);
+void kx_window_set_icon_pixels(struct kx_window *w, const uint32_t *argb, int width, int height);
 
 bool kx_ui_next_event(struct kx_window *w, struct kx_event *ev, uint64_t timeout_ms);
 

@@ -1,3 +1,6 @@
+//! Display data for GPU drivers: EDID, DisplayID, CEA-861 extensions,
+//! DisplayPort and HDMI details, InfoFrames and mode selection.
+
 #![no_std]
 
 extern crate alloc;

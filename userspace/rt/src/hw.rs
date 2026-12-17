@@ -96,6 +96,14 @@ pub fn pci_devices() -> Vec<PciDev> {
     buf
 }
 
+/// Maps a chipset MMIO range that is not a PCI BAR (controllers the
+/// firmware describes only in ACPI). The kernel allows page-aligned ranges
+/// up to 64 KiB in the 0xFE000000 window.
+pub fn map_phys(phys: u64, len: usize) -> Option<Mmio> {
+    let r = call3(SYS_DEV_MAP, 0xFFFF_FFFF, phys as usize, len);
+    (r > 0).then(|| Mmio { base: r as usize, len })
+}
+
 pub const USB_INFO_IFACES: usize = 8;
 const USB_MAX: usize = 64;
 

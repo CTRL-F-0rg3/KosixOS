@@ -2,7 +2,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use rt::dev::{INPUT_VT, InputEvent};
+use rt::dev::{GESTURE_SWIPE_DOWN, GESTURE_SWIPE_LEFT, GESTURE_SWIPE_RIGHT, GESTURE_SWIPE_UP, INPUT_VT, InputEvent};
 use rt::gpu::GpuClient;
 use rt::ipc::{self, Endpoint, Msg, Shm};
 use vise::{Canvas, Color, Image, Rect};
@@ -34,6 +34,7 @@ enum Drag {
 enum Grab {
     Input,
     Lock,
+    Relative,
 }
 
 struct Client {
@@ -274,7 +275,7 @@ impl Comp {
         }
         let Some(rect) = self.wm.get(id).map(|w| w.rect) else { return };
         let (x, y) = (self.input.x, self.input.y);
-        self.app_pointer(id, wire::Pointer::Up { x, y });
+        self.app_pointer(id, wire::Pointer::Up { x, y, button: BTN_LEFT });
         self.drag = Drag::Pending { id, sx: x, sy: y, dx: x - rect.x, dy: y - rect.y };
     }
 
@@ -337,6 +338,22 @@ impl Comp {
                 }
                 ok(&[])
             }
+            RQ_ICON => {
+                let id = r[0] as WinId;
+                if self.surfaces.get(&id).is_none_or(|s| s.owner != msg.sender) {
+                    return err();
+                }
+                if let Some(w) = self.wm.get_mut(id) {
+                    w.icon = unpack_text(&r[1..]);
+                }
+                ok(&[])
+            }
+            RQ_ICON_OF => {
+                let Some(w) = self.wm.get(r[0] as WinId) else { return err() };
+                let mut regs = [0u64; 6];
+                pack_text(&w.icon, &mut regs);
+                ok(&regs)
+            }
             RQ_DESTROY => {
                 let id = r[0] as WinId;
                 if self.surfaces.get(&id).is_none_or(|s| s.owner != msg.sender) {
@@ -350,11 +367,13 @@ impl Comp {
                 if self.surfaces.get(&id).is_none_or(|s| s.owner != msg.sender) {
                     return err();
                 }
-                self.grab = match r[1] {
-                    0 => None,
-                    1 => Some((id, Grab::Input)),
+                let grab = match r[1] {
+                    GRAB_NONE => None,
+                    GRAB_INPUT => Some((id, Grab::Input)),
+                    GRAB_RELATIVE => Some((id, Grab::Relative)),
                     _ => Some((id, Grab::Lock)),
                 };
+                self.set_grab(grab);
                 self.logo_tap = false;
                 ok(&[])
             }
@@ -508,9 +527,25 @@ impl Comp {
         Some(id)
     }
 
+    fn set_grab(&mut self, grab: Option<(WinId, Grab)>) {
+        let relative = grab.is_some_and(|g| g.1 == Grab::Relative);
+        if relative != self.input.relative {
+            self.input.relative = relative;
+            self.fb_damage.push(self.cursor_at);
+        }
+        self.grab = grab;
+    }
+
+    /// Gives the pointer back from a game holding it.
+    fn release_relative(&mut self) {
+        if self.grab.is_some_and(|g| g.1 == Grab::Relative) {
+            self.set_grab(None);
+        }
+    }
+
     fn destroy(&mut self, id: WinId, now: u64) {
         if self.grab.is_some_and(|g| g.0 == id) {
-            self.grab = None;
+            self.set_grab(None);
         }
         if self.hover_app == Some(id) {
             self.hover_app = None;
@@ -690,9 +725,15 @@ impl Comp {
         for e in self.input.drain() {
             match e {
                 Event::Motion { x, y } => self.motion(x, y, now),
+                Event::Relative { dx, dy } => {
+                    if let Some((id, Grab::Relative)) = self.grab {
+                        self.send_surface(id, EV_POINTER, &wire::Pointer::Relative { dx, dy }.pack());
+                    }
+                }
                 Event::Button { button, pressed: true } => self.press(button, now),
                 Event::Button { button, pressed: false } => self.release(button, now),
-                Event::Scroll { dy } => self.scroll(dy),
+                Event::Scroll { dy, dx } => self.scroll(dy, dx),
+                Event::Gesture { kind } => self.gesture(kind, now),
                 Event::Key(k) => self.key(&k),
             }
         }
@@ -704,6 +745,7 @@ impl Comp {
             if ev.pressed {
                 self.logo_tap = true;
             } else if core::mem::take(&mut self.logo_tap) && !locked {
+                self.release_relative();
                 self.to_shell(EV_SUPER, &[]);
             }
             return;
@@ -716,6 +758,7 @@ impl Comp {
             let bits = ev.mods.bits();
             if let Some(b) = self.binds.iter().find(|b| b.mods == bits && b.usage == usage) {
                 let (owner, index) = (b.owner, b.index);
+                self.release_relative();
                 self.send(owner, EV_BIND, &[index]);
                 return;
             }
@@ -757,9 +800,9 @@ impl Comp {
         let local = match ev {
             wire::Pointer::Move { x, y, held } => wire::Pointer::Move { x: x - a.x, y: y - a.y, held },
             wire::Pointer::Down { x, y, button, double } => wire::Pointer::Down { x: x - a.x, y: y - a.y, button, double },
-            wire::Pointer::Up { x, y } => wire::Pointer::Up { x: x - a.x, y: y - a.y },
-            wire::Pointer::Scroll { x, y, dy } => wire::Pointer::Scroll { x: x - a.x, y: y - a.y, dy },
-            wire::Pointer::Leave => wire::Pointer::Leave,
+            wire::Pointer::Up { x, y, button } => wire::Pointer::Up { x: x - a.x, y: y - a.y, button },
+            wire::Pointer::Scroll { x, y, dy, dx } => wire::Pointer::Scroll { x: x - a.x, y: y - a.y, dy, dx },
+            other => other,
         };
         self.send_surface(id, EV_POINTER, &local.pack());
     }
@@ -977,22 +1020,60 @@ impl Comp {
                 }
                 self.wm.relayout(now, true);
             }
-            Drag::App { id } if button == BTN_LEFT => self.app_pointer(id, wire::Pointer::Up { x, y }),
-            Drag::Overlay if button == BTN_LEFT => self.to_overlay(wire::Pointer::Up { x, y }),
-            Drag::App { .. } | Drag::Overlay => self.drag = drag,
-            _ => {}
+            Drag::App { id } if button == BTN_LEFT => self.app_pointer(id, wire::Pointer::Up { x, y, button }),
+            Drag::Overlay if button == BTN_LEFT => self.to_overlay(wire::Pointer::Up { x, y, button }),
+            _ => {
+                if matches!(drag, Drag::App { .. } | Drag::Overlay) {
+                    self.drag = drag;
+                }
+                if button != BTN_LEFT {
+                    self.release_other(x, y, button);
+                }
+            }
         }
         if self.drag == Drag::None {
             self.hover(x, y, now);
         }
     }
 
-    fn scroll(&mut self, dy: i32) {
+    /// Right and middle buttons have no drag; their release goes where the
+    /// press went: the grabbing window, the overlay or the app under the cursor.
+    fn release_other(&mut self, x: i32, y: i32, button: u8) {
+        let up = wire::Pointer::Up { x, y, button };
+        if self.overlay_hit(x, y) {
+            self.to_overlay(up);
+        } else if let Some(Hit::Content(id)) = self.wm.hit(x, y) {
+            self.app_pointer(id, up);
+        }
+    }
+
+    fn scroll(&mut self, dy: i32, dx: i32) {
         let (x, y) = (self.input.x, self.input.y);
         if self.overlay_hit(x, y) {
-            self.to_overlay(wire::Pointer::Scroll { x, y, dy });
+            self.to_overlay(wire::Pointer::Scroll { x, y, dy, dx });
         } else if let Some(Hit::Content(id)) = self.wm.hit(x, y) {
-            self.app_pointer(id, wire::Pointer::Scroll { x, y, dy });
+            self.app_pointer(id, wire::Pointer::Scroll { x, y, dy, dx });
+        }
+    }
+
+    /// Three-finger swipes: sideways change the workspace (the desktop
+    /// follows the fingers), up opens the app menu, down minimizes.
+    fn gesture(&mut self, kind: u16, now: u64) {
+        if self.grab.is_some_and(|g| g.1 == Grab::Lock) {
+            return;
+        }
+        self.release_relative();
+        let current = self.wm.current;
+        match kind {
+            GESTURE_SWIPE_LEFT if current + 1 < wm::WORKSPACES => self.wm.switch(current + 1, now),
+            GESTURE_SWIPE_RIGHT if current > 0 => self.wm.switch(current - 1, now),
+            GESTURE_SWIPE_UP => self.to_shell(EV_SUPER, &[]),
+            GESTURE_SWIPE_DOWN => {
+                if let Some(id) = self.wm.focused() {
+                    self.wm.minimize(id);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1070,7 +1151,7 @@ impl Comp {
         for w in self.wm.windows.iter().filter(|w| w.closing.is_none()) {
             mix(w.id as u64);
             mix(w.workspace as u64 | (w.minimized as u64) << 32 | (w.maximized as u64) << 33 | ((focused == Some(w.id)) as u64) << 34);
-            w.title.bytes().for_each(|b| mix(b as u64));
+            w.title.bytes().chain(w.icon.bytes()).for_each(|b| mix(b as u64));
         }
         h
     }
@@ -1203,7 +1284,8 @@ impl Comp {
 
     fn present(&mut self) {
         let (cx, cy) = (self.input.x, self.input.y);
-        let cur = cursor::cursor_rect(self.cursor, cx, cy);
+        let hidden = self.input.relative;
+        let cur = if hidden { Rect::new(cx, cy, 0, 0) } else { cursor::cursor_rect(self.cursor, cx, cy) };
         if cur != self.cursor_at {
             self.fb_damage.push(self.cursor_at);
             self.fb_damage.push(cur);
@@ -1225,7 +1307,7 @@ impl Comp {
                 fb[o..o + r.w as usize].copy_from_slice(&self.scene[o..o + r.w as usize]);
             }
         }
-        {
+        if !hidden {
             let mut c = Canvas::new(fb, w, h);
             cursor::draw_cursor(&mut c, self.cursor, cx, cy, accent);
         }

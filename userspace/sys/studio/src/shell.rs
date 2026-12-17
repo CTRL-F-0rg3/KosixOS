@@ -200,7 +200,7 @@ impl<S: Script> Runtime<S> {
         self.launcher.identify(&owners, &self.catalog);
         if let Some(dock) = self.dock.as_mut() {
             let (launcher, catalog) = (&self.launcher, &self.catalog);
-            dock.sync(&self.desk.windows, |pid| launcher.app_of(pid).and_then(|id| catalog.find(&id).cloned()));
+            dock.sync(&self.desk.windows, &self.desk.icons, |pid| launcher.app_of(pid).and_then(|id| catalog.find(&id).cloned()));
         }
         self.host.windows = self
             .desk

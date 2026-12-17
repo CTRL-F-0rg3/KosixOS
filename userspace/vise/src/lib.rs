@@ -1,3 +1,8 @@
+//! 2D graphics for KosixOS: an ARGB [`Canvas`] with rounded rectangles,
+//! gradients, frosted glass, shadows, text, vector paths, SVG and images,
+//! plus the [`vise!`] and [`palette!`] macros. It needs no window system,
+//! so the compositor, the desktop and applications all draw with it.
+
 #![no_std]
 
 extern crate alloc;

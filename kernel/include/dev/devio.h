@@ -7,6 +7,8 @@
 
 #define DEV_MAX 128
 #define DEV_BARS 6
+/* sys_dev_map handle for a raw chipset MMIO range instead of a PCI BAR */
+#define DEV_MAP_PHYS 0xFFFFFFFFULL
 
 enum pio_op {
   PIO_INB = 0,
