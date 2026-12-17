@@ -7,6 +7,17 @@
 | Architektura systemu | [manual/system.md](manual/system.md) | [manual/pdf/system.pdf](manual/pdf/system.pdf) |
 | Podręcznik portowania | [manual/porty.md](manual/porty.md) | [manual/pdf/porty.pdf](manual/pdf/porty.pdf) |
 
+English versions:
+
+| Manual | Markdown | PDF |
+|---|---|---|
+| Application Developer Manual | [manual/en/applications.md](manual/en/applications.md) | [manual/en/pdf/applications.pdf](manual/en/pdf/applications.pdf) |
+| Driver Developer Manual | [manual/en/drivers.md](manual/en/drivers.md) | [manual/en/pdf/drivers.pdf](manual/en/pdf/drivers.pdf) |
+| System Architecture | [manual/en/system.md](manual/en/system.md) | [manual/en/pdf/system.pdf](manual/en/pdf/system.pdf) |
+| Porting Manual | [manual/en/porting.md](manual/en/porting.md) | [manual/en/pdf/porting.pdf](manual/en/pdf/porting.pdf) |
+
+Po zmianie podręcznika polskiego zaktualizuj też jego angielski odpowiednik w `manual/en/`.
+
 ## Budowanie
 
 ```sh
@@ -14,7 +25,7 @@ just docs          # API (cargo doc obu workspace'ów) + podręczniki HTML i PDF
 just docs-manual   # tylko podręczniki, bez przebudowy API
 ```
 
-Wynik: `build/docs/index.html` (portal z podręcznikami, API i stronami `man`). PDF-y trafiają też do `docs/manual/pdf/`. Generator to `tools/docs/build.py` (Python z PySide6 i QtWebEngine, ten sam co dla KosixOS Studio).
+Wynik: `build/docs/index.html` (portal polski) i `build/docs/en/index.html` (angielski), z podręcznikami, API i stronami `man`. PDF-y trafiają też do `docs/manual/pdf/` i `docs/manual/en/pdf/`. Generator to `tools/docs/build.py` (Python z PySide6 i QtWebEngine, ten sam co dla KosixOS Studio).
 
 ## Wygląd
 
@@ -50,4 +61,4 @@ Rozdziały to `#` (w PDF każdy od nowej strony), podrozdziały `##` i `###`; nu
 | `[egui](api:std/egui/index.html)` | API bibliotek std |
 | `[vise](man:vise)` | strona `man` |
 
-Nowy plik w `manual/` pojawia się w portalu automatycznie; kolejność ustala `MANUAL_ORDER` w `tools/docs/build.py`.
+Nowy plik w `manual/` lub `manual/en/` pojawia się w portalu automatycznie; kolejność ustala pole `order` języka (`PL`, `EN`) w `tools/docs/build.py`. Angielskie ramki to `> **Note:**`, `> **Warning:**` i `> **Tip:**`.

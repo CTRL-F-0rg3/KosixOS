@@ -241,9 +241,9 @@ class Renderer:
     def quote(self, lines):
         first = lines[0] if lines else ""
         cls = ""
-        if re.match(r"\*\*(Uwaga|Ostrzeżenie)", first):
+        if re.match(r"\*\*(Uwaga|Ostrzeżenie|Note|Warning)", first):
             cls = ' class="kx-warn"'
-        elif re.match(r"\*\*(Wskazówka|Dobra praktyka)", first):
+        elif re.match(r"\*\*(Wskazówka|Dobra praktyka|Tip|Good practice)", first):
             cls = ' class="kx-tip"'
         inner = Renderer(self.rewrite)
         inner.slugs = self.slugs
