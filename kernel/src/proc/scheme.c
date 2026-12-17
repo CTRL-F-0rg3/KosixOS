@@ -185,6 +185,10 @@ kret_t scheme_recv(proc_t *daemon, uint64_t scheme, struct scheme_packet *pkt, u
       } else if (timeout_ns != 0 && time_ticks() >= daemon->deadline) {
         return K_ETIMEDOUT;
       }
+      if (timeout_ns != 0 && daemon->group->irq_kick) {
+        daemon->group->irq_kick = false;
+        return K_ETIMEDOUT;
+      }
       proc_block(daemon, W_SCHEME_RECV, (uint64_t)daemon->group->pid, daemon->deadline);
       return K_RETRY;
     }

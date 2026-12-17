@@ -14,12 +14,21 @@ enum input_type {
   INPUT_ABS = 3,
   INPUT_BTN = 4,
   INPUT_VT = 5,
+  INPUT_GESTURE = 6, /* code: enum gesture, value: fingers */
 };
 
 enum input_axis {
   AXIS_X = 0,
   AXIS_Y = 1,
   AXIS_WHEEL = 2,
+  AXIS_HWHEEL = 3,
+};
+
+enum gesture {
+  GESTURE_SWIPE_LEFT = 0,
+  GESTURE_SWIPE_RIGHT = 1,
+  GESTURE_SWIPE_UP = 2,
+  GESTURE_SWIPE_DOWN = 3,
 };
 
 enum vt_op {

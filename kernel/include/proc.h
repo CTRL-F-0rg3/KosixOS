@@ -79,6 +79,7 @@ typedef struct proc {
   uint64_t timer_wakeups; /* times a deadline woke it (power top) */
   uint64_t mmap_next;
   bool call_pending;
+  bool irq_kick; /* an MSI arrived: end the next timed scheme wait */
   bool reply_ready;
   struct ipc_msg reply;
   struct sched_entity se;
@@ -90,6 +91,7 @@ typedef struct proc {
   bool released;
   bool poked;
   uint64_t fs_base;
+  uint64_t gs_base; /* Wine keeps the Windows TEB here */
   struct proc *group;
   uint32_t threads;
   uint64_t clear_tid;
@@ -121,6 +123,7 @@ bool cred_is_root(const struct cred *c);
 bool cred_in_group(const struct cred *c, uint32_t gid);
 int proc_set_cred(int pid, const struct cred *c, uint32_t flags);
 void proc_set_fs_base(uint64_t base);
+void proc_set_gs_base(uint64_t base);
 void proc_poke(proc_t *p);
 proc_t *proc_current(void);
 proc_t *proc_by_pid(int pid);

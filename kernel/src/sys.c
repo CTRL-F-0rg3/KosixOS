@@ -20,6 +20,8 @@
 #include "proc.h"
 #include "smp.h"
 #include "kosix.h"
+#include "spinlock.h"
+#include "syscall_nr.h"
 
 #define ARGS uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5
 #define UNUSED_ARGS (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5
@@ -461,9 +463,23 @@ kret_t sys_pci_cfg(ARGS) {
   return (kret_t)pci_read32(d->bus, d->slot, d->func, (uint8_t)a1);
 }
 
+/* Chipset MMIO outside PCI BARs (ACPI-enumerated controllers such as AMD
+ * FCH I2C): only the fixed 0xFE000000 window, without the IOAPIC and LAPIC. */
+static bool chipset_mmio(uint64_t phys, uint64_t len) {
+  uint64_t end = phys + len;
+  if ((phys & (PAGE_SIZE - 1)) || len == 0 || len > 0x10000 || end < phys) return false;
+  if (phys < 0xFE000000ULL || end > 0xFF000000ULL) return false;
+  return end <= 0xFEC00000ULL || (phys >= 0xFED00000ULL && end <= 0xFEE00000ULL);
+}
+
 kret_t sys_dev_map(ARGS) {
   UNUSED_ARGS;
   if (!has_cap(CAP_DEV)) return K_EPERM;
+  if (a0 == DEV_MAP_PHYS) {
+    if (!chipset_mmio(a1, a2)) return K_EINVAL;
+    uint64_t va = map_phys(a1, a2, VMM_WRITE | VMM_NOCACHE);
+    return va ? (kret_t)va : K_ENOMEM;
+  }
   const struct dev_info *d = devio_find((uint32_t)a0);
   if (d == NULL || a1 >= DEV_BARS || (d->bar_io & (1U << a1)) || d->bar[a1] == 0 || d->bar_size[a1] == 0) return K_EINVAL;
   uint64_t va = map_phys(d->bar[a1], d->bar_size[a1], VMM_WRITE | VMM_NOCACHE);
@@ -505,7 +521,7 @@ kret_t sys_irq(ARGS) {
 kret_t sys_input_push(ARGS) {
   UNUSED_ARGS;
   if (!has_cap(CAP_DEV)) return K_EPERM;
-  if (a0 < INPUT_KEY || a0 > INPUT_BTN) return K_EINVAL;
+  if (a0 < INPUT_KEY || a0 > INPUT_GESTURE || a0 == INPUT_VT) return K_EINVAL;
   input_push((uint8_t)a0, (uint16_t)a1, (int32_t)a2);
   return K_OK;
 }
@@ -806,6 +822,68 @@ kret_t sys_dup(ARGS) {
   return fd;
 }
 
+/* Passing open files between processes (SCM_RIGHTS): the sender parks a
+ * reference under an unguessable token and sends the token itself; the
+ * receiver claims it as a new fd. Unclaimed parcels give way to new ones
+ * after FD_PARCEL_MAX, oldest first. */
+#define FD_PARCEL_MAX 256
+
+struct fd_parcel {
+  uint64_t token;
+  uint16_t file;
+  bool used;
+};
+
+static struct fd_parcel g_parcels[FD_PARCEL_MAX];
+static unsigned g_parcel_next;
+static uint64_t g_parcel_state;
+static spinlock_t g_parcel_lock = SPINLOCK_INIT;
+
+static uint64_t parcel_token(void) {
+  g_parcel_state += 0x9E3779B97F4A7C15ULL ^ tsc_read();
+  uint64_t z = g_parcel_state;
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+  z ^= z >> 31;
+  return z ? z : 1;
+}
+
+kret_t sys_fd_pass(ARGS) {
+  UNUSED_ARGS;
+  proc_t *p = proc_current();
+  if (a0 == FD_PASS_PARK) {
+    if (fd_get(a1) == NULL) return K_EBADCAP;
+    uint16_t file = p->group->fds[a1].file;
+    kfile_ref(file);
+    spin_lock(&g_parcel_lock);
+    struct fd_parcel *slot = &g_parcels[g_parcel_next++ % FD_PARCEL_MAX];
+    uint16_t evicted = slot->used ? slot->file : 0;
+    bool had = slot->used;
+    *slot = (struct fd_parcel){.token = parcel_token(), .file = file, .used = true};
+    uint64_t token = slot->token;
+    spin_unlock(&g_parcel_lock);
+    if (had) kfile_release(evicted);
+    return (kret_t)(token & 0x7FFFFFFFFFFFFFFFULL);
+  }
+  if (a0 == FD_PASS_CLAIM) {
+    int fd = fd_free_slot(0);
+    if (fd < 0) return K_ENOMEM;
+    spin_lock(&g_parcel_lock);
+    for (unsigned i = 0; i < FD_PARCEL_MAX; i++) {
+      struct fd_parcel *slot = &g_parcels[i];
+      if (slot->used && (slot->token & 0x7FFFFFFFFFFFFFFFULL) == a1) {
+        slot->used = false;
+        p->group->fds[fd] = (struct proc_fd){.used = true, .file = slot->file};
+        spin_unlock(&g_parcel_lock);
+        return fd;
+      }
+    }
+    spin_unlock(&g_parcel_lock);
+    return K_EINVAL;
+  }
+  return K_EINVAL;
+}
+
 kret_t sys_scheme_fd(ARGS) {
   UNUSED_ARGS;
   if (!scheme_owned_by(a0, proc_current()->group->pid)) return K_EPERM;
@@ -915,6 +993,15 @@ kret_t sys_fs_base(ARGS) {
   UNUSED_ARGS;
   if (a0 >= USER_SPACE_END) return K_EINVAL;
   proc_set_fs_base(a0);
+  return K_OK;
+}
+
+/* a0 = new GS base, or UINT64_MAX to read the current one */
+kret_t sys_gs_base(ARGS) {
+  UNUSED_ARGS;
+  if (a0 == UINT64_MAX) return (kret_t)proc_current()->gs_base;
+  if (a0 >= USER_SPACE_END) return K_EINVAL;
+  proc_set_gs_base(a0);
   return K_OK;
 }
 

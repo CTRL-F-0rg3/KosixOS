@@ -53,6 +53,8 @@ enum {
 	K_CRED_SET = 88,
 	K_GETPPID = 89,
 	K_FOREIGN_ENTRY = 90,
+	K_FD_PASS = 96,
+	K_GS_BASE = 97,
 };
 
 enum {
@@ -190,6 +192,19 @@ long __kosix_memfd_size(int fd);
 long __kosix_memfd_map(int fd, size_t length, long offset);
 int __kosix_memfd_unmap(void *address, size_t length);
 struct msghdr;
+#define UNIX_NAME_MARK 01000
+typedef struct sigaltstack stack_t;
+long __kosix_sigaltstack(const stack_t *ss, stack_t *old);
+long __kosix_fd_park(int fd);
+long __kosix_fd_claim(long token);
+int __kosix_is_pipe(int fd);
+long __kosix_unix_socket(int type);
+long __kosix_unix_bind(int fd, const struct sockaddr *sa, unsigned len);
+long __kosix_unix_connect(int fd, const struct sockaddr *sa, unsigned len);
+long __kosix_unix_listen(int fd);
+long __kosix_unix_accept(int fd, struct sockaddr *sa, unsigned *len, int flags);
+long __kosix_unix_sendmsg(int fd, const struct msghdr *msg, int flags);
+long __kosix_unix_recvmsg(int fd, struct msghdr *msg, int flags);
 void __kosix_packet_mark(int a, int b, long pipe);
 int __kosix_is_packet(int fd);
 void __kosix_packet_dup(int from, int to);

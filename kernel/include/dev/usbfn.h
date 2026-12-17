@@ -13,7 +13,7 @@
 
 #define USBFN_EPS 4
 #define USBFN_QUEUE 16 /* transfers in flight per endpoint */
-#define USBFN_CONFIGS 2
+#define USBFN_CONFIGS 4 /* an iPhone keeps its Ethernet in the 3rd or 4th */
 
 enum usbfn_type { USBFN_BULK = 2, USBFN_INTERRUPT = 3 };
 

@@ -1,0 +1,98 @@
+EGUI — interfejs w trybie natychmiastowym (egui + eframe)
+
+  egui na KosixOS to przebudowa biblioteki egui na vise. API jest to samo
+  co w egui 0.29 (ui.button, ui.horizontal, Window, ScrollArea, ComboBox,
+  TextEdit, Slider, Grid, menu...), więc kod pisany pod egui w większości
+  kompiluje się bez zmian. Różnice opisuje sekcja RÓŻNICE.
+
+  Źródła: /usr/src/kosix/egui i /usr/src/kosix/eframe.
+  Przykład: aplikacja „Demo egui” (egui-demo).
+
+NOWY PROGRAM
+  egui i eframe to zwykłe biblioteki Rust ze std (String, Vec, format!,
+  std::fs, std::time działają normalnie).
+
+  Cargo.toml:
+    [dependencies]
+    eframe = { path = "/usr/src/kosix/eframe" }
+
+  main.rs:
+    use eframe::egui;
+
+    struct Licznik { n: u32 }
+
+    impl eframe::App for Licznik {
+        fn update(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                if ui.button("Dodaj").clicked() { self.n += 1; }
+                ui.label(format!("{}", self.n));
+            });
+        }
+    }
+
+    fn main() -> eframe::Result {
+        let opts = eframe::NativeOptions {
+            viewport: eframe::ViewportBuilder::default()
+                .with_inner_size([400.0, 300.0]).with_title("Licznik"),
+            ..Default::default()
+        };
+        eframe::run_native("licznik", opts,
+            Box::new(|_cc| Ok(Box::new(Licznik { n: 0 }))))
+    }
+
+  Dla prostych narzędzi wystarczy eframe::run_simple_native(nazwa,
+  opcje, |ctx, frame| { ... }).
+
+  Budowanie w systemie:   cargo build --release
+                          (pierwszy raz potrzebna sieć: vise pobiera
+                          ab_glyph i libm z crates.io)
+  W repozytorium KosixOS: katalog userspace/std/<nazwa>, wpis w members
+  w userspace/std/Cargo.toml i kopiowanie w przepisie „std” w justfile;
+  „just img” lub „just iso” buduje go targetem x86_64-unknown-kosix.
+
+RÓŻNICE WZGLĘDEM EGUI
+  rysowanie     Kształty rysuje bezpośrednio vise (bez teselacji i GPU).
+                pixels_per_point wynosi zawsze 1.
+  motyw         Visuals::kosix(&Theme) bierze kolory, akcent, promienie
+                i animacje z motywu systemu. eframe śledzi zmiany motywu
+                na żywo (co 2 s), a przezroczystość okien według app_alpha.
+                Własny styl ustawisz przez ctx.set_visuals / set_style.
+  czcionki      Systemowe czcionki KosixOS (proporcjonalna i stała
+                szerokość, zwykła i pogrubiona). Brak kursywy: italics()
+                nic nie zmienia.
+  ikony         Ikony systemowe: egui::Icon, ui.icon(Icon::Folder),
+                ui.icon_button(Icon::Settings), Button::icon_and_text,
+                painter.icon(...).
+  przyciski     Button::primary() rysuje przycisk w kolorze akcentu.
+  kolory        Color32 przechowuje RGBA bez premnożenia alfy.
+  wymiary       Margin i CornerRadius (alias Rounding) są typu f32.
+                Stroke::new(szerokość: f32, kolor).
+                painter.rect_stroke nie przyjmuje StrokeKind (jak w 0.29).
+  menu          Kliknięcie przycisku w menu zamyka menu automatycznie;
+                ui.close_menu() nadal działa. Esc zamyka ostatni popup.
+  schowek       Kopiuj/wklej działa w obrębie jednego procesu.
+  Storage       eframe::Storage zapisuje napisy w pliku
+                ~/.config/kosix/eframe-<nazwa>.conf. eframe::get_value
+                i set_value działają dla typów z FromStr / Display
+                (bez serde).
+  linki         Hyperlink i ctx.open_url otwierają plasma-fox.
+  okna          Window::centered() otwiera okno na środku ekranu.
+  Enter         TextEdit jednowierszowy nie zjada Entera: wzorzec
+                lost_focus() && key_pressed(Key::Enter) działa jak w egui.
+
+DODATKI KOSIXOS
+  App::tick(ctx) i App::tick_interval()
+                eframe woła tick co podany czas także bez zdarzeń okna;
+                do pracy w tle (silnik, gniazdo). Nowa klatka:
+                ctx.request_repaint(); sprawdzenie: has_requested_repaint().
+  ctx.load_vise_texture(nazwa, vise::Image), TextureHandle::set_vise
+                tekstura z obrazu vise bez konwersji pikseli — dla klatek
+                zmieniających się często (strony WWW, wideo).
+  egui::vise    re-eksport biblioteki vise.
+
+CZEGO NIE MA
+  Wiele okien systemowych (viewports), wtyczek renderujących (wgpu,
+  glow), egui_extras, dostępności (AccessKit) i serde.
+
+ZOBACZ TEŻ
+  man programowanie, man vise, man wyglad

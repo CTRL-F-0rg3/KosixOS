@@ -140,7 +140,7 @@ impl Shell {
         let owners = self.desk.owners();
         self.launcher.identify(&owners, &self.catalog);
         let (launcher, catalog) = (&self.launcher, &self.catalog);
-        self.dock.sync(&self.desk.windows, |pid| launcher.app_of(pid).and_then(|id| catalog.find(&id).cloned()));
+        self.dock.sync(&self.desk.windows, &self.desk.icons, |pid| launcher.app_of(pid).and_then(|id| catalog.find(&id).cloned()));
         self.dirty = true;
     }
 

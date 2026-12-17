@@ -9,6 +9,7 @@ extern "C" {
 
 enum kx_syscall {
 	KX_SYS_GETPID = 3,
+	KX_SYS_GETTID = 4,
 	KX_SYS_SLEEP_NS = 5,
 	KX_SYS_TIME_NS = 6,
 	KX_SYS_EP_CREATE = 15,
@@ -47,6 +48,12 @@ static inline void kx_sleep_ms(uint64_t ms)
 static inline long kx_pid(void)
 {
 	return kx_syscall(KX_SYS_GETPID, 0, 0, 0, 0);
+}
+
+/* IPC messages carry the sending thread's id, not the process id. */
+static inline long kx_tid(void)
+{
+	return kx_syscall(KX_SYS_GETTID, 0, 0, 0, 0);
 }
 
 #ifdef __cplusplus

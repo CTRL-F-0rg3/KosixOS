@@ -1,3 +1,7 @@
+//! Immediate mode widgets drawn with vise: [`Ui`] (buttons, switches,
+//! sliders, text fields, lists), layout helpers, menus, the application
+//! grid and the system [`Icon`] set.
+
 #![no_std]
 
 extern crate alloc;

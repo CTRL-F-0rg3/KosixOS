@@ -6,7 +6,7 @@ use alloc::string::String;
 use core::cell::UnsafeCell;
 use core::fmt::Write;
 
-use rt::dev::{INPUT_BTN, INPUT_REL};
+use rt::dev::{INPUT_BTN, INPUT_GESTURE, INPUT_REL};
 
 pub struct Ring {
     lines: VecDeque<(u64, String)>,
@@ -126,6 +126,11 @@ pub fn input(kind: u8, code: u16, value: i32) {
         (INPUT_REL, 0) => "dx",
         (INPUT_REL, 1) => "dy",
         (INPUT_REL, 2) => "wheel",
+        (INPUT_REL, 3) => "hwheel",
+        (INPUT_GESTURE, 0) => "swipe-left",
+        (INPUT_GESTURE, 1) => "swipe-right",
+        (INPUT_GESTURE, 2) => "swipe-up",
+        (INPUT_GESTURE, 3) => "swipe-down",
         (INPUT_BTN, 0) => "left",
         (INPUT_BTN, 1) => "right",
         (INPUT_BTN, 2) => "middle",

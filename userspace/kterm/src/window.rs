@@ -60,7 +60,8 @@ fn key_event(k: &wire::Key) -> KeyEvent {
 }
 
 impl Window {
-    pub fn open(conn: &Conn, w: i32, h: i32) -> Option<Window> {
+    /// `command` runs through the shell instead of an interactive session.
+    pub fn open(conn: &Conn, w: i32, h: i32, command: Option<&str>) -> Option<Window> {
         let surface = conn.create(wire::ROLE_TOPLEVEL, w, h, (320, 200))?;
         conn.set_title(&surface, DEFAULT_TITLE);
         let renderer = Renderer::new(w as usize, h as usize, FONT_SIZE);
@@ -76,7 +77,7 @@ impl Window {
             changed: true,
             title: String::from(DEFAULT_TITLE),
         };
-        window.start_shell();
+        window.start_shell(command);
         Some(window)
     }
 
@@ -85,7 +86,7 @@ impl Window {
         self.changed = true;
     }
 
-    fn start_shell(&mut self) {
+    fn start_shell(&mut self, command: Option<&str>) {
         let (cols, rows) = self.renderer.grid();
         let Some(id) = pty::create(cols as u16, rows as u16) else {
             self.report("kterm: schemat pty jest niedostępny");
@@ -99,7 +100,11 @@ impl Window {
         };
         let env = shell_env();
         let env: Vec<&str> = env.iter().map(String::as_str).collect();
-        match pty::spawn(id, &image, &[path], &env) {
+        let args: Vec<&str> = match command {
+            Some(c) => alloc::vec![path, "-c", c],
+            None => alloc::vec![path],
+        };
+        match pty::spawn(id, &image, &args, &env) {
             Ok(_) => self.session = Some(id),
             Err(e) => {
                 pty::close(id);
@@ -155,7 +160,7 @@ impl Window {
             Some(id) => pty::input(id, data),
             None => {
                 self.screen.feed(b"\x1b[2J\x1b[H");
-                self.start_shell();
+                self.start_shell(None);
             }
         }
     }
