@@ -62,13 +62,30 @@ public final class Minecraft {
     }
 
     public static void main(String[] args) {
+        Minecraft launcher = null;
         try {
-            System.exit(new Minecraft().run(args));
+            launcher = new Minecraft();
+            System.exit(launcher.run(args));
         } catch (IOException e) {
             System.err.println("minecraft: " + e.getMessage());
+            if (launcher != null) {
+                launcher.logError(e);
+            }
             System.exit(1);
         } catch (InterruptedException e) {
             System.exit(130);
+        }
+    }
+
+    /** Started from the dock there is no terminal: keep the reason on disk. */
+    private void logError(IOException e) {
+        try {
+            Path log = game.resolve("logs").resolve("launcher.log");
+            Files.createDirectories(log.getParent());
+            Files.writeString(log, java.time.LocalDateTime.now() + " minecraft: " + e.getMessage() + "\n",
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+        } catch (IOException ignored) {
+            // nothing more to do without a writable home
         }
     }
 

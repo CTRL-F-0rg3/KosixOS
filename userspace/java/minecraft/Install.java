@@ -36,12 +36,12 @@ final class Install {
         try {
             manifest = manifest();
         } catch (IOException e) {
-            Path local = wanted.isEmpty() || wanted.equals("najnowsza") ? null : versions.resolve(wanted).resolve(wanted + ".json");
+            Path local = wanted.isEmpty() || wanted.equals("najnowsza") ? newestInstalled(versions) : versions.resolve(wanted).resolve(wanted + ".json");
             if (local != null && Files.isRegularFile(local)) {
-                System.out.println("brak sieci, używam pobranej wersji " + wanted);
+                System.out.println("brak sieci, używam pobranej wersji " + local.getFileName().toString().replace(".json", ""));
                 return complete(game, Json.parse(Files.readString(local)));
             }
-            throw e;
+            throw new IOException("brak sieci i brak pobranej wersji (" + e.getMessage() + ")");
         }
         String id = wanted.isEmpty() || wanted.equals("najnowsza") ? Json.string(Json.at(manifest, "latest", "release")) : wanted;
         Object entry = Json.list(Json.at(manifest, "versions")).stream()
@@ -51,6 +51,30 @@ final class Install {
         Path json = versions.resolve(id).resolve(id + ".json");
         Http.download(Json.string(Json.at(entry, "url")), json, Json.string(Json.at(entry, "sha1")));
         return complete(game, Json.parse(Files.readString(json)));
+    }
+
+    /** The installed version with the latest release time, for offline play. */
+    private static Path newestInstalled(Path versions) throws IOException {
+        if (!Files.isDirectory(versions)) {
+            return null;
+        }
+        Path best = null;
+        String bestTime = "";
+        try (var dirs = Files.list(versions)) {
+            for (Path dir : dirs.toList()) {
+                String id = dir.getFileName().toString();
+                Path json = dir.resolve(id + ".json");
+                if (!Files.isRegularFile(json) || !Files.isRegularFile(dir.resolve(id + ".jar"))) {
+                    continue;
+                }
+                String time = Json.string(Json.at(Json.parse(Files.readString(json)), "releaseTime"));
+                if (time != null && time.compareTo(bestTime) > 0) {
+                    best = json;
+                    bestTime = time;
+                }
+            }
+        }
+        return best;
     }
 
     private static Install complete(Path game, Object version) throws IOException {

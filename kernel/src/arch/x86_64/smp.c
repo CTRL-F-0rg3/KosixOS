@@ -71,6 +71,10 @@ static void poll_ipis(struct cpu *c) {
   }
 }
 
+/* A shootdown that timed out stays pending: any later trap on that CPU
+   flushes before it can run user code with the stale entries. */
+void smp_poll_ipis(void) { poll_ipis(this_cpu()); }
+
 void bkl_lock(void) {
   struct cpu *c = this_cpu();
   int32_t me = (int32_t)c->index;

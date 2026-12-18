@@ -1169,6 +1169,17 @@ kret_t sys_cred_set(ARGS) {
   return r == 0 ? K_OK : r == -1 ? K_EINVAL : K_EPERM;
 }
 
+/* a0 = capability bits for the next process this one spawns; only bits
+   the caller holds itself pass (a driver manager starting drivers). */
+kret_t sys_spawn_caps(ARGS) {
+  UNUSED_ARGS;
+  proc_t *me = proc_current()->group;
+  if (a0 & ~(uint64_t)me->caps) return K_EPERM;
+  me->spawn_caps = (uint32_t)a0;
+  me->spawn_caps_set = true;
+  return K_OK;
+}
+
 kret_t sys_getppid(ARGS) {
   UNUSED_ARGS;
   return proc_current()->group->parent;

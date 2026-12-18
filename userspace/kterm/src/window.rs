@@ -224,7 +224,7 @@ impl Window {
                 }
             }
             Pointer::Up { .. } => self.selecting = false,
-            Pointer::Scroll { dy, .. } => self.scroll_by(dy as isize * SCROLL_LINES),
+            Pointer::Scroll { dy, .. } => self.scroll_by(-dy as isize * SCROLL_LINES),
             _ => {}
         }
         Command::None

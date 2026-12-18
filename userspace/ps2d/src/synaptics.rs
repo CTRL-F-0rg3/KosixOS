@@ -1,7 +1,7 @@
 //! Synaptics touchpads on PS/2 in absolute mode with W mode: position,
 //! pressure and finger count (W = 0 two fingers, 1 three or more), so the
-//! shared gesture engine can scroll, swipe and tap. Without a W mode the
-//! pad still works with one finger.
+//! shared gesture engine can scroll, swipe and tap. Pads that cannot count
+//! fingers scroll with one finger moving along the right edge.
 
 use alloc::format;
 use alloc::string::String;
@@ -38,6 +38,10 @@ const Z_TOUCH: u8 = 25;
 // typical pad edges in Synaptics units
 const X_RANGE: i64 = 4000;
 const Y_RANGE: i64 = 3000;
+/// Right edge strip of a pad without multi-finger reports, and how far a
+/// finger there moves before it scrolls instead of pointing.
+const EDGE_X: i32 = 5100;
+const EDGE_START: i32 = 60;
 const BTN_RIGHT: u16 = 1;
 
 pub struct Synaptics {
@@ -47,6 +51,7 @@ pub struct Synaptics {
     len: usize,
     gestures: Gestures,
     right: bool,
+    edge: Option<(i32, bool)>,
 }
 
 /// Synaptics "special command": the argument goes out as four 2-bit
@@ -92,6 +97,7 @@ impl Synaptics {
             len: 0,
             gestures: Gestures::new(X_RANGE, Y_RANGE),
             right: false,
+            edge: None,
         })
     }
 
@@ -115,13 +121,16 @@ impl Synaptics {
         let y = ((b[3] as i32 & 0x20) << 7) | ((b[1] as i32 & 0xF0) << 4) | b[5] as i32;
         let z = b[2];
         let w = ((b[0] & 0x30) >> 2) | ((b[0] & 0x04) >> 1) | ((b[3] & 0x04) >> 2);
-        let fingers = match (z >= Z_TOUCH, w) {
+        let mut fingers = match (z >= Z_TOUCH, w) {
             (false, _) => 0,
             (true, 0) if self.multi_finger => 2,
             (true, 1) if self.multi_finger => 3,
             (true, 2) => return, // extended packet (pass-through or second finger), not used
             _ => 1,
         };
+        if !self.multi_finger {
+            fingers = self.edge_scroll(fingers, x, y);
+        }
         // Synaptics y grows upwards
         let contacts: Vec<Contact> = (0..fingers).map(|id| Contact { id, x, y: -y }).collect();
         let left = b[0] & 0x01 != 0 || (b[0] ^ b[3]) & 0x01 != 0;
@@ -133,5 +142,20 @@ impl Synaptics {
         self.gestures.frame(&contacts, left, time::now_ms(), &mut |kind, code, value| {
             hw::input_push(kind, code, value);
         });
+    }
+
+    /// A touch that starts on the right edge and moves along it is
+    /// reported as two fingers, which the gesture engine scrolls with.
+    fn edge_scroll(&mut self, fingers: i32, x: i32, y: i32) -> i32 {
+        if fingers != 1 {
+            self.edge = None;
+            return fingers;
+        }
+        let (start, scrolling) = self.edge.get_or_insert((if x >= EDGE_X { y } else { i32::MIN }, false));
+        if *start != i32::MIN && (*scrolling || (y - *start).abs() >= EDGE_START) {
+            *scrolling = true;
+            return 2;
+        }
+        1
     }
 }

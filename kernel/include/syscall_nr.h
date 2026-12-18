@@ -107,6 +107,7 @@ enum syscall_nr {
     SYS_PKT_RECV,
     SYS_FD_PASS,
     SYS_GS_BASE,
+    SYS_SPAWN_CAPS,
 
     SYS_COUNT,
 };

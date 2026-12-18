@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include "ipc.h"
 #include "sched.h"
+#include "arch.h"
 #include "trapframe.h"
 
 #define PROC_MAX 256
@@ -63,7 +64,7 @@ struct spawn_args {
 };
 
 typedef struct proc {
-  uint8_t fpu[512] __attribute__((aligned(16)));
+  uint8_t fpu[FPU_STATE_MAX] __attribute__((aligned(64)));
   int pid;
   enum proc_state state;
   char name[16];
@@ -103,6 +104,8 @@ typedef struct proc {
   struct cred cred;
   struct cred spawn_cred;
   bool spawn_cred_set;
+  uint32_t spawn_caps; /* for the next spawn, a subset of caps */
+  bool spawn_caps_set;
   uint64_t started;
   uint32_t sreq;
   bool sdone;

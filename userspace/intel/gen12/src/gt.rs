@@ -377,7 +377,7 @@ impl Gt {
             unsafe { core::ptr::write_volatile((self.ring.virt + self.ring_tail) as *mut u32, c) };
             self.ring_tail += 4;
         }
-        if self.ring_tail % 8 != 0 {
+        if !self.ring_tail.is_multiple_of(8) {
             unsafe { core::ptr::write_volatile((self.ring.virt + self.ring_tail) as *mut u32, MI_NOOP) };
             self.ring_tail += 4;
         }

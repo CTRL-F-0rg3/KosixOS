@@ -35,11 +35,18 @@ use_kosix_libc() {
 	done
 }
 
+# Proc-macros are shared libraries linked with -lc -lgcc_s; rust-lld only
+# searches the rustlib directory, so point it at the system libraries.
+link_shared_libs() {
+	printf 'INPUT(/usr/lib/libc.so)\n' > "$RUSTLIB/lib/libc.so"
+	printf 'INPUT(/usr/lib/libgcc_s.so.1)\n' > "$RUSTLIB/lib/libgcc_s.so"
+}
+
 write_cargo_config() {
 	install -Dm644 /dev/stdin "$STAGE/.cargo/config.toml" <<CONFIG
 [target.$HOST]
 linker = "/usr/lib/rustlib/$HOST/bin/rust-lld"
-rustflags = ["-C", "linker-flavor=ld.lld", "-C", "relocation-model=static"]
+rustflags = ["-C", "linker-flavor=ld.lld"]
 
 CONFIG
 }
@@ -55,5 +62,6 @@ build() {
 	rm -rf "$STAGE/usr/share/doc" "$STAGE/usr/share/man" "$STAGE/usr/share/zsh" "$STAGE/usr/etc"
 	build_libgcc_s "$RUSTLIB/lib/self-contained/libunwind.a"
 	use_kosix_libc
+	link_shared_libs
 	write_cargo_config
 }

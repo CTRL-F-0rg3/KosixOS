@@ -11,7 +11,7 @@ version := "dev"
 build := "0"
 iso_root := build_dir + "/iso_root"
 kernel_elf := build_dir + "/kosixos.elf"
-modules := "vgpu loom greeter authd piped ttyd fsd sysd displayd ps2d seriald netd btd intel-gpu amd-gpu i2chidd soundd"
+modules := "vgpu loom greeter authd piped ttyd fsd sysd displayd ps2d seriald netd btd"
 rootfs := "../rootfs"
 stage := build_dir + "/root"
 

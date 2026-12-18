@@ -395,7 +395,8 @@ pub enum Pointer {
     Move { x: i32, y: i32, held: bool },
     Down { x: i32, y: i32, button: u8, double: bool },
     Up { x: i32, y: i32, button: u8 },
-    /// Wheel steps; dx is horizontal (two-finger swipe sideways).
+    /// Wheel steps, positive towards the end: dy > 0 scrolls down, dx > 0
+    /// scrolls right (two-finger swipe sideways).
     Scroll { x: i32, y: i32, dy: i32, dx: i32 },
     Leave,
     Relative { dx: i32, dy: i32 },

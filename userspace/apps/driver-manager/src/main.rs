@@ -132,6 +132,17 @@ fn class_name(d: &Device) -> &'static str {
     }
 }
 
+/// Which of the Intel GPU drivers takes the device (see /etc/sys/drivers.conf).
+fn intel_driver(id: u16) -> &'static str {
+    match id >> 8 {
+        0x0A if id >= 0x0A30 => "intel-gen9",
+        0x00 | 0x01 | 0x04 | 0x0A | 0x0C | 0x0D | 0x0F => "intel-gen7",
+        0x9A | 0x4C | 0x46 | 0xA7 => "intel-gen12",
+        0x49 | 0x56 | 0xE2 => "intel-arc",
+        _ => "intel-gen9",
+    }
+}
+
 fn support(d: &Device) -> Support {
     if let Some(u) = &d.usb {
         return match u.driver.as_str() {
@@ -147,7 +158,7 @@ fn support(d: &Device) -> Support {
         (0x02, 0x00, 0x8086, 0x1533 | 0x1539 | 0x15F2 | 0x15F3 | 0x125B | 0x125C) => Support::Missing,
         (0x02, 0x00, 0x8086, _) | (0x02, 0x00, 0x10EC, 0x8161 | 0x8168 | 0x8169 | 0x8136 | 0x8139) | (0x02, 0x00, 0x1AF4, _) => Support::Daemon("netd"),
         (0x02, _, _, _) => Support::Missing,
-        (0x03, _, 0x8086, _) => Support::Daemon("intel-gpu"),
+        (0x03, _, 0x8086, id) => Support::Daemon(intel_driver(id)),
         (0x03, _, 0x1002, _) => Support::Daemon("amd-gpu"),
         (0x03, _, 0x1AF4, _) => Support::Daemon("vgpu"),
         (0x03, _, _, _) => Support::Daemon("displayd"),
@@ -255,7 +266,7 @@ impl App for Manager {
             ui.label(list, "Brak danych o urządzeniach (sys:/devices jest niedostępny).");
             return Control::Continue;
         }
-        self.scroll = (self.scroll - ui.input.scroll * 40).clamp(0, (self.devices.len() as i32 * ROW - list.h).max(0));
+        self.scroll = (self.scroll + ui.input.scroll * 40).clamp(0, (self.devices.len() as i32 * ROW - list.h).max(0));
         let clip = ui.canvas.push_clip(list);
         for (i, d) in self.devices.iter().enumerate() {
             let r = Rect::new(list.x, list.y + i as i32 * ROW - self.scroll, list.w, ROW - 6);

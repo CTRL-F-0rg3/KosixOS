@@ -7,7 +7,7 @@ pub const OP_PRESENT: u64 = 3;
 pub const OP_OK: u64 = 0;
 pub const OP_ERR: u64 = 1;
 
-/// Hardware accelerated present, offered by a GPU driver (intel-gpu) to
+/// Hardware accelerated present, offered by a GPU driver (intel-gen7, intel-gen12) to
 /// the display server. regs: [shm id, shm length, buffer width in pixels,
 /// x | y << 32, w | h << 32]; the rectangle is copied from the shared
 /// buffer to the same place on every active scanout.
