@@ -13,7 +13,7 @@ KosixOS jest systemem z **mikrojądrem** dla x86_64 (UEFI i BIOS), z planowanym 
       │  open/read/write na schematach         │  protokół wire
       ▼                                        ▼
   usługi:  fsd  sysd  netd  soundd  authd  piped  ttyd     loom (kompozytor)
-           btd  i2chidd  ps2d  seriald  displayd           vgpu  intel-gpu  amd-gpu
+           btd  i2chidd  ps2d  seriald  displayd           vgpu  intel-*  amd-gpu
       │  wywołania systemowe (syscall)
       ▼
   jądro:   pamięć · procesy i wątki · planista · IPC · schematy · uprawnienia
@@ -44,9 +44,10 @@ KosixOS jest systemem z **mikrojądrem** dla x86_64 (UEFI i BIOS), z planowanym 
 | `sysd` | `power,dev` | `sys:` (informacje, zasilanie, nazwa hosta, USB) |
 | `authd` | brak | `auth:` (hasła, konta, podnoszenie uprawnień) |
 | `piped` | brak | `pipe:` (potoki, gniazda Unix) |
-| `ps2d`, `i2chidd`, `seriald` | `dev` | klawiatura/mysz PS/2, gładzik I²C, porty COM |
-| `displayd`, `intel-gpu`, `amd-gpu` | `dev` | wyjścia obrazu i akceleracja |
-| `netd`, `btd`, `soundd` | `dev` | sieć, Bluetooth, dźwięk |
+| `ps2d`, `seriald` | `dev` | klawiatura/mysz PS/2, porty COM |
+| `displayd` | `dev` | wyjścia obrazu |
+| `intel-gen7`, `intel-gen9`, `intel-gen12`, `intel-arc`, `amd-gpu`, `soundd`, `i2chidd` | `dev` | uruchamiane przez `sysd` tylko przy obecnym sprzęcie (`/etc/sys/drivers.conf`, stan w `sys:/drivers`) |
+| `netd`, `btd` | `dev` | sieć, Bluetooth |
 | `vgpu` | `fb` | bufor ramki dla kompozytora |
 | `loom` | `input` | kompozytor okien |
 | `greeter`, `ttyd` | brak / `input` | sesja i terminale tekstowe |
@@ -220,7 +221,7 @@ Dodatkowe mechanizmy:
 | `i2c:` | `i2chidd` | `status`, `log`, `devices`, `hid`, `events`, `ctl`… |
 | `display:` | `displayd` | wyjścia obrazu |
 | `serial:` | `seriald` | `ttyS1`–`ttyS3`, `status` |
-| `intelgpu:`, `amdgpu:` | sterowniki GPU | stan i diagnostyka |
+| `intelgpu:`, `intelarc:`, `amdgpu:` | sterowniki GPU | stan i diagnostyka |
 
 ## Systemy plików
 
@@ -253,7 +254,7 @@ Uprawnienia sprzętowe (`CAP_*`) są osobne od użytkowników: ma je tylko proce
 # Grafika i okna
 
 ```text
-  aplikacja ──wire──▶ loom ──vgpu──▶ bufor ramki / intel-gpu (gpu-accel) ──▶ ekran
+  aplikacja ──wire──▶ loom ──vgpu──▶ bufor ramki / intel-gen7/gen12 (gpu-accel) ──▶ ekran
    (Surface w shm)     kompozycja,     displayd: tryby, EDID, wyjścia
                        dekoracje, szkło
 ```

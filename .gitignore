@@ -3,6 +3,7 @@
 *.a
 *.elf
 *.bin
+!boot/usr/share/limine/*.bin
 *.img
 *.rom
 *.map

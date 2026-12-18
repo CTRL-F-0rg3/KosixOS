@@ -82,8 +82,10 @@ impl Input {
                     self.moved(0, dy)
                 }
                 code => {
-                    let v = if self.natural { ev.value } else { -ev.value };
-                    let (dy, dx) = if code == AXIS_HWHEEL { (0, v) } else { (v, 0) };
+                    // devices report wheel up and pan right as positive,
+                    // clients get dy > 0 and dx > 0 as "towards the end"
+                    let v = if self.natural { -ev.value } else { ev.value };
+                    let (dy, dx) = if code == AXIS_HWHEEL { (0, v) } else { (-v, 0) };
                     self.events.push(Event::Scroll { dy, dx })
                 }
             },

@@ -10,7 +10,7 @@ KosixOS has two kinds of drivers:
 
 | Kind | Where | Examples | When |
 |---|---|---|---|
-| **user space daemon** | `userspace/<name>`, Rust `no_std` + `rt` | `netd` (e1000, rtl8169), `soundd` (HDA), `i2chidd` (touchpad), `ps2d`, `seriald`, `intel-gpu`, `amd-gpu`, `displayd`, `btd` | by default: a crash does not bring the system down, and the code is easier to test |
+| **user space daemon** | `userspace/<name>`, Rust `no_std` + `rt` | `netd` (e1000, rtl8169), `soundd` (HDA), `i2chidd` (touchpad), `ps2d`, `seriald`, `intel-gen7/9/12`, `intel-arc`, `amd-gpu`, `displayd`, `btd` | by default: a crash does not bring the system down, and the code is easier to test |
 | **kernel driver** | `kernel/src/dev`, C (or Zig) | xHCI and USB, NVMe, AHCI, SDHCI, `usbnet`, `btusb`, ACPI, PCI | when throughput and latency matter (disks, USB) or the device is needed before the daemons start |
 
 The rule: if a driver can be written as a daemon, it is written as a daemon. The kernel keeps only what it must.
@@ -299,7 +299,13 @@ Precision touchpads use the shared [gesture](api:system/gesture/index.html) crat
 
 ## Graphics
 
-GPU drivers (`intel-gpu`, `amd-gpu`) use the [display](api:system/display/index.html) crate (EDID, DisplayID, CEA-861, DisplayPort, HDMI, InfoFrames) to choose modes. The `vgpu` server exposes the framebuffer through the `vgpu` endpoint (`rt::gpu::GpuClient`), and an accelerated driver can register the `gpu-accel` endpoint and handle `OP_ACCEL_BLIT`: copying a rectangle from a shared buffer to every active output.
+GPU drivers (`intel-gen7`, `intel-gen9`, `intel-gen12`, `intel-arc`, `amd-gpu`) use the [display](api:system/display/index.html) crate (EDID, DisplayID, CEA-861, DisplayPort, HDMI, InfoFrames) to choose modes. The `vgpu` server exposes the framebuffer through the `vgpu` endpoint (`rt::gpu::GpuClient`), and an accelerated driver can register the `gpu-accel` endpoint and handle `OP_ACCEL_BLIT`: copying a rectangle from a shared buffer to every active output.
+
+### Loading on demand
+
+Hardware drivers are not Limine modules. They live in `/usr/lib/drivers/`; once the file system is up, `sysd` reads `/etc/sys/drivers.conf` and starts only those with a matching PCI device. A rule line is `name caps patterns…`; a pattern `vvvv:dddd` (`?` is any digit, `*` any ID) may carry a class `/cc` or `/ccss`, and `always` starts the driver unconditionally. The driver gets the matched devices as `bb:ss.f` arguments and only the listed caps (`rt::proc::spawn_with_caps`). State: `cat sys:/drivers`.
+
+Intel cards are handled by separate projects in `userspace/intel/`: `gen7` (Ironlake – Haswell, Bay Trail; BCS blitter on Sandy/Ivy Bridge and Haswell), `gen9` (Broadwell – Ice Lake), `gen12` (Tiger – Raptor Lake, execlist blitter) and `arc` (DG1, Arc A, Arc B). Shared code (platform table, GMBUS, AUX, planes, report server) is in `intel/gfx`.
 
 ## Disks and packet devices from the kernel
 

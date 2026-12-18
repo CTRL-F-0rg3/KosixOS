@@ -177,11 +177,13 @@ impl Gestures {
                 }
             }
             if let Some(horizontal) = self.scroll_axis {
-                let (acc, axis) = if horizontal { (&mut self.acc_scroll.0, AXIS_HWHEEL) } else { (&mut self.acc_scroll.1, AXIS_WHEEL) };
+                // wheel up and pan right are positive, so fingers moving down
+                // scroll up while fingers moving right scroll left
+                let (acc, axis, sign) = if horizontal { (&mut self.acc_scroll.0, AXIS_HWHEEL, -1) } else { (&mut self.acc_scroll.1, AXIS_WHEEL, 1) };
                 let ticks = *acc / step;
                 if ticks != 0 {
                     *acc -= ticks * step;
-                    emit(INPUT_REL, axis, ticks as i32);
+                    emit(INPUT_REL, axis, sign * ticks as i32);
                 }
             }
         }

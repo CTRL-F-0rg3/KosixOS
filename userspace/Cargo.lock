@@ -231,7 +231,43 @@ dependencies = [
 ]
 
 [[package]]
-name = "intel-gpu"
+name = "intel-arc"
+version = "0.1.0"
+dependencies = [
+ "display",
+ "intel-gfx",
+ "rt",
+]
+
+[[package]]
+name = "intel-gen12"
+version = "0.1.0"
+dependencies = [
+ "display",
+ "intel-gfx",
+ "rt",
+]
+
+[[package]]
+name = "intel-gen7"
+version = "0.1.0"
+dependencies = [
+ "display",
+ "intel-gfx",
+ "rt",
+]
+
+[[package]]
+name = "intel-gen9"
+version = "0.1.0"
+dependencies = [
+ "display",
+ "intel-gfx",
+ "rt",
+]
+
+[[package]]
+name = "intel-gfx"
 version = "0.1.0"
 dependencies = [
  "display",
@@ -361,6 +397,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
 dependencies = [
  "ttf-parser",
+]
+
+[[package]]
+name = "pcspkr"
+version = "0.1.0"
+dependencies = [
+ "rt",
 ]
 
 [[package]]

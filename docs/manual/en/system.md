@@ -13,7 +13,7 @@ KosixOS is a **microkernel** system for x86_64 (UEFI and BIOS), with ARM64 and R
       │  open/read/write on schemes            │  wire protocol
       ▼                                        ▼
   services:  fsd  sysd  netd  soundd  authd  piped  ttyd     loom (compositor)
-             btd  i2chidd  ps2d  seriald  displayd           vgpu  intel-gpu  amd-gpu
+             btd  i2chidd  ps2d  seriald  displayd           vgpu  intel-*  amd-gpu
       │  system calls (syscall)
       ▼
   kernel:  memory · processes and threads · scheduler · IPC · schemes · capabilities
@@ -44,9 +44,10 @@ KosixOS is a **microkernel** system for x86_64 (UEFI and BIOS), with ARM64 and R
 | `sysd` | `power,dev` | `sys:` (information, power, host name, USB) |
 | `authd` | none | `auth:` (passwords, accounts, privilege elevation) |
 | `piped` | none | `pipe:` (pipes, Unix sockets) |
-| `ps2d`, `i2chidd`, `seriald` | `dev` | PS/2 keyboard and mouse, I²C touchpad, COM ports |
-| `displayd`, `intel-gpu`, `amd-gpu` | `dev` | display outputs and acceleration |
-| `netd`, `btd`, `soundd` | `dev` | networking, Bluetooth, sound |
+| `ps2d`, `seriald` | `dev` | PS/2 keyboard and mouse, COM ports |
+| `displayd` | `dev` | display outputs |
+| `intel-gen7`, `intel-gen9`, `intel-gen12`, `intel-arc`, `amd-gpu`, `soundd`, `i2chidd` | `dev` | started by `sysd` only when their hardware is present (`/etc/sys/drivers.conf`, state in `sys:/drivers`) |
+| `netd`, `btd` | `dev` | networking, Bluetooth |
 | `vgpu` | `fb` | framebuffer for the compositor |
 | `loom` | `input` | window compositor |
 | `greeter`, `ttyd` | none / `input` | session and text terminals |
@@ -220,7 +221,7 @@ Additional mechanisms:
 | `i2c:` | `i2chidd` | `status`, `log`, `devices`, `hid`, `events`, `ctl`… |
 | `display:` | `displayd` | display outputs |
 | `serial:` | `seriald` | `ttyS1`–`ttyS3`, `status` |
-| `intelgpu:`, `amdgpu:` | GPU drivers | state and diagnostics |
+| `intelgpu:`, `intelarc:`, `amdgpu:` | GPU drivers | state and diagnostics |
 
 ## File systems
 
@@ -253,7 +254,7 @@ Hardware capabilities (`CAP_*`) are separate from users: only a process started 
 # Graphics and windows
 
 ```text
-  application ──wire──▶ loom ──vgpu──▶ framebuffer / intel-gpu (gpu-accel) ──▶ screen
+  application ──wire──▶ loom ──vgpu──▶ framebuffer / intel-gen7/gen12 (gpu-accel) ──▶ screen
    (Surface in shm)      composition,    displayd: modes, EDID, outputs
                          decorations, glass
 ```

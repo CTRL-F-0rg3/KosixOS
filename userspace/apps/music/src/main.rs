@@ -201,7 +201,7 @@ impl Player {
             return;
         }
         let height = self.songs.len() as i32 * ROW;
-        self.scroll = (self.scroll - ui.input.scroll * 40).clamp(0, (height - list.h).max(0));
+        self.scroll = (self.scroll + ui.input.scroll * 40).clamp(0, (height - list.h).max(0));
         let clip = ui.canvas.push_clip(list);
         let mut clicked = None;
         for (i, song) in self.songs.iter().enumerate() {

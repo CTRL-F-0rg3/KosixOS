@@ -212,7 +212,7 @@ impl Ide {
         ui.canvas.fill_rect(area, p.surface);
         ui.text(Rect::new(area.x + 12, area.y + 8, area.w - 24, 22), &self.root.clone(), 12, Weight::Bold, p.text_dim, Align::Left);
         let list = Rect::new(area.x, area.y + 36, area.w, area.h - 36);
-        self.tree_scroll = (self.tree_scroll - ui.input.scroll * LINE_H * 3).clamp(0, (self.tree.len() as i32 * 26 - list.h).max(0));
+        self.tree_scroll = (self.tree_scroll + ui.input.scroll * LINE_H * 3).clamp(0, (self.tree.len() as i32 * 26 - list.h).max(0));
         let clip = ui.canvas.push_clip(list);
         let mut clicked = None;
         for (i, node) in self.tree.iter().enumerate() {
@@ -302,7 +302,7 @@ impl Ide {
             ui.set_cursor(sys_app::wire::CURSOR_TEXT);
         }
         let rows = (area.h / LINE_H).max(1);
-        file.scroll = (file.scroll - ui.input.scroll * 3).clamp(0, (file.lines.len() as i32 - 1).max(0));
+        file.scroll = (file.scroll + ui.input.scroll * 3).clamp(0, (file.lines.len() as i32 - 1).max(0));
         if ui.is_focused(id("editor")) {
             for key in frame.keys {
                 file.key(key, key.mods & MOD_SHIFT != 0);

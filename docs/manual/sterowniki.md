@@ -10,7 +10,7 @@ KosixOS ma dwa rodzaje sterowników:
 
 | Rodzaj | Gdzie | Przykłady | Kiedy |
 |---|---|---|---|
-| **demon w przestrzeni użytkownika** | `userspace/<nazwa>`, Rust `no_std` + `rt` | `netd` (e1000, rtl8169), `soundd` (HDA), `i2chidd` (gładzik), `ps2d`, `seriald`, `intel-gpu`, `amd-gpu`, `displayd`, `btd` | domyślnie: awaria nie kładzie systemu, kod jest prostszy do testowania |
+| **demon w przestrzeni użytkownika** | `userspace/<nazwa>`, Rust `no_std` + `rt` | `netd` (e1000, rtl8169), `soundd` (HDA), `i2chidd` (gładzik), `ps2d`, `seriald`, `intel-gen7/9/12`, `intel-arc`, `amd-gpu`, `displayd`, `btd` | domyślnie: awaria nie kładzie systemu, kod jest prostszy do testowania |
 | **sterownik w jądrze** | `kernel/src/dev`, C (lub Zig) | xHCI i USB, NVMe, AHCI, SDHCI, `usbnet`, `btusb`, ACPI, PCI | gdy liczy się przepustowość i opóźnienia (dyski, USB) albo urządzenie jest potrzebne przed startem demonów |
 
 Zasada: jeśli sterownik da się napisać jako demon, piszemy go jako demon. Jądro trzyma tylko to, co musi.
@@ -299,7 +299,13 @@ Gładziki precyzyjne korzystają ze wspólnego crate'a [gesture](api:system/gest
 
 ## Grafika
 
-Sterowniki GPU (`intel-gpu`, `amd-gpu`) korzystają z crate'a [display](api:system/display/index.html) (EDID, DisplayID, CEA-861, DisplayPort, HDMI, InfoFrame) do wyboru trybów. Serwer `vgpu` udostępnia bufor ramki przez punkt końcowy `vgpu` (`rt::gpu::GpuClient`), a sterownik z akceleracją może zarejestrować punkt końcowy `gpu-accel` i obsługiwać `OP_ACCEL_BLIT`: kopiowanie prostokąta z bufora współdzielonego na wszystkie aktywne wyjścia.
+Sterowniki GPU (`intel-gen7`, `intel-gen9`, `intel-gen12`, `intel-arc`, `amd-gpu`) korzystają z crate'a [display](api:system/display/index.html) (EDID, DisplayID, CEA-861, DisplayPort, HDMI, InfoFrame) do wyboru trybów. Serwer `vgpu` udostępnia bufor ramki przez punkt końcowy `vgpu` (`rt::gpu::GpuClient`), a sterownik z akceleracją może zarejestrować punkt końcowy `gpu-accel` i obsługiwać `OP_ACCEL_BLIT`: kopiowanie prostokąta z bufora współdzielonego na wszystkie aktywne wyjścia.
+
+### Ładowanie na żądanie
+
+Sterowniki sprzętowe nie są modułami Limine. Leżą w `/usr/lib/drivers/`, a `sysd` po zamontowaniu systemu plików czyta `/etc/sys/drivers.conf` i uruchamia tylko te, dla których jest urządzenie PCI. Wiersz reguły to `nazwa uprawnienia wzorce…`; wzorzec `vvvv:dddd` (`?` to dowolna cyfra, `*` dowolny ID) może mieć klasę `/cc` lub `/ccss`, a `always` uruchamia sterownik zawsze. Sterownik dostaje dopasowane urządzenia jako argumenty `bb:ss.f` i tylko podane uprawnienia (`rt::proc::spawn_with_caps`). Stan: `cat sys:/drivers`.
+
+Karty Intela obsługują osobne projekty w `userspace/intel/`: `gen7` (Ironlake – Haswell, Bay Trail; blitter BCS na Sandy/Ivy Bridge i Haswell), `gen9` (Broadwell – Ice Lake), `gen12` (Tiger – Raptor Lake, blitter z execlistami) i `arc` (DG1, Arc A, Arc B). Wspólny kod (tabela platform, GMBUS, AUX, płaszczyzny, serwer raportu) jest w `intel/gfx`.
 
 ## Dyski i urządzenia pakietowe z jądra
 

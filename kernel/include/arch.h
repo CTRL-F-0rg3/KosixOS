@@ -19,7 +19,8 @@
 #define VEC_MSI_COUNT 16
 #define VEC_YIELD 0x81
 #define VEC_SPURIOUS 0xFF
-#define FPU_STATE_SIZE 512
+/* Room for x87/SSE + AVX + AVX-512 in the standard XSAVE layout. */
+#define FPU_STATE_MAX 3072
 
 void gdt_init(void);
 void gdt_init_cpu(unsigned index);
@@ -70,6 +71,8 @@ void fpu_cpu_init(void);
 void fpu_reset(uint8_t *state);
 void fpu_save(uint8_t *state);
 void fpu_restore(const uint8_t *state);
+void fpu_sanitize(uint8_t *state);
+uint32_t fpu_state_size(void);
 
 struct trapframe *trap_dispatch(struct trapframe *tf);
 void syscall_dispatch(struct trapframe *tf);

@@ -12,7 +12,8 @@ build_dir := "build"
 obj_dir := build_dir + "/obj"
 kernel_elf := build_dir + "/kosixos.elf"
 user_target := "userspace/target/x86_64-unknown-none/release"
-drivers := "displayd ps2d seriald netd btd intel-gpu amd-gpu i2chidd soundd"
+drivers := "displayd ps2d seriald netd btd"
+hw_drivers := "intel-gen7 intel-gen9 intel-gen12 intel-arc amd-gpu i2chidd soundd"
 qemu_devices := "-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-tablet,bus=xhci.0"
 qemu := "qemu-system-x86_64 -M q35 -m 7G -drive format=raw,file=" + build_dir + "/kosixos.img -serial stdio " + qemu_devices
 logo_svg := "kosix-logo-flat.svg"
@@ -88,6 +89,9 @@ user:
     cp {{user_target}}/fsd {{build_dir}}/fsd.elf
     cp {{user_target}}/sysd {{build_dir}}/sysd.elf
     for d in {{drivers}}; do cp {{user_target}}/$d {{build_dir}}/$d.elf; done
+    mkdir -p {{build_dir}}/root/usr/lib/drivers
+    for d in {{hw_drivers}}; do cp {{user_target}}/$d {{build_dir}}/root/usr/lib/drivers/$d; done
+    rm -f {{build_dir}}/intel-gpu.elf {{build_dir}}/amd-gpu.elf {{build_dir}}/i2chidd.elf {{build_dir}}/soundd.elf
     mkdir -p {{build_dir}}/root/bin
     cp {{user_target}}/kosh {{build_dir}}/root/bin/kosh
     cp {{user_target}}/kosh {{build_dir}}/root/bin/sh

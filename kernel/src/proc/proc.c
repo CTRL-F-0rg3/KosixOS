@@ -315,6 +315,10 @@ int proc_spawn_user(const char *name, const void *image, size_t size, const stru
   if (p == NULL) return -1;
   p->cred = parent->spawn_cred_set ? parent->spawn_cred : parent->cred;
   parent->spawn_cred_set = false;
+  if (parent->spawn_caps_set) {
+    p->caps = parent->spawn_caps;
+    parent->spawn_caps_set = false;
+  }
   uint64_t sp = setup_stack(p->space, args, &info, &p->cred);
   if (sp == 0) {
     vmm_space_destroy(p->space);

@@ -70,6 +70,7 @@ SYSCALL(sys_pkt_send);
 SYSCALL(sys_pkt_recv);
 SYSCALL(sys_fd_pass);
 SYSCALL(sys_gs_base);
+SYSCALL(sys_spawn_caps);
 SYSCALL(sys_pci_cfg);
 SYSCALL(sys_dev_map);
 SYSCALL(sys_pio);
@@ -166,6 +167,7 @@ static sys_fn table[SYS_COUNT] = {
     [SYS_PKT_RECV] = sys_pkt_recv,
     [SYS_FD_PASS] = sys_fd_pass,
     [SYS_GS_BASE] = sys_gs_base,
+    [SYS_SPAWN_CAPS] = sys_spawn_caps,
     [SYS_PCI_CFG] = sys_pci_cfg,
     [SYS_DEV_MAP] = sys_dev_map,
     [SYS_PIO] = sys_pio,
