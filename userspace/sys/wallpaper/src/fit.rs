@@ -11,6 +11,18 @@ pub enum Fit {
 }
 
 impl Fit {
+    pub const ALL: [Fit; 5] = [Fit::Fill, Fit::Fit, Fit::Stretch, Fit::Center, Fit::Tile];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Fit::Fill => "fill",
+            Fit::Fit => "fit",
+            Fit::Stretch => "stretch",
+            Fit::Center => "center",
+            Fit::Tile => "tile",
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Fit> {
         Some(match s {
             "fill" => Fit::Fill,

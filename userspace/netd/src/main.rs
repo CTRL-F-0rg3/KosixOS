@@ -9,6 +9,7 @@ mod iface;
 mod nic;
 mod rtl8169;
 mod socket;
+mod usbnet;
 
 use alloc::format;
 use alloc::string::String;
@@ -38,6 +39,8 @@ const MAX_IDLE_MS: u64 = 1000;
 /// poll their sockets in a loop must not starve packet processing.
 const REQUESTS_PER_ROUND: usize = 32;
 const NONBLOCK: u8 = 1;
+/// How often USB network adapters are looked for (they come and go).
+const USB_SCAN_MS: u64 = 1000;
 
 /// `net:` scheme
 ///   net:/interfaces       one line per interface
@@ -75,6 +78,8 @@ struct Net {
     ports: Ports,
     accepted: Vec<(u32, Socket)>,
     next_token: u32,
+    usb_seen: Vec<usize>,
+    next_usb_scan: u64,
 }
 
 fn reply(request: u64, result: Result<usize>, data: &[u8]) {
@@ -324,10 +329,37 @@ impl Net {
 
     fn poll_ifaces(&mut self) -> bool {
         let mut busy = false;
+        let mut lost = false;
         for i in &mut self.ifaces {
             busy |= i.poll();
+            lost |= core::mem::take(&mut i.lost_link);
+        }
+        if lost {
+            self.ifaces.iter_mut().for_each(Iface::rewrite_resolv);
         }
         busy
+    }
+
+    /// Adds an interface for each newly plugged USB network adapter. One
+    /// that is unplugged keeps its interface (sockets refer to interfaces
+    /// by position) with the link down; plugging it again adds a new one.
+    fn scan_usb(&mut self) {
+        let now = rt::time::now_ms();
+        if now < self.next_usb_scan {
+            return;
+        }
+        self.next_usb_scan = now + USB_SCAN_MS;
+        for dev in hw::pkt_devices() {
+            if dev.kind() != hw::PktKind::Ethernet || !dev.present() || self.usb_seen.contains(&dev.handle()) {
+                continue;
+            }
+            self.usb_seen.push(dev.handle());
+            let name = format!("usb{}", self.ifaces.iter().filter(|i| i.name.starts_with("usb")).count());
+            let model = format!("{} {:04x}:{:04x}", dev.model(), dev.vendor, dev.product);
+            let iface = Iface::new(name, model, "usbnet", alloc::boxed::Box::new(usbnet::UsbNic::new(&dev)));
+            println!("[netd] {} (USB)", iface.summary());
+            self.ifaces.push(iface);
+        }
     }
 
     /// How long nothing needs doing: smoltcp timers, poll() deadlines and,
@@ -356,6 +388,7 @@ impl Net {
     fn run(&mut self) -> ! {
         let mut buf = vec![0u8; BUFFER];
         loop {
+            self.scan_usb();
             let mut busy = self.poll_ifaces();
             let mut pkt = Packet::default();
             let mut served = 0;
@@ -446,6 +479,8 @@ fn main() {
         ports: Ports::new(),
         accepted: Vec::new(),
         next_token: 0,
+        usb_seen: Vec::new(),
+        next_usb_scan: 0,
     };
     probe(&mut net);
     net.scheme = match scheme::create("net") {

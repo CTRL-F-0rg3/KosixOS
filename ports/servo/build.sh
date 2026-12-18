@@ -42,7 +42,7 @@ build() {
 stage() {
 	local bin=$ROOT/build/ports/servo-target/release/plasma-fox
 	install -Dm755 "$bin" "$STAGE/usr/bin/plasma-fox"
-	install -Dm644 "$ROOT/userspace/plasma-fox/resources/start.html" "$STAGE/usr/share/plasma-fox/start.html"
+	rm -rf "$STAGE/usr/share/plasma-fox"
 	in_alpine "sh /kosix/ports/servo/runtime.sh /kosix/build/ports/servo-target/release/plasma-fox /kosix/build/root"
 }
 

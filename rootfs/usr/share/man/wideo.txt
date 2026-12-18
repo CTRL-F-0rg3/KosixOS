@@ -1,0 +1,15 @@
+WIDEO
+
+  Wideo odtwarza VLC z forka KosixOS, budowany jako port:
+
+    just ports ffmpeg vlc-kosix
+
+  Port dodaje dwa moduły VLC: wyjście obrazu do okna kompozytora
+  (libkosix, kx_window) i wyjście dźwięku do audio:pcm (soundd).
+  Bez interfejsu Qt VLC uruchamia się z terminala:
+
+    vlc --intf dummy film.mp4
+
+  Esc albo zamknięcie okna kończy odtwarzanie. Dekodery pochodzą
+  z FFmpeg: H.264, HEVC, MPEG-4, VP8/VP9, AV1, AAC, MP3, Opus, Vorbis,
+  FLAC i inne (lista w ports/ffmpeg/recipe.sh).

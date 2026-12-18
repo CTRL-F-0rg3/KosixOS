@@ -1,6 +1,11 @@
+//! The system theme (`theme.conf`: colours, accent, radii, glass) and the
+//! window rules (`windows.conf`) shared by the desktop and applications.
+
 #![no_std]
 
 extern crate alloc;
+
+pub mod windows;
 
 use alloc::string::String;
 
@@ -48,7 +53,11 @@ pub struct Theme {
     pub animations: bool,
     pub shadows: bool,
     pub buttons_right: bool,
+    /// Alpha of application backgrounds; below 255 the frosted window body shows through.
+    pub app_alpha: u8,
 }
+
+pub const CONFIG_NAME: &str = "theme.conf";
 
 const METRICS: Metrics = Metrics {
     radius: 14,
@@ -90,6 +99,7 @@ impl Theme {
             animations: true,
             shadows: true,
             buttons_right: false,
+            app_alpha: 255,
         }
     }
 
@@ -118,6 +128,7 @@ impl Theme {
             animations: true,
             shadows: true,
             buttons_right: false,
+            app_alpha: 255,
         }
     }
 
@@ -172,14 +183,36 @@ impl Theme {
                 "animations" => theme.animations = parse_bool(value, theme.animations),
                 "shadows" => theme.shadows = parse_bool(value, theme.shadows),
                 "buttons" => theme.buttons_right = value == "right",
+                "glass" => {
+                    if let Some(a) = percent(value) {
+                        theme.palette.glass = theme.palette.glass.with_alpha(a);
+                    }
+                }
+                "app_background" => theme.app_alpha = percent(value).unwrap_or(theme.app_alpha),
                 _ => {}
             }
         }
+        theme.apply_app_alpha();
         theme
+    }
+
+    /// Translucent applications get translucent panels too, so the
+    /// frosted desktop shows through evenly.
+    fn apply_app_alpha(&mut self) {
+        let a = self.app_alpha;
+        let p = &mut self.palette;
+        for color in [&mut p.background, &mut p.surface, &mut p.surface_alt] {
+            *color = color.with_alpha(color.a().min(a));
+        }
     }
 
     pub fn load(path: &str) -> Theme {
         rt::fs::read_to_string(path).map_or_else(|_| Theme::dark(), |t| Theme::parse(&t))
+    }
+
+    /// The user's theme, falling back to the system one in /etc/sys.
+    pub fn load_personal() -> Theme {
+        rt::config::read(CONFIG_NAME).map_or_else(Theme::dark, |t| Theme::parse(&t))
     }
 }
 
@@ -199,6 +232,12 @@ pub fn parse_color(s: &str) -> Option<Color> {
         8 => Some(Color((v & 0xFF) << 24 | v >> 8)),
         _ => None,
     }
+}
+
+/// Parses `0..=100` (an optional `%` is allowed) into an alpha value.
+pub fn percent(s: &str) -> Option<u8> {
+    let p: u32 = s.trim().trim_end_matches('%').parse().ok()?;
+    Some((p.min(100) * 255 / 100) as u8)
 }
 
 pub fn parse_bool(s: &str, default: bool) -> bool {

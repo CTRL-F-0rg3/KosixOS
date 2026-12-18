@@ -207,11 +207,13 @@ int irq_claim(unsigned irq, int pid) {
 static void msi_fire(void *ctx) {
   struct irq_line *l = ctx;
   if (l->owner == 0) return;
-  if (proc_by_pid(l->owner) == NULL) {
+  proc_t *owner = proc_by_pid(l->owner);
+  if (owner == NULL) {
     l->owner = 0;
     return;
   }
   l->pending++;
+  owner->group->irq_kick = true;
   proc_wake_waiting(W_IRQ, (uint64_t)l->owner);
   proc_wake_waiting(W_SCHEME_RECV, (uint64_t)l->owner);
 }

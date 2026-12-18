@@ -3,36 +3,36 @@
 
 extern crate alloc;
 
+mod network;
+mod wallpaper;
+mod windows;
+
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use accounts::{NewUser, User};
 use rt::i18n::{self, Lang, tr, trf};
+use sys_app::sys_theme::windows::alpha_to_percent;
 use sys_app::sys_theme::{Theme, pairs, parse_bool, parse_color};
 use sys_app::sys_widgets::{Column, Row, Ui, id};
 use sys_app::vise::{Align, Color, Rect, Weight};
-use sys_app::{App, Control, Frame, THEME_PATH};
+use sys_app::{App, Control, Frame};
+use sys_app::sys_theme::CONFIG_NAME as THEME_CONFIG;
+
+use crate::network::NetworkPage;
+use crate::wallpaper::WallpaperPage;
+use crate::windows::WindowsPage;
 
 rt::entry!(main);
 
-const WALLPAPER_PATH: &str = "/etc/sys/wallpaper.conf";
 const SIDEBAR: i32 = 200;
 const ACCENTS: [u32; 8] = [0x8B5CF6, 0x3B82F6, 0x06B6D4, 0x10B981, 0xF59E0B, 0xEF4444, 0xEC4899, 0x64748B];
-const WALLPAPERS: [(&str, &str); 8] = [
-    ("Mgławica", "nebula: 3"),
-    ("Mgławica (inna)", "nebula: 11"),
-    ("Nocne niebo", "night: 21"),
-    ("Siatka fioletowa", "mesh: #1b1035 #3b1d6e #0e3b4a #120b24"),
-    ("Głębia oceanu", "linear: #0f2027 #2c5364 160"),
-    ("Poświata", "radial: #44337a #0b0a18"),
-    ("Grafit", "solid: #1e1f26"),
-    ("Śnieg", "solid: #e8e8ee"),
-];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Look,
+    Windows,
     Wallpaper,
     Users,
     Language,
@@ -40,14 +40,28 @@ enum Page {
     System,
 }
 
-const PAGES: [(Page, &str); 6] = [
+const PAGES: [(Page, &str); 7] = [
     (Page::Look, "Wygląd"),
+    (Page::Windows, "Okna"),
     (Page::Wallpaper, "Tapeta"),
     (Page::Users, "Użytkownicy"),
     (Page::Language, "Język"),
     (Page::Network, "Sieć"),
     (Page::System, "O systemie"),
 ];
+
+fn page_named(name: &str) -> Option<Page> {
+    Some(match name {
+        "wyglad" | "look" => Page::Look,
+        "okna" | "windows" => Page::Windows,
+        "tapeta" | "wallpaper" => Page::Wallpaper,
+        "uzytkownicy" | "users" => Page::Users,
+        "jezyk" | "language" => Page::Language,
+        "siec" | "network" => Page::Network,
+        "system" => Page::System,
+        _ => return None,
+    })
+}
 
 /// Form of the Users page. Changes go through authd, which wants the
 /// password of the administrator making them (root needs none).
@@ -82,13 +96,24 @@ struct Look {
     animations: bool,
     shadows: bool,
     buttons_right: bool,
+    glass: i32,
+    app_background: i32,
 }
 
 impl Look {
     fn load() -> Look {
-        let text = rt::fs::read_to_string(THEME_PATH).unwrap_or_default();
+        let text = rt::config::read(THEME_CONFIG).unwrap_or_default();
         let theme = Theme::parse(&text);
-        let mut look = Look { dark: theme.dark, accent: theme.palette.accent, radius: theme.metrics.radius, animations: theme.animations, shadows: theme.shadows, buttons_right: theme.buttons_right };
+        let mut look = Look {
+            dark: theme.dark,
+            accent: theme.palette.accent,
+            radius: theme.metrics.radius,
+            animations: theme.animations,
+            shadows: theme.shadows,
+            buttons_right: theme.buttons_right,
+            glass: alpha_to_percent(theme.palette.glass.a()) as i32,
+            app_background: alpha_to_percent(theme.app_alpha) as i32,
+        };
         for (k, v) in pairs(&text) {
             match k {
                 "accent" => look.accent = parse_color(v).unwrap_or(look.accent),
@@ -102,7 +127,7 @@ impl Look {
     fn text(&self) -> String {
         let a = self.accent;
         format!(
-            "mode = {}\naccent = #{:02x}{:02x}{:02x}\nradius = {}\nblur = 26\nanimations = {}\nshadows = {}\nbuttons = {}\n",
+            "mode = {}\naccent = #{:02x}{:02x}{:02x}\nradius = {}\nblur = 26\nanimations = {}\nshadows = {}\nbuttons = {}\nglass = {}\napp_background = {}\n",
             if self.dark { "dark" } else { "light" },
             a.r(),
             a.g(),
@@ -110,7 +135,9 @@ impl Look {
             self.radius,
             self.animations,
             self.shadows,
-            if self.buttons_right { "right" } else { "left" }
+            if self.buttons_right { "right" } else { "left" },
+            self.glass,
+            self.app_background
         )
     }
 }
@@ -120,32 +147,17 @@ struct Settings {
     accounts: Accounts,
     lang: usize,
     look: Look,
-    wallpaper: usize,
+    windows: WindowsPage,
+    wallpaper: Option<WallpaperPage>,
+    screen: (i32, i32),
     status: String,
-    network: String,
+    network: NetworkPage,
     system: String,
-    ping: String,
     scroll: i32,
 }
 
 fn read(path: &str) -> String {
     rt::fs::read_to_string(path).unwrap_or_else(|e| format!("({})\n", e.message()))
-}
-
-fn current_wallpaper() -> usize {
-    let text = rt::fs::read_to_string(WALLPAPER_PATH).unwrap_or_default();
-    let source = pairs(&text).find(|(k, _)| *k == "source").map(|(_, v)| String::from(v)).unwrap_or_default();
-    WALLPAPERS.iter().position(|(_, spec)| *spec == source).unwrap_or(0)
-}
-
-fn network_report() -> String {
-    let mut s = format!("{}\n", tr("Interfejsy"));
-    s.push_str(&read("net:/interfaces"));
-    s.push_str(&format!("\n{}\n", tr("Trasy")));
-    s.push_str(&read("net:/routes"));
-    s.push_str(&format!("\n{}\n", tr("Serwery DNS")));
-    s.push_str(&read("/etc/resolv.conf"));
-    s
 }
 
 fn system_report() -> String {
@@ -178,17 +190,9 @@ fn outcome(result: rt::fs::Result<()>, done: &str) -> String {
 
 impl Settings {
     fn save_look(&mut self) {
-        self.status = match rt::fs::write(THEME_PATH, self.look.text().as_bytes()) {
-            Ok(()) => String::from(tr("Zapisano. Nowe okna użyją tego wyglądu, pulpit po ponownym zalogowaniu.")),
-            Err(e) => trf("Nie można zapisać {}: {} (potrzebne uprawnienia administratora)", &[THEME_PATH, e.message()]),
-        };
-    }
-
-    fn save_wallpaper(&mut self) {
-        let text = format!("source = {}\nfit = fill\ndim = 0\nblur = 0\n", WALLPAPERS[self.wallpaper].1);
-        self.status = match rt::fs::write(WALLPAPER_PATH, text.as_bytes()) {
-            Ok(()) => trf("Tapeta „{}” zapisana.", &[tr(WALLPAPERS[self.wallpaper].0)]),
-            Err(e) => trf("Nie można zapisać {}: {}", &[WALLPAPER_PATH, e.message()]),
+        self.status = match rt::config::write_user(THEME_CONFIG, self.look.text().as_bytes()) {
+            Ok(()) => String::from(tr("Zapisano. Otwarte aplikacje odświeżą wygląd za chwilę.")),
+            Err(e) => trf("Nie można zapisać wyglądu: {}", &[e.message()]),
         };
     }
 
@@ -207,7 +211,9 @@ impl Settings {
                 self.scroll = 0;
                 match page {
                     Page::Users => self.accounts = Accounts::load(),
-                    Page::Network => self.network = network_report(),
+                    Page::Windows => self.windows = WindowsPage::load(),
+                    Page::Wallpaper => self.wallpaper = Some(WallpaperPage::load(self.screen)),
+                    Page::Network => self.network = NetworkPage::load(),
                     Page::System => self.system = system_report(),
                     _ => {}
                 }
@@ -247,66 +253,51 @@ impl Settings {
                 ui.canvas.stroke_rounded(r.inset(-3), 21, 2, ui.theme.palette.text);
             }
         }
-        col.skip(6);
-        ui.label(col.next(22), &trf("Zaokrąglenie rogów: {} px", &[&format!("{}", self.look.radius)]));
-        ui.slider(id("radius"), col.next(28).with_w(320), &mut self.look.radius, 0, 24);
-        col.skip(4);
-        ui.switch(col.next(32).with_w(320), tr("Animacje"), &mut self.look.animations);
-        ui.switch(col.next(32).with_w(320), tr("Cienie okien"), &mut self.look.shadows);
-        ui.switch(col.next(32).with_w(320), tr("Przyciski okna po prawej"), &mut self.look.buttons_right);
         col.skip(10);
-        let preview = col.next(90).with_w(320);
-        let radius = self.look.radius;
-        let (bg, fg) = if self.look.dark { (Color::hex(0x1C1B26), Color::hex(0xECEAF5)) } else { (Color::hex(0xF4F3F8), Color::hex(0x1C1B26)) };
-        ui.canvas.fill_rounded(preview, radius, bg);
-        ui.canvas.fill_rounded(Rect::new(preview.x, preview.y, preview.w, 26), sys_app::vise::Radii::top(radius), self.look.accent);
-        ui.text(Rect::new(preview.x + 12, preview.y + 34, preview.w - 24, 20), tr("Podgląd okna"), 14, Weight::Medium, fg, Align::Left);
-        ui.text(Rect::new(preview.x + 12, preview.y + 56, preview.w - 24, 20), tr("Tak będą wyglądać aplikacje."), 12, Weight::Regular, fg, Align::Left);
-        col.skip(12);
-        if ui.primary(col.next(36).with_w(160), tr("Zapisz")) {
+        let rest = col.rest();
+        let half = (rest.w - 24) / 2;
+        let mut left = Column::new(Rect::new(rest.x, rest.y, half, rest.h), 6);
+        let mut right = Column::new(Rect::new(rest.x + half + 24, rest.y, half, rest.h), 6);
+        ui.label(left.next(22), &trf("Zaokrąglenie rogów: {} px", &[&format!("{}", self.look.radius)]));
+        ui.slider(id("radius"), left.next(28), &mut self.look.radius, 0, 24);
+        left.skip(4);
+        ui.switch(left.next(32), tr("Animacje"), &mut self.look.animations);
+        ui.switch(left.next(32), tr("Cienie okien"), &mut self.look.shadows);
+        ui.switch(left.next(32), tr("Przyciski okna po prawej"), &mut self.look.buttons_right);
+
+        ui.label(right.next(20), &trf("Szkło paneli i ramek: {}% krycia", &[&format!("{}", self.look.glass)]));
+        ui.slider(id("glass"), right.next(26), &mut self.look.glass, 20, 100);
+        ui.label(right.next(20), &trf("Tło aplikacji: {}% krycia", &[&format!("{}", self.look.app_background)]));
+        ui.slider(id("app_background"), right.next(26), &mut self.look.app_background, 40, 100);
+        right.skip(8);
+        self.look_preview(ui, right.next(90));
+        left.skip(14);
+        if ui.primary(left.next(36).with_w(160), tr("Zapisz")) {
             self.save_look();
         }
     }
 
-    fn wallpaper_page(&mut self, ui: &mut Ui, mut col: Column) {
-        ui.heading(col.next(32), tr("Tapeta"));
-        ui.dim(col.next(20), tr("Wzory generowane przez system, zapisywane w /etc/sys/wallpaper.conf."));
-        col.skip(8);
-        let names: Vec<&str> = WALLPAPERS.iter().map(|(n, _)| tr(n)).collect();
-        let mut selected = self.wallpaper;
-        ui.list(id("wallpapers"), col.next(WALLPAPERS.len() as i32 * 36 + 8).with_w(360), &names, &mut selected, &mut self.scroll);
-        self.wallpaper = selected;
-        col.skip(6);
-        ui.dim(col.next(20), &trf("Źródło: {}", &[WALLPAPERS[self.wallpaper].1]));
-        col.skip(8);
-        if ui.primary(col.next(36).with_w(160), tr("Ustaw tapetę")) {
-            self.save_wallpaper();
-        }
+    fn look_preview(&self, ui: &mut Ui, preview: Rect) {
+        let radius = self.look.radius;
+        let alpha = (self.look.app_background * 255 / 100) as u8;
+        let (bg, fg) = if self.look.dark { (Color::hex(0x1C1B26), Color::hex(0xECEAF5)) } else { (Color::hex(0xF4F3F8), Color::hex(0x1C1B26)) };
+        ui.canvas.fill_rounded(preview, radius, Color::hex(0x6D28D9).mix(Color::hex(0x0891B2), 120));
+        ui.canvas.fill_rounded(preview, radius, bg.with_alpha(alpha));
+        ui.canvas.fill_rounded(Rect::new(preview.x, preview.y, preview.w, 26), sys_app::vise::Radii::top(radius), self.look.accent);
+        ui.text(Rect::new(preview.x + 12, preview.y + 34, preview.w - 24, 20), tr("Podgląd okna"), 14, Weight::Medium, fg, Align::Left);
+        ui.text(Rect::new(preview.x + 12, preview.y + 56, preview.w - 24, 20), tr("Tak będą wyglądać aplikacje."), 12, Weight::Regular, fg, Align::Left);
     }
 
-    fn report_page(&mut self, ui: &mut Ui, mut col: Column, title: &str, network: bool) {
-        ui.heading(col.next(32), tr(title));
+    fn system_page(&mut self, ui: &mut Ui, mut col: Column) {
+        ui.heading(col.next(32), tr("O systemie"));
         col.skip(6);
-        let report = if network { self.network.clone() } else { self.system.clone() };
-        for line in report.lines() {
-            let r = col.next(20);
-            let bold = !line.starts_with(' ') && !line.contains(':') && !line.is_empty() && network;
-            let p = ui.theme.palette;
-            ui.text(r, line, 13, if bold { Weight::Bold } else { Weight::Mono }, if bold { p.text } else { p.text_dim }, Align::Left);
+        let p = ui.theme.palette;
+        for line in self.system.lines() {
+            ui.text(col.next(20), line, 13, Weight::Mono, p.text_dim, Align::Left);
         }
         col.skip(10);
-        let mut row = Row::new(col.next(36), 8);
-        if ui.button(row.next(120), tr("Odśwież")) {
-            self.network = network_report();
+        if ui.button(col.next(36).with_w(120), tr("Odśwież")) {
             self.system = system_report();
-        }
-        if network && ui.button(row.next(160), "Ping 1.1.1.1") {
-            self.ping = read("net:/ping/1.1.1.1");
-        }
-        if network {
-            for line in self.ping.lines() {
-                ui.dim(col.next(18), line);
-            }
         }
     }
 }
@@ -403,7 +394,8 @@ impl App for Settings {
         String::from(tr("Ustawienia"))
     }
 
-    fn draw(&mut self, ui: &mut Ui, area: Rect, _frame: &Frame) -> Control {
+    fn draw(&mut self, ui: &mut Ui, area: Rect, frame: &Frame) -> Control {
+        self.screen = frame.screen;
         let shown = self.page;
         self.sidebar(ui, Rect::new(area.x, area.y, SIDEBAR, area.h));
         let content = Rect::new(area.x + SIDEBAR, area.y, area.w - SIDEBAR, area.h).inset(24);
@@ -415,13 +407,39 @@ impl App for Settings {
         }
         match self.page {
             Page::Look => self.look_page(ui, col),
-            Page::Wallpaper => self.wallpaper_page(ui, col),
+            Page::Windows => {
+                if let Some(status) = self.windows.draw(ui, col) {
+                    self.status = status;
+                }
+            }
+            Page::Wallpaper => {
+                if let Some(status) = self.wallpaper.as_mut().and_then(|page| page.draw(ui, col)) {
+                    self.status = status;
+                }
+            }
             Page::Users => self.users_page(ui, col),
             Page::Language => self.language_page(ui, col),
-            Page::Network => self.report_page(ui, col, "Sieć", true),
-            Page::System => self.report_page(ui, col, "O systemie", false),
+            Page::Network => self.network.draw(ui, col),
+            Page::System => self.system_page(ui, col),
         }
         if self.page != shown { Control::Redraw } else { Control::Continue }
+    }
+
+    fn tick(&mut self, _now_ms: u64) -> Control {
+        let changed = match self.page {
+            Page::Wallpaper => self.wallpaper.as_mut().is_some_and(WallpaperPage::tick),
+            Page::Network => self.network.tick(),
+            _ => false,
+        };
+        if changed { Control::Redraw } else { Control::Continue }
+    }
+
+    fn idle_ms(&self) -> u64 {
+        match self.page {
+            Page::Wallpaper => 30,
+            Page::Network => 250,
+            _ => 1000,
+        }
     }
 }
 
@@ -431,12 +449,22 @@ fn main() {
         accounts: Accounts::default(),
         lang: i18n::LANGUAGES.iter().position(|&l| l == i18n::system_lang()).unwrap_or(0),
         look: Look::load(),
-        wallpaper: current_wallpaper(),
+        windows: WindowsPage::load(),
+        wallpaper: None,
+        screen: (1280, 800),
         status: String::new(),
-        network: String::new(),
+        network: NetworkPage::load(),
         system: String::new(),
-        ping: String::new(),
         scroll: 0,
     };
+    // `ustawienia siec` opens a page directly (the panel's tray icons use it)
+    if let Some(page) = rt::env::args().get(1).and_then(|a| page_named(a)) {
+        app.page = page;
+        match page {
+            Page::Wallpaper => app.wallpaper = Some(WallpaperPage::load(app.screen)),
+            Page::System => app.system = system_report(),
+            _ => {}
+        }
+    }
     sys_app::run(&mut app, 860, 600);
 }

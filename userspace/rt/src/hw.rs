@@ -96,6 +96,80 @@ pub fn pci_devices() -> Vec<PciDev> {
     buf
 }
 
+/// Maps a chipset MMIO range that is not a PCI BAR (controllers the
+/// firmware describes only in ACPI). The kernel allows page-aligned ranges
+/// up to 64 KiB in the 0xFE000000 window.
+pub fn map_phys(phys: u64, len: usize) -> Option<Mmio> {
+    let r = call3(SYS_DEV_MAP, 0xFFFF_FFFF, phys as usize, len);
+    (r > 0).then(|| Mmio { base: r as usize, len })
+}
+
+pub const USB_INFO_IFACES: usize = 8;
+const USB_MAX: usize = 64;
+
+/// Which kernel driver took a USB device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsbDriver {
+    None,
+    Hub,
+    Hid,
+    Storage,
+    Net,
+    Bluetooth,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct UsbDev {
+    pub vendor: u16,
+    pub product: u16,
+    pub class: u8,
+    pub subclass: u8,
+    pub protocol: u8,
+    pub speed: u8,
+    pub port: u8,
+    pub depth: u8,
+    driver: u8,
+    iface_count: u8,
+    ifaces: [[u8; 3]; USB_INFO_IFACES],
+}
+
+impl UsbDev {
+    pub fn driver(&self) -> UsbDriver {
+        match self.driver {
+            1 => UsbDriver::Hub,
+            2 => UsbDriver::Hid,
+            3 => UsbDriver::Storage,
+            4 => UsbDriver::Net,
+            5 => UsbDriver::Bluetooth,
+            _ => UsbDriver::None,
+        }
+    }
+
+    /// (class, subclass, protocol) of each interface.
+    pub fn interfaces(&self) -> &[[u8; 3]] {
+        &self.ifaces[..(self.iface_count as usize).min(USB_INFO_IFACES)]
+    }
+
+    pub fn speed_name(&self) -> &'static str {
+        match self.speed {
+            1 => "12 Mb/s",
+            2 => "1.5 Mb/s",
+            3 => "480 Mb/s",
+            4 => "5 Gb/s",
+            0 => "?",
+            _ => "10+ Gb/s",
+        }
+    }
+}
+
+pub fn usb_devices() -> Vec<UsbDev> {
+    let mut buf = alloc::vec![UsbDev::default(); USB_MAX];
+    let r = call2(SYS_USB_LIST, buf.as_mut_ptr() as usize, buf.len());
+    buf.truncate(if r > 0 { (r as usize).min(USB_MAX) } else { 0 });
+    buf
+}
+
 pub struct Mmio {
     pub base: usize,
     pub len: usize,
@@ -257,4 +331,112 @@ impl Dma {
     pub fn write64(&self, off: usize, v: u64) {
         unsafe { core::ptr::write_volatile((self.virt + off) as *mut u64, v) }
     }
+}
+
+pub const PKT_MAX_LEN: usize = 2048;
+const PKT_MAX_DEVS: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PktKind {
+    Ethernet,
+    Hci,
+    Other,
+}
+
+/// HCI packet types (H4 indicators).
+pub const HCI_COMMAND: u8 = 1;
+pub const HCI_ACL: u8 = 2;
+pub const HCI_EVENT: u8 = 4;
+
+/// A packet device of a kernel driver: a USB network adapter or a
+/// Bluetooth adapter. Unplugged devices stay listed as not present.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct PktDev {
+    kind: u8,
+    flags: u8,
+    generation: u16,
+    pub addr: [u8; 6],
+    pub vendor: u16,
+    pub product: u16,
+    reserved: u16,
+    driver: [u8; 12],
+    model: [u8; 40],
+    #[doc(hidden)]
+    pub slot: u8,
+}
+
+fn c_str(b: &[u8]) -> &str {
+    let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    core::str::from_utf8(&b[..end]).unwrap_or("")
+}
+
+impl PktDev {
+    pub fn kind(&self) -> PktKind {
+        match self.kind {
+            1 => PktKind::Ethernet,
+            2 => PktKind::Hci,
+            _ => PktKind::Other,
+        }
+    }
+    pub fn present(&self) -> bool {
+        self.flags & 1 != 0
+    }
+    pub fn link(&self) -> bool {
+        self.flags & 2 != 0
+    }
+    pub fn driver(&self) -> &str {
+        c_str(&self.driver)
+    }
+    pub fn model(&self) -> &str {
+        c_str(&self.model)
+    }
+    /// Stays the same for one plug-in of one adapter.
+    pub fn handle(&self) -> usize {
+        self.slot as usize | (self.generation as usize) << 8
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RawPkt([u8; 68]);
+
+/// Every packet device registered since boot (present or not).
+pub fn pkt_devices() -> Vec<PktDev> {
+    let mut raw = [RawPkt([0; 68]); PKT_MAX_DEVS];
+    let r = call2(SYS_PKT_LIST, raw.as_mut_ptr() as usize, PKT_MAX_DEVS);
+    let n = if r > 0 { (r as usize).min(PKT_MAX_DEVS) } else { 0 };
+    let mut out = Vec::new();
+    for (slot, r) in raw[..n].iter().enumerate() {
+        // SAFETY: PktDev starts with the 68-byte kernel layout and holds only
+        // integers, so any bytes (zeroes included) make a valid value.
+        let mut d: PktDev = unsafe { core::mem::zeroed() };
+        unsafe { core::ptr::copy_nonoverlapping(r.0.as_ptr(), &mut d as *mut PktDev as *mut u8, 68) };
+        d.slot = slot as u8;
+        if d.generation != 0 {
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// Ok(true) sent, Ok(false) the device is busy, Err(E_DEAD) it is gone.
+pub fn pkt_send(handle: usize, kind: u8, data: &[u8]) -> core::result::Result<bool, isize> {
+    match call4(SYS_PKT_SEND, handle, kind as usize, data.as_ptr() as usize, data.len()) {
+        0 => Ok(true),
+        E_AGAIN => Ok(false),
+        e => Err(e),
+    }
+}
+
+/// Ok(None) when nothing is waiting, Ok(Some((type, len))) for one packet.
+pub fn pkt_recv(handle: usize, buf: &mut [u8]) -> core::result::Result<Option<(u8, usize)>, isize> {
+    let r = call3(SYS_PKT_RECV, handle, buf.as_mut_ptr() as usize, buf.len());
+    if r < 0 {
+        return Err(r);
+    }
+    if r == 0 {
+        return Ok(None);
+    }
+    Ok(Some(((r as usize >> 32) as u8, r as usize & 0xFFFF_FFFF)))
 }

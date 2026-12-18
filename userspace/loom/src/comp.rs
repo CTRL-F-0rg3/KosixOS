@@ -2,7 +2,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use rt::dev::{INPUT_VT, InputEvent};
+use rt::dev::{GESTURE_SWIPE_DOWN, GESTURE_SWIPE_LEFT, GESTURE_SWIPE_RIGHT, GESTURE_SWIPE_UP, INPUT_VT, InputEvent};
 use rt::gpu::GpuClient;
 use rt::ipc::{self, Endpoint, Msg, Shm};
 use vise::{Canvas, Color, Image, Rect};
@@ -34,6 +34,7 @@ enum Drag {
 enum Grab {
     Input,
     Lock,
+    Relative,
 }
 
 struct Client {
@@ -68,6 +69,8 @@ struct Snap {
     alpha: u8,
     focused: bool,
     hover: bool,
+    opacity: u8,
+    header: i32,
     title: alloc::string::String,
 }
 
@@ -86,6 +89,7 @@ pub struct Comp {
     backdrop: Image,
     decor: Decor,
     look: Option<WindowLook>,
+    opacity: Opacity,
     wm: Wm,
     input: Input,
     clients: BTreeMap<u64, Client>,
@@ -156,6 +160,7 @@ impl Comp {
                 flags: DECOR_SHADOWS | DECOR_ANIMATIONS,
             },
             look: None,
+            opacity: Opacity::OPAQUE,
             wm: Wm::new(area, 10, false),
             input: Input::new(w, h),
             clients: BTreeMap::new(),
@@ -250,6 +255,40 @@ impl Comp {
         self.shell == Some(msg.sender)
     }
 
+    fn owns(&self, msg: &Msg, id: WinId) -> bool {
+        self.surfaces.get(&id).is_some_and(|s| s.owner == msg.sender)
+    }
+
+    fn restyle(&mut self, id: WinId, now: u64, change: impl FnOnce(&mut wm::Window)) {
+        if let Some(r) = self.wm.get(id).map(|w| w.rect) {
+            self.damage(chrome::bounds(r));
+        }
+        self.wm.restyle(id, now, change);
+        if let Some(r) = self.wm.get(id).map(|w| w.rect) {
+            self.damage(chrome::bounds(r));
+        }
+    }
+
+    fn begin_client_move(&mut self, id: WinId) {
+        if self.drag != (Drag::App { id }) {
+            return;
+        }
+        let Some(rect) = self.wm.get(id).map(|w| w.rect) else { return };
+        let (x, y) = (self.input.x, self.input.y);
+        self.app_pointer(id, wire::Pointer::Up { x, y, button: BTN_LEFT });
+        self.drag = Drag::Pending { id, sx: x, sy: y, dx: x - rect.x, dy: y - rect.y };
+    }
+
+    fn client_action(&mut self, id: WinId, action: u64, now: u64) {
+        match action {
+            ACTION_MINIMIZE => self.wm.minimize(id),
+            ACTION_MAXIMIZE => self.wm.toggle_maximize(id, now),
+            ACTION_CLOSE => self.send_surface(id, EV_CLOSE, &[]),
+            _ => {}
+        }
+        self.damage_all();
+    }
+
     fn request(&mut self, msg: &Msg, now: u64) -> Msg {
         let r = msg.regs;
         let ok = |regs: &[u64]| msg.reply_to(OK, regs);
@@ -299,6 +338,22 @@ impl Comp {
                 }
                 ok(&[])
             }
+            RQ_ICON => {
+                let id = r[0] as WinId;
+                if self.surfaces.get(&id).is_none_or(|s| s.owner != msg.sender) {
+                    return err();
+                }
+                if let Some(w) = self.wm.get_mut(id) {
+                    w.icon = unpack_text(&r[1..]);
+                }
+                ok(&[])
+            }
+            RQ_ICON_OF => {
+                let Some(w) = self.wm.get(r[0] as WinId) else { return err() };
+                let mut regs = [0u64; 6];
+                pack_text(&w.icon, &mut regs);
+                ok(&regs)
+            }
             RQ_DESTROY => {
                 let id = r[0] as WinId;
                 if self.surfaces.get(&id).is_none_or(|s| s.owner != msg.sender) {
@@ -312,11 +367,13 @@ impl Comp {
                 if self.surfaces.get(&id).is_none_or(|s| s.owner != msg.sender) {
                     return err();
                 }
-                self.grab = match r[1] {
-                    0 => None,
-                    1 => Some((id, Grab::Input)),
+                let grab = match r[1] {
+                    GRAB_NONE => None,
+                    GRAB_INPUT => Some((id, Grab::Input)),
+                    GRAB_RELATIVE => Some((id, Grab::Relative)),
                     _ => Some((id, Grab::Lock)),
                 };
+                self.set_grab(grab);
                 self.logo_tap = false;
                 ok(&[])
             }
@@ -335,6 +392,40 @@ impl Comp {
                     }
                     _ => err(),
                 }
+            }
+            RQ_STYLE => {
+                let id = r[0] as WinId;
+                if !self.owns(msg, id) {
+                    return err();
+                }
+                let style = WindowStyle { decoration: Decoration::from_code(r[1]), opacity: r[2].min(255) as u8, flags: r[3] };
+                self.restyle(id, now, |w| w.style = style);
+                ok(&[])
+            }
+            RQ_MOVE => {
+                let id = r[0] as WinId;
+                if !self.owns(msg, id) {
+                    return err();
+                }
+                self.begin_client_move(id);
+                ok(&[])
+            }
+            RQ_ACTION => {
+                let id = r[0] as WinId;
+                if !self.owns(msg, id) {
+                    return err();
+                }
+                self.client_action(id, r[1], now);
+                ok(&[])
+            }
+            RQ_WINDOW_LOOK => {
+                let id = r[0] as WinId;
+                if !self.owns(msg, id) {
+                    return err();
+                }
+                let look = WindowLook::unpack(&r[1..6]);
+                self.restyle(id, now, |w| w.look = Some(look));
+                ok(&[])
             }
             RQ_LOOK if self.is_shell(msg) => {
                 self.look = Some(WindowLook::unpack(&r[..5]));
@@ -436,9 +527,25 @@ impl Comp {
         Some(id)
     }
 
+    fn set_grab(&mut self, grab: Option<(WinId, Grab)>) {
+        let relative = grab.is_some_and(|g| g.1 == Grab::Relative);
+        if relative != self.input.relative {
+            self.input.relative = relative;
+            self.fb_damage.push(self.cursor_at);
+        }
+        self.grab = grab;
+    }
+
+    /// Gives the pointer back from a game holding it.
+    fn release_relative(&mut self) {
+        if self.grab.is_some_and(|g| g.1 == Grab::Relative) {
+            self.set_grab(None);
+        }
+    }
+
     fn destroy(&mut self, id: WinId, now: u64) {
         if self.grab.is_some_and(|g| g.0 == id) {
-            self.grab = None;
+            self.set_grab(None);
         }
         if self.hover_app == Some(id) {
             self.hover_app = None;
@@ -490,7 +597,21 @@ impl Comp {
         self.backdrop = vise::blur::frosted(&img, self.decor.blur as i32);
     }
 
+    fn environment_override(&mut self, op: u64, win: WinId, arg: u64, now: u64) {
+        let clear = arg == OVERRIDE_CLEAR;
+        match op {
+            WM_OPACITY if win == 0 => self.opacity = Opacity::unpack(arg),
+            WM_OPACITY => self.restyle(win, now, |w| w.opacity_override = (!clear).then(|| Opacity::unpack(arg))),
+            _ => self.restyle(win, now, |w| w.decoration_override = (!clear).then(|| Decoration::from_code(arg))),
+        }
+        self.damage_all();
+    }
+
     fn wm_op(&mut self, op: u64, win: WinId, arg: u64, now: u64) {
+        if matches!(op, WM_OPACITY | WM_DECORATION) {
+            self.environment_override(op, win, arg, now);
+            return;
+        }
         let target = if win == 0 { self.wm.focused() } else { Some(win) };
         let dir = match arg {
             DIR_LEFT => Dir::Left,
@@ -604,9 +725,15 @@ impl Comp {
         for e in self.input.drain() {
             match e {
                 Event::Motion { x, y } => self.motion(x, y, now),
+                Event::Relative { dx, dy } => {
+                    if let Some((id, Grab::Relative)) = self.grab {
+                        self.send_surface(id, EV_POINTER, &wire::Pointer::Relative { dx, dy }.pack());
+                    }
+                }
                 Event::Button { button, pressed: true } => self.press(button, now),
                 Event::Button { button, pressed: false } => self.release(button, now),
-                Event::Scroll { dy } => self.scroll(dy),
+                Event::Scroll { dy, dx } => self.scroll(dy, dx),
+                Event::Gesture { kind } => self.gesture(kind, now),
                 Event::Key(k) => self.key(&k),
             }
         }
@@ -618,6 +745,7 @@ impl Comp {
             if ev.pressed {
                 self.logo_tap = true;
             } else if core::mem::take(&mut self.logo_tap) && !locked {
+                self.release_relative();
                 self.to_shell(EV_SUPER, &[]);
             }
             return;
@@ -630,6 +758,7 @@ impl Comp {
             let bits = ev.mods.bits();
             if let Some(b) = self.binds.iter().find(|b| b.mods == bits && b.usage == usage) {
                 let (owner, index) = (b.owner, b.index);
+                self.release_relative();
                 self.send(owner, EV_BIND, &[index]);
                 return;
             }
@@ -671,9 +800,9 @@ impl Comp {
         let local = match ev {
             wire::Pointer::Move { x, y, held } => wire::Pointer::Move { x: x - a.x, y: y - a.y, held },
             wire::Pointer::Down { x, y, button, double } => wire::Pointer::Down { x: x - a.x, y: y - a.y, button, double },
-            wire::Pointer::Up { x, y } => wire::Pointer::Up { x: x - a.x, y: y - a.y },
-            wire::Pointer::Scroll { x, y, dy } => wire::Pointer::Scroll { x: x - a.x, y: y - a.y, dy },
-            wire::Pointer::Leave => wire::Pointer::Leave,
+            wire::Pointer::Up { x, y, button } => wire::Pointer::Up { x: x - a.x, y: y - a.y, button },
+            wire::Pointer::Scroll { x, y, dy, dx } => wire::Pointer::Scroll { x: x - a.x, y: y - a.y, dy, dx },
+            other => other,
         };
         self.send_surface(id, EV_POINTER, &local.pack());
     }
@@ -891,22 +1020,60 @@ impl Comp {
                 }
                 self.wm.relayout(now, true);
             }
-            Drag::App { id } if button == BTN_LEFT => self.app_pointer(id, wire::Pointer::Up { x, y }),
-            Drag::Overlay if button == BTN_LEFT => self.to_overlay(wire::Pointer::Up { x, y }),
-            Drag::App { .. } | Drag::Overlay => self.drag = drag,
-            _ => {}
+            Drag::App { id } if button == BTN_LEFT => self.app_pointer(id, wire::Pointer::Up { x, y, button }),
+            Drag::Overlay if button == BTN_LEFT => self.to_overlay(wire::Pointer::Up { x, y, button }),
+            _ => {
+                if matches!(drag, Drag::App { .. } | Drag::Overlay) {
+                    self.drag = drag;
+                }
+                if button != BTN_LEFT {
+                    self.release_other(x, y, button);
+                }
+            }
         }
         if self.drag == Drag::None {
             self.hover(x, y, now);
         }
     }
 
-    fn scroll(&mut self, dy: i32) {
+    /// Right and middle buttons have no drag; their release goes where the
+    /// press went: the grabbing window, the overlay or the app under the cursor.
+    fn release_other(&mut self, x: i32, y: i32, button: u8) {
+        let up = wire::Pointer::Up { x, y, button };
+        if self.overlay_hit(x, y) {
+            self.to_overlay(up);
+        } else if let Some(Hit::Content(id)) = self.wm.hit(x, y) {
+            self.app_pointer(id, up);
+        }
+    }
+
+    fn scroll(&mut self, dy: i32, dx: i32) {
         let (x, y) = (self.input.x, self.input.y);
         if self.overlay_hit(x, y) {
-            self.to_overlay(wire::Pointer::Scroll { x, y, dy });
+            self.to_overlay(wire::Pointer::Scroll { x, y, dy, dx });
         } else if let Some(Hit::Content(id)) = self.wm.hit(x, y) {
-            self.app_pointer(id, wire::Pointer::Scroll { x, y, dy });
+            self.app_pointer(id, wire::Pointer::Scroll { x, y, dy, dx });
+        }
+    }
+
+    /// Three-finger swipes: sideways change the workspace (the desktop
+    /// follows the fingers), up opens the app menu, down minimizes.
+    fn gesture(&mut self, kind: u16, now: u64) {
+        if self.grab.is_some_and(|g| g.1 == Grab::Lock) {
+            return;
+        }
+        self.release_relative();
+        let current = self.wm.current;
+        match kind {
+            GESTURE_SWIPE_LEFT if current + 1 < wm::WORKSPACES => self.wm.switch(current + 1, now),
+            GESTURE_SWIPE_RIGHT if current > 0 => self.wm.switch(current - 1, now),
+            GESTURE_SWIPE_UP => self.to_shell(EV_SUPER, &[]),
+            GESTURE_SWIPE_DOWN => {
+                if let Some(id) = self.wm.focused() {
+                    self.wm.minimize(id);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -949,7 +1116,7 @@ impl Comp {
             if self.wm.is_tiled(w) {
                 flags |= CONF_TILED;
             }
-            let conf = (w.target.w, (w.target.h - TITLE_H).max(1), flags);
+            let conf = (w.target.w, (w.target.h - w.header()).max(1), flags);
             if self.configured.get(&id) != Some(&conf) {
                 self.configured.insert(id, conf);
                 self.send_surface(id, EV_CONFIGURE, &[conf.0 as u64, conf.1 as u64, conf.2]);
@@ -984,7 +1151,7 @@ impl Comp {
         for w in self.wm.windows.iter().filter(|w| w.closing.is_none()) {
             mix(w.id as u64);
             mix(w.workspace as u64 | (w.minimized as u64) << 32 | (w.maximized as u64) << 33 | ((focused == Some(w.id)) as u64) << 34);
-            w.title.bytes().for_each(|b| mix(b as u64));
+            w.title.bytes().chain(w.icon.bytes()).for_each(|b| mix(b as u64));
         }
         h
     }
@@ -996,7 +1163,16 @@ impl Comp {
             .stacking()
             .into_iter()
             .filter_map(|id| self.wm.get(id))
-            .map(|w| Snap { id: w.id, rect: w.rect, alpha: w.alpha(now), focused: focused == Some(w.id), hover: self.hover_buttons == Some(w.id), title: w.title.clone() })
+            .map(|w| Snap {
+                id: w.id,
+                rect: w.rect,
+                alpha: w.alpha(now),
+                focused: focused == Some(w.id),
+                hover: self.hover_buttons == Some(w.id),
+                opacity: w.opacity(focused == Some(w.id), self.opacity),
+                header: w.header(),
+                title: w.title.clone(),
+            })
             .collect();
         let order_changed = snaps.len() != self.snaps.len() || snaps.iter().zip(self.snaps.iter()).any(|(a, b)| a.id != b.id);
         let mut dmg = Vec::new();
@@ -1007,7 +1183,7 @@ impl Comp {
         } else {
             for (a, b) in snaps.iter().zip(self.snaps.iter()) {
                 if a != b {
-                    if a.rect != b.rect || a.focused != b.focused {
+                    if a.rect != b.rect || a.focused != b.focused || a.opacity != b.opacity || a.header != b.header {
                         dmg.push(chrome::bounds(a.rect));
                         dmg.push(chrome::bounds(b.rect));
                     } else {
@@ -1055,7 +1231,7 @@ impl Comp {
         Self::merge(&mut dmg, self.screen);
         let focused = self.wm.focused();
         let order = self.wm.stacking();
-        let Comp { scene, backdrop, decor, look, wm, surfaces, screen, drop_target, hover_buttons, background, overlay, .. } = self;
+        let Comp { scene, backdrop, decor, look, opacity, wm, surfaces, screen, drop_target, hover_buttons, background, overlay, .. } = self;
         let stride = screen.w as usize;
         let bg = background.and_then(|id| surfaces.get(&id));
         let ov = overlay.and_then(|id| surfaces.get(&id));
@@ -1081,7 +1257,15 @@ impl Comp {
                     if !chrome::bounds(w.rect).intersects(&d) {
                         continue;
                     }
-                    let style = Style { focused: focused == Some(*id), hover_buttons: *hover_buttons == Some(*id), tiled: wm.is_tiled(w), now, look: *look };
+                    let is_focused = focused == Some(*id);
+                    let style = Style {
+                        focused: is_focused,
+                        hover_buttons: *hover_buttons == Some(*id),
+                        tiled: wm.is_tiled(w),
+                        now,
+                        look: w.look.or(*look),
+                        opacity: w.opacity(is_focused, *opacity),
+                    };
                     let content = surfaces.get(id).filter(|s| s.buf.0 > 0 && s.buf.1 > 0).map(|s| Content { pixels: &s.front, stride, w: s.buf.0, h: s.buf.1 });
                     chrome::draw(c, w, decor, &style, content);
                 }
@@ -1100,7 +1284,8 @@ impl Comp {
 
     fn present(&mut self) {
         let (cx, cy) = (self.input.x, self.input.y);
-        let cur = cursor::cursor_rect(self.cursor, cx, cy);
+        let hidden = self.input.relative;
+        let cur = if hidden { Rect::new(cx, cy, 0, 0) } else { cursor::cursor_rect(self.cursor, cx, cy) };
         if cur != self.cursor_at {
             self.fb_damage.push(self.cursor_at);
             self.fb_damage.push(cur);
@@ -1122,7 +1307,7 @@ impl Comp {
                 fb[o..o + r.w as usize].copy_from_slice(&self.scene[o..o + r.w as usize]);
             }
         }
-        {
+        if !hidden {
             let mut c = Canvas::new(fb, w, h);
             cursor::draw_cursor(&mut c, self.cursor, cx, cy, accent);
         }

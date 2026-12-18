@@ -1,0 +1,98 @@
+PROGRAMOWANIE NA KOSIXOS
+
+  W systemie są: nagłówki C (/usr/include/kosix, /usr/include/sys),
+  biblioteki (/usr/lib/libkosix.a, /usr/lib/libsys.a), kompilator C tcc
+  (polecenie cc) oraz źródła bibliotek Rust (/usr/src/kosix).
+
+C — OKNO Z LIBKOSIX
+  #include <kosix/draw.h>
+  #include <kosix/ui.h>
+
+  int main(void)
+  {
+          struct kx_window w;
+          if (!kx_ui_connect() || !kx_window_open(&w, 360, 200, "Witaj"))
+                  return 1;
+          for (;;) {
+                  struct kx_canvas *c = &w.canvas;
+                  kx_fill_rect(c, 0, 0, c->width, c->height, 0xFF1E1B2E);
+                  kx_fill_circle(c, 60, 100, 30, 0xFF8B5CF6);
+                  kx_text(c, 110, 90, "Witaj, KosixOS!", 0xFFFFFFFF, 2);
+                  kx_window_present(&w);
+
+                  struct kx_event ev;
+                  if (kx_ui_next_event(&w, &ev, 1000) && ev.type == KX_EVENT_CLOSE)
+                          break;
+          }
+          kx_window_close(&w);
+          return 0;
+  }
+
+  Kompilacja w systemie:   cc witaj.c -lkosix -o witaj
+  Na komputerze z SDK:     x86_64-kosix-gcc witaj.c -lkosix -o witaj
+  Kolory to 0xAARRGGBB. Zdarzenia: klawisze (KX_EVENT_KEY), mysz,
+  zmiana rozmiaru (KX_EVENT_RESIZE) i zamknięcie (KX_EVENT_CLOSE).
+  Gry: kx_window_grab(&w, KX_GRAB_RELATIVE) ukrywa kursor i daje
+  KX_EVENT_POINTER_RELATIVE (x, y = przesunięcie); KX_GRAB_NONE zwalnia.
+  Programy z SDL3 mogą użyć /usr/lib/minecraft/libSDL3.so (sterownik
+  wideo „kosix”, OpenGL przez EGL, SDL_SetWindowIcon działa).
+  Ikona okna w docku: kx_window_set_icon(&w, "/ścieżka/ikona.png")
+  (SVG, PNG, JPEG, QOI, BMP; ścieżka do 40 bajtów) albo
+  kx_window_set_icon_pixels(&w, piksele_argb, szer, wys).
+
+C++ — BIBLIOTEKA SYS
+  #include <sys/ui.hpp> i pozostałe z /usr/include/sys: płótno
+  z antyaliasingiem, czcionki, ikony systemowe, motyw, widżety.
+  Łączenie: x86_64-kosix-g++ prog.cpp -lsys -lkosix -lm
+
+RUST — APLIKACJA Z SYS-APP
+  Aplikacje systemu (Ustawienia, Muzyka, Obrazy) używają sys-app:
+  okno, motyw systemu, widżety, dekoracje i przezroczystość.
+
+  #![no_std]
+  #![no_main]
+  extern crate alloc;
+
+  use alloc::string::String;
+  use sys_app::sys_widgets::{Column, Ui};
+  use sys_app::vise::Rect;
+  use sys_app::{App, Control, Frame};
+
+  rt::entry!(main);
+
+  struct Witaj { klik: u32 }
+
+  impl App for Witaj {
+      fn title(&self) -> String { String::from("Witaj") }
+
+      fn draw(&mut self, ui: &mut Ui, area: Rect, _frame: &Frame) -> Control {
+          let mut col = Column::new(area.inset(20), 8);
+          ui.heading(col.next(32), "Witaj, KosixOS!");
+          if ui.button(col.next(36).with_w(160), "Kliknij") {
+              self.klik += 1;
+          }
+          ui.label(col.next(22), &alloc::format!("Kliknięcia: {}", self.klik));
+          Control::Continue
+      }
+  }
+
+  fn main() { sys_app::run(&mut Witaj { klik: 0 }, 480, 320); }
+
+  Budowanie (na komputerze, w repozytorium KosixOS): katalog
+  userspace/apps/<nazwa> z Cargo.toml zależnym od rt i sys-app, wpis
+  w members w userspace/Cargo.toml, potem „just iso”. Program trafia
+  do /usr/bin/<nazwa>; ikonę w menu daje plik /usr/share/apps/<nazwa>.app
+  (icon=<ikona systemowa> albo image=<plik SVG, PNG, JPEG, QOI>). Okno
+  może też samo ustawić ikonę: Connection::set_icon(&surface, ścieżka).
+
+  Co jeszcze daje App: tick() i idle_ms() do pracy w tle, style() do
+  wyboru dekoracji (man okna), title_bar() do własnego paska tytułu.
+
+BIBLIOTEKI RUST (/usr/src/kosix)
+  rt          wywołania systemowe, pliki, procesy, czas, konfiguracja
+  wire        protokół kompozytora: okna, zdarzenia, style
+  vise        grafika 2D i język vise! (man vise)
+  sys/theme   motyw, reguły okien     sys/widgets  widżety i ikony
+  sys/app     szkielet aplikacji      sys/wallpaper  obrazy i tapety
+  sound       dekodowanie WAV/MP3 i wyjście do audio:pcm (man dzwiek)
+  egui        API egui rysowane przez vise (std)  eframe  okno dla egui (man egui)

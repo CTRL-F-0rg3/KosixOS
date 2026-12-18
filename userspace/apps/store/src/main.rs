@@ -190,7 +190,7 @@ impl App for Store {
         let list = Rect::new(main.x, main.y + 46, main.w, main.h - 46 - status_h);
         let visible = self.visible();
         let total = visible.len() as i32 * (CARD_H + 10);
-        self.scroll = (self.scroll - ui.input.scroll * 40).clamp(0, (total - list.h).max(0));
+        self.scroll = (self.scroll + ui.input.scroll * 40).clamp(0, (total - list.h).max(0));
         let clip = ui.canvas.push_clip(list);
         for (n, &index) in visible.iter().enumerate() {
             let r = Rect::new(list.x, list.y + n as i32 * (CARD_H + 10) - self.scroll, list.w, CARD_H);

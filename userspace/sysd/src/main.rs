@@ -3,6 +3,8 @@
 
 extern crate alloc;
 
+mod drivers;
+
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -14,7 +16,7 @@ use rt::scheme::{Handles, Scheme, Server, caller, normalize};
 
 rt::entry!(main);
 
-const ENTRIES: [&str; 11] = ["version", "uptime", "memory", "proc", "devices", "schemes", "power", "hostname", "null", "zero", "random"];
+const ENTRIES: [&str; 13] = ["version", "uptime", "memory", "proc", "devices", "usb", "drivers", "schemes", "power", "hostname", "null", "zero", "random"];
 const HOSTNAME_FILE: &str = "/etc/hostname";
 const DEFAULT_HOSTNAME: &str = "kosix";
 const DEVICES: [&str; 3] = ["null", "zero", "random"];
@@ -32,6 +34,7 @@ struct SysScheme {
     /// None until read from /etc/hostname (the root file system may come later).
     hostname: Option<String>,
     seed: u64,
+    drivers: drivers::Manager,
 }
 
 fn is_device(name: &str) -> bool {
@@ -100,6 +103,22 @@ impl SysScheme {
                 }
                 s
             }
+            "usb" => {
+                let mut s = String::new();
+                for d in rt::hw::usb_devices() {
+                    let ifaces: Vec<String> = d.interfaces().iter().map(|i| format!("{:02x}{:02x}{:02x}", i[0], i[1], i[2])).collect();
+                    let driver = match d.driver() {
+                        rt::hw::UsbDriver::None => "-",
+                        rt::hw::UsbDriver::Hub => "hub",
+                        rt::hw::UsbDriver::Hid => "hid",
+                        rt::hw::UsbDriver::Storage => "storage",
+                        rt::hw::UsbDriver::Net => "usbnet",
+                        rt::hw::UsbDriver::Bluetooth => "btusb",
+                    };
+                    s.push_str(&format!("{:04x}:{:04x} {:02x}{:02x}{:02x} {} {} {}\n", d.vendor, d.product, d.class, d.subclass, d.protocol, d.speed_name().replace(' ', ""), driver, ifaces.join(",")));
+                }
+                s
+            }
             "schemes" => {
                 let mut s = String::new();
                 for name in fs::schemes() {
@@ -108,6 +127,7 @@ impl SysScheme {
                 }
                 s
             }
+            "drivers" => self.drivers.status(),
             "power" => String::from("poweroff\nreboot\n"),
             "hostname" => format!("{}\n", self.hostname()),
             _ => return Err(Error::NotFound),
@@ -152,7 +172,7 @@ impl SysScheme {
 }
 
 fn caps(mask: u64) -> String {
-    let names = ["fb", "input", "blk", "power"];
+    let names = ["fb", "input", "blk", "power", "dev"];
     let list: Vec<&str> = names.iter().enumerate().filter(|(i, _)| mask & (1 << i) != 0).map(|(_, n)| *n).collect();
     if list.is_empty() { String::from("-") } else { list.join(",") }
 }
@@ -245,6 +265,9 @@ fn main() {
         println!("[sysd] nie można utworzyć schematu sys: {}", e.message());
         return;
     }
-    let mut sys = SysScheme { handles: Handles::default(), hostname: None, seed: 0 };
-    server.serve(&mut [("sys", &mut sys)]);
+    let mut sys = SysScheme { handles: Handles::default(), hostname: None, seed: 0, drivers: drivers::Manager::default() };
+    loop {
+        server.serve_within(&mut [("sys", &mut sys)], 50);
+        sys.drivers.tick();
+    }
 }

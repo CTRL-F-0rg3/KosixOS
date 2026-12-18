@@ -534,3 +534,438 @@ reading: {}
 
 zapis: {}
 writing: {}
+
+Zapisano. Otwarte aplikacje odświeżą wygląd za chwilę.
+Saved. Open applications will refresh their look in a moment.
+
+Nie można zapisać wyglądu: {}
+Cannot save the appearance: {}
+
+Szkło paneli i ramek: {}% krycia
+Panel and frame glass: {}% opacity
+
+Tło aplikacji: {}% krycia
+Application background: {}% opacity
+
+Zapisano. Pulpit stosuje reguły od razu.
+Saved. The desktop applies the rules right away.
+
+Nie można zapisać reguł okien: {}
+Cannot save window rules: {}
+
+Okna
+Windows
+
+Dekoracje i przezroczystość okien. Kompozytor rysuje, pulpit decyduje według tych reguł.
+Window decorations and transparency. The compositor draws, the desktop decides by these rules.
+
+Wszystkie okna
+All windows
+
+Dekoracje domyślnie
+Default decorations
+
+Reguły dla aplikacji
+Application rules
+
+Brak reguł: każde okno wygląda tak samo.
+No rules: every window looks the same.
+
+Usuń regułę
+Remove rule
+
+Tytuł okna albo nazwa programu
+Window title or program name
+
+Dodaj regułę
+Add rule
+
+Podaj tytuł okna albo nazwę programu (bez znaku =).
+Enter a window title or program name (without =).
+
+Systemowe
+System
+
+Aplikacji
+Application
+
+Brak
+None
+
+Obecna tapeta
+Current wallpaper
+
+Wzory systemu oraz obrazy PNG i JPG z folderów Obrazy, Pobrane i Pulpit.
+System patterns and PNG and JPG images from Pictures, Downloads and Desktop.
+
+Wypełnij
+Fill
+
+Dopasuj
+Fit
+
+Rozciągnij
+Stretch
+
+Wyśrodkuj
+Center
+
+Kafelki
+Tile
+
+nie można odczytać
+cannot be read
+
+Podgląd ekranu
+Screen preview
+
+Ekran: {}×{}
+Screen: {}×{}
+
+Przyciemnienie: {}%
+Dimming: {}%
+
+Rozmycie: {} px
+Blur: {} px
+
+Tapeta ustawiona.
+Wallpaper set.
+
+Nie można zapisać tapety: {}
+Cannot save the wallpaper: {}
+
+Muzyka
+Music
+
+{} — Muzyka
+{} — Music
+
+Biblioteka
+Library
+
+{} utworów · ~/Muzyka
+{} songs · ~/Muzyka
+
+Brak muzyki. Skopiuj pliki WAV lub MP3 do katalogu Muzyka.
+No music. Copy WAV or MP3 files into the Muzyka folder.
+
+Nic nie gra
+Nothing playing
+
+Wybierz utwór z biblioteki
+Pick a song from the library
+
+wycisz.
+muted
+
+{} — czy działa sterownik soundd?
+{} — is the soundd driver running?
+
+nie można odczytać pliku
+cannot read the file
+
+nieznany format pliku
+unknown file format
+
+nieobsługiwany wariant formatu
+unsupported format variant
+
+brak urządzenia audio (audio:pcm)
+no audio device (audio:pcm)
+
+Obrazy
+Pictures
+
+{} — Obrazy
+{} — Pictures
+
+Brak obrazów w katalogu Obrazy.
+No pictures in the Obrazy folder.
+
+Nie można otworzyć {}
+Cannot open {}
+
+Ustaw jako tapetę
+Set as wallpaper
+
+Karta {} {}:{} — sterownik Wi-Fi jeszcze nie powstał
+{} card {}:{} — there is no Wi-Fi driver yet
+
+Nie wykryto karty Wi-Fi
+No Wi-Fi card found
+
+Nie wykryto adaptera Bluetooth
+No Bluetooth adapter found
+
+Podłącz telefon kablem i włącz w nim tethering USB
+Connect a phone with a cable and turn on USB tethering on it
+
+Brak połączenia kablowego
+No wired connection
+
+Połączono · {}
+Connected · {}
+
+Kabel odłączony
+Cable unplugged
+
+Tethering USB
+USB tethering
+
+Szczegóły
+Details
+
+Trasa: {}
+Route: {}
+
+DNS: {}
+DNS: {}
+
+Adapter {} {} — brak sterownika
+{} adapter {} — no driver
+
+Usługa Bluetooth (btd) nie działa
+The Bluetooth service (btd) is not running
+
+Włączony · {}
+On · {}
+
+Włączony · {} · {}
+On · {} · {}
+
+Uruchamianie adaptera {}…
+Starting adapter {}…
+
+Adapter {} potrzebuje firmware producenta, którego KosixOS jeszcze nie wgrywa
+Adapter {} needs vendor firmware, which KosixOS does not load yet
+
+Adapter {} nie odpowiada
+Adapter {} does not respond
+
+Połączono przez {} · {} · {}
+Connected through {} · {} · {}
+
+{}: czekam na adres od telefonu (DHCP)…
+{}: waiting for an address from the phone (DHCP)…
+
+Telefon {} {} ({}) podłączony — uruchamianie…
+{} phone {} ({}) connected — starting…
+
+Telefon {} {} ({}) — ten protokół nie jest jeszcze obsługiwany
+{} phone {} ({}) — this protocol is not supported yet
+
+Zatrzymaj
+Stop
+
+Szukaj urządzeń
+Search for devices
+
+Szukanie… znaleziono: {}
+Searching… found: {}
+
+Znaleziono: {}
+Found: {}
+
+(bez nazwy)
+(no name)
+
+Nie można otworzyć folderu: {}
+Cannot open the folder: {}
+
+Nie ma takiego folderu: {}
+No such folder: {}
+
+Otwieranie {}…
+Opening {}…
+
+Nie udało się uruchomić {}: {}
+Could not start {}: {}
+
+Brak programu do otwarcia {}
+No program can open {}
+
+Wycięto: {}
+Cut: {}
+
+Skopiowano: {}
+Copied: {}
+
+Nie udało się wkleić {}: {}
+Could not paste {}: {}
+
+Wklejono: {}
+Pasted: {}
+
+Nie można przenieść do kosza {}: {}
+Cannot move {} to the trash: {}
+
+Przeniesiono do kosza: {}
+Moved to the trash: {}
+
+Nie można usunąć {}: {}
+Cannot delete {}: {}
+
+Usunięto: {}
+Deleted: {}
+
+Nie można przywrócić {}: {}
+Cannot restore {}: {}
+
+Przywrócono.
+Restored.
+
+Nowy folder
+New folder
+
+Nowy plik.txt
+New file.txt
+
+Nieprawidłowa nazwa.
+Invalid name.
+
+Wklej
+Paste
+
+Przywróć
+Restore
+
+Usuń na zawsze
+Delete permanently
+
+Otwórz
+Open
+
+Wytnij
+Cut
+
+Kopiuj
+Copy
+
+Zmień nazwę
+Rename
+
+Przenieś do kosza
+Move to trash
+
+Nowy plik
+New file
+
+Pokaż ukryte pliki
+Show hidden files
+
+Ukryj ukryte
+Hide hidden
+
+Pokaż ukryte
+Show hidden
+
+Szukaj w folderze
+Search in folder
+
+Miejsca
+Places
+
+Nazwa
+Name
+
+Rozmiar
+Size
+
+Typ
+Type
+
+Ten folder jest pusty
+This folder is empty
+
+Nic nie pasuje do wyszukiwania
+Nothing matches the search
+
+Opróżnij kosz
+Empty trash
+
+Elementów: {}
+Items: {}
+
+Zaznaczono {} z {}
+Selected {} of {}
+
+Zaznaczono {} z {} · {}
+Selected {} of {} · {}
+
+Usunąć na zawsze ({})?
+Delete permanently ({})?
+
+Tego nie da się cofnąć.
+This cannot be undone.
+
+Anuluj
+Cancel
+
+Kosz
+Trash
+
+{} — Pliki
+{} — Files
+
+Pliki
+Files
+
+Pulpit
+Desktop
+
+Dokumenty
+Documents
+
+Pobrane
+Downloads
+
+Wideo
+Videos
+
+Katalog domowy
+Home
+
+Ustawienia sieci
+Network settings
+
+Szukaj
+Search
+
+Dźwięk
+Sound
+
+Wycisz
+Mute
+
+Brak karty dźwiękowej albo usługa soundd nie działa.
+No sound card, or the soundd service is not running.
+
+Bateria
+Battery
+
+Brak działającej karty sieciowej. Podłącz kabel albo telefon z tetheringiem USB.
+No working network adapter. Plug in a cable or a phone with USB tethering.
+
+Folder
+Folder
+
+Obraz
+Image
+
+Tekst
+Text
+
+Kod źródłowy
+Source code
+
+Strona WWW
+Web page
+
+Aplikacja
+Application
+
+Archiwum
+Archive
+
+Plik
+File

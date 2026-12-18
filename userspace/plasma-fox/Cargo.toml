@@ -10,5 +10,4 @@ rustls = { workspace = true, features = ["aws_lc_rs"] }
 dpi = { workspace = true }
 url = { workspace = true }
 env_logger = { workspace = true }
-rt = { path = "/kosix/userspace/rt", features = ["hosted"] }
-sys-app = { path = "/kosix/userspace/sys/app" }
+eframe = { path = "/kosix/userspace/std/eframe" }

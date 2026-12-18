@@ -101,8 +101,18 @@ enum syscall_nr {
     SYS_GETPPID,
     SYS_FOREIGN_ENTRY,
     SYS_BLK_UNLOCK,
+    SYS_USB_LIST,
+    SYS_PKT_LIST,
+    SYS_PKT_SEND,
+    SYS_PKT_RECV,
+    SYS_FD_PASS,
+    SYS_GS_BASE,
+    SYS_SPAWN_CAPS,
 
     SYS_COUNT,
 };
+
+/* SYS_FD_PASS a0: park fd a1 (returns a token), claim token a1 (returns an fd) */
+enum { FD_PASS_PARK = 0, FD_PASS_CLAIM = 1 };
 
 #endif

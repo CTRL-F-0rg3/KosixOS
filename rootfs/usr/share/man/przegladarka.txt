@@ -1,0 +1,27 @@
+PRZEGLĄDARKA — Plasma Fox
+
+  Plasma Fox to przeglądarka KosixOS: silnik Servo, interfejs w egui
+  (man egui). Uruchomienie: plasma-fox [adres].
+
+NOWA KARTA
+  Pole wyszukiwania (DuckDuckGo albo adres) i kafelki ostatnio
+  odwiedzonych stron. Historia: ~/.config/kosix/eframe-plasma-fox.conf.
+
+KARTY
+  Każda karta ma własną stronę i historię Wstecz/Dalej. Linki
+  z target=_blank i window.open otwierają się w nowej karcie obok.
+  Środkowy przycisk myszy na karcie zamyka ją.
+
+SKRÓTY
+  Ctrl+T          nowa karta
+  Ctrl+W          zamknij kartę (ostatnia zamyka okno)
+  Ctrl+Tab        następna karta
+  Ctrl+L          pasek adresu
+  Ctrl+R, F5      odśwież
+  Alt+← / Alt+→   wstecz / dalej
+
+ZNANE OGRANICZENIA
+  Ikony rysowane przez CSS mask-image (np. na Wikipedii) wyświetlają
+  się jako czarne kwadraty — Servo jeszcze tego nie obsługuje.
+  Strona z wygasłym lub nieznanym certyfikatem pokazuje błąd
+  z przyciskiem „Allow certificate temporarily”.

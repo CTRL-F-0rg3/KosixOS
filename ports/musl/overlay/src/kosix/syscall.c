@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/sysinfo.h>
 #include <sys/uio.h>
 #include <sys/utsname.h>
@@ -84,6 +85,9 @@ static void to_kstat(const struct kosix_stat *k, struct kstat *st)
 	st->st_ino = k->ino ? k->ino : 1;
 	st->st_nlink = k->nlink ? k->nlink : 1;
 	st->st_mode = file_type(k->kind) | (k->mode & 07777);
+	/* AF_UNIX socket names are empty files marked with the sticky bit (unix.c) */
+	if (S_ISREG(st->st_mode) && (k->mode & UNIX_NAME_MARK) && k->size == 0)
+		st->st_mode = S_IFSOCK | (k->mode & 0777);
 	st->st_uid = k->owner & 0xffff;
 	st->st_gid = k->owner >> 16;
 	st->st_size = k->size;
@@ -396,6 +400,10 @@ static long attr_path(int dirfd, const char *path, unsigned long req, void *arg,
 static long do_chmod(int dirfd, const char *path, int fd, unsigned mode)
 {
 	uint32_t m = mode & 07777;
+	/* chmod on a bound AF_UNIX name keeps it a socket (unix.c) */
+	struct kosix_stat k = {0};
+	long found = path ? __kosix_stat_path(dirfd, path, &k) : KS2(K_FSTAT, fd, &k);
+	if (found >= 0 && k.kind != KIND_DIR && (k.mode & UNIX_NAME_MARK) && k.size == 0) m |= UNIX_NAME_MARK;
 	return path ? attr_path(dirfd, path, KCALL_CHMOD, &m, sizeof m) : attr_call(fd, KCALL_CHMOD, &m, sizeof m);
 }
 
@@ -403,6 +411,23 @@ static long do_chown(int dirfd, const char *path, int fd, long uid, long gid)
 {
 	uint32_t ids[2] = {(uint32_t)uid, (uint32_t)gid};
 	return path ? attr_path(dirfd, path, KCALL_CHOWN, ids, sizeof ids) : attr_call(fd, KCALL_CHOWN, ids, sizeof ids);
+}
+
+static long path_op(int op, int dirfd, const char *path);
+
+/* The file system creates directories 0755; private ones (mkdir 0700, as
+ * wineserver and ssh want) get their mode afterwards. */
+#ifndef ARCH_SET_GS
+#define ARCH_SET_GS 0x1001
+#define ARCH_GET_GS 0x1004
+#endif
+
+static long do_mkdir(int dirfd, const char *path, unsigned mode)
+{
+	long r = path_op(K_MKDIR, dirfd, path);
+	unsigned wanted = mode & 07777 & ~022;
+	if (r == 0 && wanted != 0755) do_chmod(dirfd, path, -1, wanted);
+	return r;
 }
 
 static long path_op(int op, int dirfd, const char *path)
@@ -483,10 +508,25 @@ static long do_rlimit(int res, struct rlimit *old)
 	return 0;
 }
 
-static long drained(int fd, long r)
+/* Edge-triggered epoll reports a readiness again only after the caller
+   saw the fd drained. Like Linux callers (tokio) a short transfer counts:
+   they stop there and wait for the next edge instead of retrying. */
+static long drained(int fd, long r, unsigned long want)
 {
-	if (r == -EAGAIN) __kosix_note_drained(fd);
+	if (r == -EAGAIN || (r >= 0 && (unsigned long)r < want)) __kosix_note_drained(fd);
 	return r;
+}
+
+static unsigned long iov_total(const struct iovec *iov, long n)
+{
+	unsigned long total = 0;
+	for (long i = 0; i < n; i++) total += iov[i].iov_len;
+	return total;
+}
+
+static unsigned long msg_total(const struct msghdr *m)
+{
+	return iov_total(m->msg_iov, m->msg_iovlen);
 }
 
 struct kosix_fault;
@@ -507,14 +547,14 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	switch (n) {
 	case SYS_read:
 		if (__kosix_is_eventfd(a)) return __kosix_eventfd_read(a, (void *)b, c);
-		if (__kosix_is_packet(a)) return drained(a, __kosix_packet_read(a, (void *)b, c, 0));
-		if (__kosix_would_block(a, POLLIN)) return drained(a, -EAGAIN);
-		return drained(a, fd_ret(KS3(K_READ, a, b, c)));
+		if (__kosix_is_packet(a)) return drained(a, __kosix_packet_read(a, (void *)b, c, 0), c);
+		if (__kosix_would_block(a, POLLIN)) return drained(a, -EAGAIN, 0);
+		return drained(a, fd_ret(KS3(K_READ, a, b, c)), c);
 	case SYS_write:
 		if (__kosix_is_eventfd(a)) return __kosix_eventfd_write(a, (const void *)b, c);
 		if (__kosix_is_packet(a)) return __kosix_packet_write(a, (const void *)b, c);
-		if (__kosix_would_block(a, POLLOUT)) return drained(a, -EAGAIN);
-		return drained(a, fd_ret(KS3(K_WRITE, a, b, c)));
+		if (__kosix_would_block(a, POLLOUT)) return drained(a, -EAGAIN, 0);
+		return drained(a, fd_ret(KS3(K_WRITE, a, b, c)), c);
 	case SYS_epoll_create: return __kosix_epoll_create(0);
 	case SYS_epoll_create1: return __kosix_epoll_create(a);
 	case SYS_epoll_ctl: return __kosix_epoll_ctl(a, b, c, (void *)d);
@@ -526,20 +566,20 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_connect: return __kosix_connect(a, (const void *)b, c);
 	case SYS_bind: return __kosix_bind(a, (const void *)b, c);
 	case SYS_listen: return __kosix_listen(a, b);
-	case SYS_accept: return drained(a, __kosix_accept(a, (void *)b, (void *)c, 0));
-	case SYS_accept4: return drained(a, __kosix_accept(a, (void *)b, (void *)c, d));
+	case SYS_accept: return drained(a, __kosix_accept(a, (void *)b, (void *)c, 0), 0);
+	case SYS_accept4: return drained(a, __kosix_accept(a, (void *)b, (void *)c, d), 0);
 	case SYS_sendto:
 		if (__kosix_is_packet(a)) return __kosix_packet_write(a, (const void *)b, c);
-		return drained(a, __kosix_sendto(a, (const void *)b, c, d, (const void *)e, f));
+		return drained(a, __kosix_sendto(a, (const void *)b, c, d, (const void *)e, f), c);
 	case SYS_recvfrom:
-		if (__kosix_is_packet(a)) return drained(a, __kosix_packet_read(a, (void *)b, c, d));
-		return drained(a, __kosix_recvfrom(a, (void *)b, c, d, (void *)e, (void *)f));
+		if (__kosix_is_packet(a)) return drained(a, __kosix_packet_read(a, (void *)b, c, d), c);
+		return drained(a, __kosix_recvfrom(a, (void *)b, c, d, (void *)e, (void *)f), c);
 	case SYS_sendmsg:
 		if (__kosix_is_packet(a)) return __kosix_packet_send(a, (const void *)b);
-		return drained(a, __kosix_sendmsg(a, (const void *)b, c));
+		return drained(a, __kosix_sendmsg(a, (const void *)b, c), msg_total((const void *)b));
 	case SYS_recvmsg:
-		if (__kosix_is_packet(a)) return drained(a, __kosix_packet_recv(a, (void *)b, c));
-		return drained(a, __kosix_recvmsg(a, (void *)b, c));
+		if (__kosix_is_packet(a)) return drained(a, __kosix_packet_recv(a, (void *)b, c), msg_total((const void *)b));
+		return drained(a, __kosix_recvmsg(a, (void *)b, c), msg_total((const void *)b));
 	case SYS_getsockname: return __kosix_getsockname(a, (void *)b, (void *)c);
 	case SYS_getpeername: return __kosix_getpeername(a, (void *)b, (void *)c);
 	case SYS_getsockopt: return __kosix_getsockopt(a, b, c, (void *)d, (void *)e);
@@ -548,8 +588,8 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_pipe2: return __kosix_pipe((int *)a, b);
 	case SYS_socketpair: return __kosix_socketpair(a, b, (int *)d);
 	case SYS_shutdown: return __kosix_shutdown(a, b);
-	case SYS_readv: return drained(a, rw_vec(0, a, (const struct iovec *)b, c));
-	case SYS_writev: return drained(a, rw_vec(1, a, (const struct iovec *)b, c));
+	case SYS_readv: return drained(a, rw_vec(0, a, (const struct iovec *)b, c), iov_total((const void *)b, c));
+	case SYS_writev: return drained(a, rw_vec(1, a, (const struct iovec *)b, c), iov_total((const void *)b, c));
 	case SYS_pread64: return positional(0, a, (void *)b, c, d);
 	case SYS_pwrite64: return positional(1, a, (void *)b, c, d);
 	case SYS_open: return __kosix_open(AT_FDCWD, (const char *)a, b);
@@ -573,8 +613,8 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_access: return do_access(AT_FDCWD, (const char *)a);
 	case SYS_faccessat:
 	case SYS_faccessat2: return do_access(a, (const char *)b);
-	case SYS_mkdir: return path_op(K_MKDIR, AT_FDCWD, (const char *)a);
-	case SYS_mkdirat: return path_op(K_MKDIR, a, (const char *)b);
+	case SYS_mkdir: return do_mkdir(AT_FDCWD, (const char *)a, b);
+	case SYS_mkdirat: return do_mkdir(a, (const char *)b, c);
 	case SYS_unlink:
 	case SYS_rmdir: return path_op(K_UNLINK, AT_FDCWD, (const char *)a);
 	case SYS_unlinkat: return path_op(K_UNLINK, a, (const char *)b);
@@ -671,14 +711,17 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_rt_sigprocmask:
 		if (c) memset((void *)c, 0, d);
 		return 0;
-	case SYS_sigaltstack:
-		if (b) *(stack_t *)b = (stack_t){.ss_flags = SS_DISABLE};
-		return 0;
+	case SYS_sigaltstack: return __kosix_sigaltstack((const stack_t *)a, (stack_t *)b);
 	case SYS_brk: return 0;
 	case SYS_arch_prctl:
 		if (a == ARCH_SET_FS) return KS1(K_FS_BASE, b) < 0 ? -EINVAL : 0;
 		if (a == ARCH_GET_FS) {
 			*(uint64_t *)b = thread_pointer();
+			return 0;
+		}
+		if (a == ARCH_SET_GS) return KS1(K_GS_BASE, b) < 0 ? -EINVAL : 0;
+		if (a == ARCH_GET_GS) {
+			*(uint64_t *)b = KS1(K_GS_BASE, -1L);
 			return 0;
 		}
 		return -EINVAL;

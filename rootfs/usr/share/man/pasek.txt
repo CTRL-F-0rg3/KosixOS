@@ -1,0 +1,17 @@
+PASEK
+
+  Górny pasek środowiska Aurora, po prawej:
+    sieć       ikona połączenia (Ethernet, tethering USB); kliknięcie
+               pokazuje karty, adresy i Bluetooth, przycisk prowadzi do
+               Ustawienia → Sieć
+    Bluetooth  widoczny, gdy jest adapter (stan z bt:/status)
+    dźwięk     kliknięcie: głośność i wyciszenie, prawy przycisk wycisza
+    bateria    widoczna, gdy system zna stan baterii (sys:/battery)
+    ⚙          szybkie ustawienia: motyw, akcent, tapeta
+    zasilanie  czas pracy, O systemie, restart, wyłączenie
+
+  Bateria: odczyt wymaga interpretera AML (ACPI), którego jądro jeszcze
+  nie ma, więc na razie ikona się nie pokazuje.
+
+  Pasek jest opisany w desktops/aurora (desktop.html, logic.py,
+  style.css); po zmianach: just studio-generate.

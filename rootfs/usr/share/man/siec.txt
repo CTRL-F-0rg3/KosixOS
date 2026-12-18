@@ -1,0 +1,57 @@
+SIEĆ
+
+  Ustawienia → Sieć pokazuje połączenie kablowe, kartę Wi-Fi, Bluetooth
+  i telefon podłączony kablem USB.
+
+ETHERNET
+  netd obsługuje karty Intel e1000/e1000e (82540–82583, 82577–82579,
+  I217, I218 i I219 aż do Meteor/Arrow Lake) oraz Realtek
+  RTL8111/8168/8169/8136. Kontrolery wbudowane w chipset (I217/I218/I219)
+  bywają po Windowsie lub uśpieniu w trybie niskiego poboru (ULP) —
+  netd sam je wybudza. Gdy firmware nie wpisał adresu MAC do karty,
+  netd czyta go z pamięci NVM we flashu płyty (I219: rejestry flash
+  w BAR0, starsze: BAR1); jeśli i to się nie uda, nadaje adres losowy
+  (02:…). Kolejki zostawione przez UEFI na I219 są opróżniane przed
+  resetem, inaczej karta potrafi się zawiesić.
+  Intel I210/I211/I225/I226 (igb/igc) są wykrywane, ale nie mają
+  jeszcze sterownika.
+  Adres dostaje z DHCP. Polecenia: ip, ifconfig, ping <adres>, arp.
+
+TETHERING USB (internet z telefonu)
+  1. Podłącz telefon kablem USB.
+  2. W telefonie: Ustawienia → Hotspot i tethering → Tethering USB.
+  iPhone: Ustawienia → Hotspot osobisty → Zezwalaj innym na dołączanie,
+  a po podłączeniu potwierdź „Ufaj temu komputerowi”.
+  Kernel (sterownik usbnet) obsługuje:
+    RNDIS    starszy Android,
+    CDC-NCM  Android 12+ (np. Pixel) i nowsze przejściówki,
+    CDC-ECM  większość przejściówek USB-Ethernet i urządzenia z Linuksem,
+    ipheth   iPhone (Apple USB Ethernet, wybierana jest konfiguracja
+             USB, w której telefon ją udostępnia).
+  netd dodaje interfejs usb0 i pobiera adres z DHCP od telefonu.
+  Po odłączeniu interfejs zostaje jako „łącze down”, a ponowne
+  podłączenie tworzy kolejny (usb1, usb2…).
+  Kabel Ethernet i telefon mogą działać jednocześnie: ruch do sieci
+  lokalnej lub serwera DNS danego interfejsu idzie przez niego, reszta
+  przez pierwszy skonfigurowany interfejs (zwykle eth0).
+  Sprawdzenie: cat net:/interfaces, ping 1.1.1.1, test-net.
+
+BLUETOOTH
+  Kernel (sterownik btusb) obsługuje adaptery USB klasy Bluetooth,
+  btd rozmawia z nimi przez HCI i udostępnia schemat bt:
+    cat bt:/status          adapter, adres, stan, czy trwa skanowanie
+    cat bt:/devices         znalezione urządzenia: adres, typ, RSSI, nazwa
+    echo scan > bt:/ctl     szukanie urządzeń (klasyczne i BLE, ok. 10 s)
+    echo stop > bt:/ctl     przerwanie szukania
+  Parowanie i profile (słuchawki, klawiatury) jeszcze nie powstały.
+  Adaptery Intel i Realtek potrzebują firmware producenta wgrywanego
+  przy starcie; KosixOS jeszcze tego nie robi, więc stan pokazuje
+  „needs-firmware”.
+
+WI-FI
+  Karta jest wykrywana (cat sys:/devices, cat sys:/usb), ale sterownika
+  Wi-Fi jeszcze nie ma.
+
+FORMAT sys:/usb
+  vid:pid  klasa  prędkość  sterownik  interfejsy(klasa,podklasa,protokół)
+  sterownik: hub, hid, storage, usbnet, btusb albo - (brak)

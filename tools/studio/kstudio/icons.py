@@ -3,7 +3,8 @@ import math
 NAMES = [
     "terminal", "folder", "settings", "power", "apps", "search", "close", "minimize", "maximize", "plus", "wifi", "volume", "battery", "clock",
     "home", "image", "music", "code", "info", "check", "chevron-left", "chevron-right", "chevron-up", "chevron-down", "bell", "lock", "globe",
-    "text", "monitor", "window", "trash", "game",
+    "text", "monitor", "window", "trash", "game", "play", "pause", "previous", "next", "bluetooth", "usb",
+    "file", "volume-mute", "volume-low", "ethernet",
 ]
 
 W = 2.0
@@ -131,6 +132,13 @@ def gear():
     return p.append(circle(12, 12, 3, True))
 
 
+APP_DOTS = ["#8b5cf6", "#6366f1", "#3b82f6", "#d946ef", "#a78bfa", "#06b6d4", "#f43f5e", "#f59e0b", "#10b981"]
+
+
+def app_dot(i):
+    return circle(5 + (i % 3) * 7, 5 + (i // 3) * 7, 2.9)
+
+
 def build(name):
     if name == "terminal":
         return frame(2, 4, 20, 16, W).append(polyline([(6.5, 9), (9.5, 12), (6.5, 15)], W)).append(line(11.5, 15.5, 17, 15.5, W))
@@ -141,7 +149,10 @@ def build(name):
     if name == "power":
         return arc(12, 13, 7.5, W, 125, 415).append(line(12, 2.5, 12, 11, W))
     if name == "apps":
-        return rect(3, 3, 7.5, 7.5).append(rect(13.5, 3, 7.5, 7.5)).append(rect(3, 13.5, 7.5, 7.5)).append(rect(13.5, 13.5, 7.5, 7.5))
+        p = Path()
+        for i in range(len(APP_DOTS)):
+            p.append(app_dot(i))
+        return p
     if name == "search":
         return ring(10, 10, 6.5, W).append(line(15, 15, 20.5, 20.5, 2.5))
     if name == "close":
@@ -202,6 +213,30 @@ def build(name):
         p = (Path().move(7, 6).line_to(17, 6).cubic(21, 6, 23, 17, 20.5, 18.5).cubic(18.5, 19.5, 16.5, 15.5, 15, 15.5).line_to(9, 15.5)
              .cubic(7.5, 15.5, 5.5, 19.5, 3.5, 18.5).cubic(1, 17, 3, 6, 7, 6).close())
         return p.append(rect_rev(6, 9.6, 5, 1.8)).append(rect_rev(7.6, 8, 1.8, 5)).append(circle(16.5, 9.5, 1.3, True)).append(circle(16.5, 12.5, 1.3, True))
+    if name == "play":
+        return polygon([(7, 4), (20, 12), (7, 20)])
+    if name == "pause":
+        return rect(6, 4, 4, 16).append(rect(14, 4, 4, 16))
+    if name == "previous":
+        return rect(5, 5, 2.5, 14).append(polygon([(19, 5), (19, 19), (8.5, 12)]))
+    if name == "next":
+        return rect(16.5, 5, 2.5, 14).append(polygon([(5, 5), (15.5, 12), (5, 19)]))
+    if name == "bluetooth":
+        return polyline([(7, 7.5), (17, 16.5), (12, 21), (12, 3), (17, 7.5), (7, 16.5)], W)
+    if name == "usb":
+        return (line(12, 5, 12, 18, W).append(polygon([(9, 6.5), (12, 2), (15, 6.5)])).append(circle(12, 19.5, 2.5))
+                .append(polyline([(12, 15), (7, 12), (7, 9.5)], W)).append(rect(5.5, 6.5, 3, 3))
+                .append(polyline([(12, 13), (17, 10), (17, 8.5)], W)).append(circle(17, 7, 1.8)))
+    if name == "file":
+        return polygon([(5, 2), (14, 2), (19, 7), (19, 22), (5, 22)]).append(polygon([(7, 4), (7, 20), (17, 20), (17, 9), (12, 9), (12, 4)]))
+    if name in ("volume-mute", "volume-low"):
+        p = polygon([(3, 9), (7, 9), (12, 4.5), (12, 19.5), (7, 15), (3, 15)])
+        if name == "volume-low":
+            return p.append(arc(12, 12, 4.5, W, -50, 50))
+        return p.append(line(15, 9, 21, 15, W)).append(line(21, 9, 15, 15, W))
+    if name == "ethernet":
+        return (rect(9, 2, 6, 5).append(rect(11, 7, 2, 4)).append(rect(4, 11, 16, 2)).append(rect(4, 13, 2, 4)).append(rect(18, 13, 2, 4))
+                .append(rect(2, 17, 6, 5)).append(rect(16, 17, 6, 5)))
     raise KeyError(name)
 
 
@@ -209,4 +244,7 @@ SVG = {name: build(name).svg() for name in NAMES}
 
 
 def svg(name, color="currentColor"):
+    if name == "apps":
+        dots = "".join(f'<path fill="{c}" d="{app_dot(i).svg()}"/>' for i, c in enumerate(APP_DOTS))
+        return f'<svg viewBox="0 0 24 24" width="100%" height="100%" preserveAspectRatio="xMidYMid meet">{dots}</svg>'
     return f'<svg viewBox="0 0 24 24" width="100%" height="100%" preserveAspectRatio="xMidYMid meet"><path fill="{color}" fill-rule="nonzero" d="{SVG[name]}"/></svg>'

@@ -212,7 +212,7 @@ impl Ide {
         ui.canvas.fill_rect(area, p.surface);
         ui.text(Rect::new(area.x + 12, area.y + 8, area.w - 24, 22), &self.root.clone(), 12, Weight::Bold, p.text_dim, Align::Left);
         let list = Rect::new(area.x, area.y + 36, area.w, area.h - 36);
-        self.tree_scroll = (self.tree_scroll - ui.input.scroll * LINE_H * 3).clamp(0, (self.tree.len() as i32 * 26 - list.h).max(0));
+        self.tree_scroll = (self.tree_scroll + ui.input.scroll * LINE_H * 3).clamp(0, (self.tree.len() as i32 * 26 - list.h).max(0));
         let clip = ui.canvas.push_clip(list);
         let mut clicked = None;
         for (i, node) in self.tree.iter().enumerate() {
@@ -302,7 +302,7 @@ impl Ide {
             ui.set_cursor(sys_app::wire::CURSOR_TEXT);
         }
         let rows = (area.h / LINE_H).max(1);
-        file.scroll = (file.scroll - ui.input.scroll * 3).clamp(0, (file.lines.len() as i32 - 1).max(0));
+        file.scroll = (file.scroll + ui.input.scroll * 3).clamp(0, (file.lines.len() as i32 - 1).max(0));
         if ui.is_focused(id("editor")) {
             for key in frame.keys {
                 file.key(key, key.mods & MOD_SHIFT != 0);
@@ -396,7 +396,17 @@ impl App for Ide {
 }
 
 fn main() {
-    let root = rt::env::args().get(1).cloned().or_else(|| rt::env::var("HOME").map(String::from)).unwrap_or_else(|| String::from("/"));
+    let arg = rt::env::args().get(1).map(|a| rt::fs::absolute(a));
+    let home = || rt::env::var("HOME").map(String::from).unwrap_or_else(|| String::from("/"));
+    // a file opens in the editor, with its folder as the project tree
+    let file = arg.clone().filter(|a| rt::fs::stat(a).is_ok_and(|s| !s.is_dir()));
+    let root = match &file {
+        Some(f) => f.rsplit_once('/').map(|(d, _)| if d.is_empty() { String::from("/") } else { String::from(d) }).unwrap_or_else(home),
+        None => arg.unwrap_or_else(home),
+    };
     let mut app = Ide::new(&root);
+    if let Some(f) = file {
+        app.open_file(&f);
+    }
     sys_app::run(&mut app, 1200, 780);
 }

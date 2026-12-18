@@ -100,7 +100,7 @@ fn native(dev: &PciDev, index: usize, vendor: &'static str, driver: &'static str
         edid: None,
         current: None,
         vram_kib: 0,
-        notes: alloc::vec![format!("sterownik natywny: userspace/{driver} (szkielet) — wyjścia HDMI/DP przez AUX/GMBUS jeszcze nieobsługiwane")],
+        notes: alloc::vec![format!("sterownik natywny {driver}: porty i monitory w jego raporcie, stan w sys:/drivers")],
     }
 }
 
@@ -111,7 +111,7 @@ fn probe() -> Vec<Output> {
         let out = match (dev.vendor, dev.device) {
             (0x1234, 0x1111) => bochs(dev, i),
             (0x1af4, 0x1050) => virtio(dev, i),
-            (0x8086, _) => native(dev, i, "Intel", "intel-gpu"),
+            (0x8086, _) => native(dev, i, "Intel", "intel-gen7/9/12, intel-arc"),
             (0x1002, _) => native(dev, i, "AMD", "amd-gpu"),
             (v, d) => Output {
                 index: i,

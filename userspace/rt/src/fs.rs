@@ -333,6 +333,16 @@ pub fn chown(path: &str, uid: Option<u32>, gid: Option<u32>) -> Result<()> {
     f.call(CALL_CHOWN, &mut req).map(|_| ())
 }
 
+/// Resolves a path given on the command line against `PWD`, the working
+/// directory the shell passes to its children.
+pub fn absolute(path: &str) -> String {
+    if path.starts_with('/') || path.contains(':') {
+        return String::from(path);
+    }
+    let cwd = crate::env::var("PWD").filter(|p| p.starts_with('/')).unwrap_or("/");
+    crate::scheme::normalize(&alloc::format!("{cwd}/{path}"))
+}
+
 pub fn split_scheme(path: &str) -> (&str, &str) {
     match path.find(':') {
         Some(i) if path[..i].bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_' || b == b'.') => (&path[..i], &path[i + 1..]),

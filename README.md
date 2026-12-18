@@ -2,28 +2,51 @@
 
 **KosixOS** is an independent, multi-language operating system built from scratch—without relying on the Linux kernel, BSD, or pre-existing compatibility layers.
 
-The project evolved from experimental prototypes started in 2017 under the name **LightOS** by **Ctrl-F-0rg3**. Today, KosixOS is being built from a clean slate to provide a lightweight, responsive, and bloat-free environment for both developers and everyday users, with a strong focus on security, privacy, and day-to-day usability.
+The project evolved from experimental prototypes started in 2017 under the name **LightOS** by **Ctrl-F-0rg3**. Built from a clean slate, KosixOS provides a lightweight, responsive, and bloat-free environment for both developers and everyday users, with a strong focus on security, privacy, and day-to-day usability. It already boots and runs natively on real `x86_64` bare-metal hardware under both **UEFI** and **Legacy BIOS** firmware.
 
 ## Architecture & Design
 
-KosixOS is officially designed as a **microkernel** operating system, making deliberate performance-oriented trade-offs where hardware throughput and low latency matter most:
+KosixOS is designed as a **microkernel** operating system, making deliberate performance-oriented trade-offs where hardware throughput and low latency matter most:
 
-* **Kernel Space:** Contains core primitives—such as physical/virtual memory management (`MM`), thread scheduling, and interrupt handling—alongside performance-critical subsystems including **USB**, **networking**, and **storage (disk) drivers**. Keeping these in kernel space avoids the overhead of heavy Inter-Process Communication (IPC) and frequent context switches.
-* **Userspace:** All remaining system services, filesystems, and higher-level components run isolated in userspace to improve fault tolerance, security, and overall system stability.
-* **Multi-Architecture Support:** Designed natively for `x86_64`, `ARM64`, and `RISC-V`, supporting both Legacy BIOS and UEFI boot environments.
-* **Multi-Language Codebase:** Written in **Rust, C, Zig, C++, and Assembly**, using each language where it fits best across the hardware abstraction layer, kernel core, and userspace.
+- **Kernel Space:** Contains core primitives—such as physical/virtual memory management (`MM`), thread scheduling, and interrupt handling—alongside performance-critical subsystems including **USB**, **networking**, and **storage (disk) drivers**. Keeping these in kernel space avoids the overhead of heavy Inter-Process Communication (IPC) and frequent context switches.
+- **Userspace:** All remaining system services, filesystems, and higher-level components run isolated in userspace to improve fault tolerance, security, and overall system stability.
+- **Multi-Architecture Support:** Designed natively for `x86_64`, `ARM64`, and `RISC-V`, supporting both Legacy BIOS and UEFI boot environments.
+- **Multi-Language Codebase:** Written in **Rust, C, Zig, C++, and Assembly**, using each language where it fits best across the hardware abstraction layer, kernel core, and userspace.
+
+## Userspace & Desktop Environment
+
+KosixOS ships with a functional graphical environment and a self-hosted developer toolchain:
+
+- **Aurora & Loomcos:** Native desktop environment and window compositor modules providing a complete graphical shell.
+- **Vise LG & UI Studio:** Working macro-based graphics language and dedicated interface design studio for building native graphical interfaces.
+- **Native Application Development:** Full support for building custom applications directly against the system's built-in libraries, native Rust `std` / `cargo` toolchain, and a custom-adapted port of **egui**.
+- **Ported Software & Runtimes:** Includes working ports of **Neovim**, **Vim**, **Servo**, a **Java** runtime, and **Lua** scripting/configuration support.
+
+## Building & Running
+
+The build system is orchestrated via `just`:
+
+- `just std` — Build the native standard library (`std`) and core runtime libraries.
+- `just img` — Generate raw bootable disk images.
+- `just iso` — Build a bootable ISO image for UEFI and Legacy BIOS systems.
+- `just run` — Boot and run the system inside a virtual machine (QEMU).
+- `just studio` — Launch the graphical interface design studio.
 
 ## Roadmap
 
-KosixOS is currently in early active development from a clean slate.
+KosixOS has moved past initial bring-up and is now focused on hardening and expanding the live system:
 
-* **Current Primary Milestone:** Booting and running the system on real, bare-metal `x86` hardware under both **UEFI** and **Legacy BIOS** firmware.
-* **Next Steps:** Expanding core subsystem stability, followed by bring-up on `ARM64` and `RISC-V` platforms.
+- **Current Focus:** Improving overall system stability, advancing the network stack and full internet connectivity, and expanding broader physical hardware driver support.
+- **Next Steps:** Completing architecture bring-up and hardware support for `ARM64` and `RISC-V` platforms.
 
-## Author
+## Authors & Contributors
 
-* **Ctrl-F-0rg3**
-* BunkerForge
+### Authors
+- **Ctrl-F-0rg3**
+- **BunkerForge**
+
+### Contributors
+- **maksenix**
 
 ## License
 

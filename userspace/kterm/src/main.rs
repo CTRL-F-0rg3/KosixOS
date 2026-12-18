@@ -27,6 +27,7 @@ const USAGE_ENTER: u16 = 0x28;
 const USAGE_T: u16 = 0x17;
 const INSTANCE: &str = "kterm";
 const RQ_NEW_WINDOW: u64 = 1;
+const COMMAND_BYTES: usize = 40;
 
 struct Kterm {
     conn: Conn,
@@ -35,10 +36,10 @@ struct Kterm {
 }
 
 impl Kterm {
-    fn open_window(&mut self) {
+    fn open_window(&mut self, command: Option<&str>) {
         let w = (self.conn.width as i32 * 3 / 5).clamp(320, 1100);
         let h = (self.conn.height as i32 * 3 / 5).clamp(200, 700);
-        match Window::open(&self.conn, w, h) {
+        match Window::open(&self.conn, w, h, command) {
             Some(window) => self.windows.push(window),
             None => println!("[kterm] kompozytor odmówił utworzenia okna"),
         }
@@ -57,7 +58,7 @@ impl Kterm {
     fn run(&mut self, surface: u64, command: Command) {
         match command {
             Command::None => {}
-            Command::NewWindow => self.open_window(),
+            Command::NewWindow => self.open_window(None),
             Command::Copy(text) => self.clipboard = text,
             Command::Paste => {
                 let text = self.clipboard.replace('\n', "\r");
@@ -84,7 +85,7 @@ impl Kterm {
                 self.run(surface, command);
             }
             Event::Close { surface } => self.close_window(surface),
-            Event::Bind(BIND_NEW_WINDOW) => self.open_window(),
+            Event::Bind(BIND_NEW_WINDOW) => self.open_window(None),
             _ => {}
         }
     }
@@ -120,9 +121,43 @@ fn autostart() {
     }
 }
 
+/// `kterm -e program args…` runs one command in the new window.
+fn command_arg() -> Option<String> {
+    let args = rt::env::args();
+    (args.get(1).map(String::as_str) == Some("-e") && args.len() > 2).then(|| args[2..].join(" "))
+}
+
+/// A command for a running kterm travels in the message registers: its
+/// length first, then up to COMMAND_BYTES bytes.
+fn pack_command(command: &str) -> Option<[u64; 6]> {
+    let bytes = command.as_bytes();
+    if bytes.len() > COMMAND_BYTES {
+        return None;
+    }
+    let mut regs = [0u64; 6];
+    regs[0] = bytes.len() as u64;
+    for (i, chunk) in bytes.chunks(8).enumerate() {
+        let mut word = [0u8; 8];
+        word[..chunk.len()].copy_from_slice(chunk);
+        regs[1 + i] = u64::from_le_bytes(word);
+    }
+    Some(regs)
+}
+
+fn unpack_command(regs: &[u64; 6]) -> Option<String> {
+    let len = (regs[0] as usize).min(COMMAND_BYTES);
+    if len == 0 {
+        return None;
+    }
+    let bytes: Vec<u8> = regs[1..].iter().flat_map(|r| r.to_le_bytes()).take(len).collect();
+    String::from_utf8(bytes).ok()
+}
+
 fn main() {
+    let command = command_arg();
     if let Some(running) = Endpoint::lookup(INSTANCE) {
-        running.send(&Msg::new(RQ_NEW_WINDOW, &[]));
+        let regs = command.as_deref().and_then(pack_command).unwrap_or_default();
+        running.send(&Msg::new(RQ_NEW_WINDOW, &regs));
         return;
     }
     let Ok(instance) = Endpoint::create(INSTANCE) else { return };
@@ -140,7 +175,7 @@ fn main() {
     conn.bind(BIND_NEW_WINDOW, wire::MOD_LOGO, USAGE_ENTER);
     conn.bind(BIND_NEW_WINDOW, wire::MOD_LOGO, USAGE_T);
     let mut kterm = Kterm { conn, windows: Vec::new(), clipboard: String::new() };
-    kterm.open_window();
+    kterm.open_window(command.as_deref());
     autostart();
     loop {
         let now = now_ms();
@@ -150,7 +185,7 @@ fn main() {
         }
         while let Some(m) = instance.try_recv() {
             if m.label == RQ_NEW_WINDOW {
-                kterm.open_window();
+                kterm.open_window(unpack_command(&m.regs).as_deref());
             }
         }
         pty::pump(now_ms());
