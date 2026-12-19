@@ -43,7 +43,8 @@ const NONBLOCK: u8 = 1;
 const USB_SCAN_MS: u64 = 1000;
 
 /// `net:` scheme
-///   net:/interfaces       one line per interface
+///   net:/interfaces       one line per interface: name, driver, model, MAC, link, IPv4, prefix length
+///                         (fields separated by two spaces)
 ///   net:/eth0             details: MAC, link, IPv4, gateway, DNS, counters
 ///   net:/routes           default route
 ///   net:/ping/1.2.3.4     sends 4 echo requests, the file is the report

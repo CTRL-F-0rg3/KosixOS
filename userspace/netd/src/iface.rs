@@ -220,7 +220,8 @@ impl Iface {
 
     pub fn summary(&self) -> String {
         let ip = self.ip().map_or_else(|| String::from("brak IP"), |ip| format!("{ip}"));
-        format!("{}  {}  {}  {}  {}  {}", self.name, self.driver_name, self.model, mac_text(&self.mac), self.link_text(), ip)
+        let prefix = self.net.ip_addrs().first().map_or(0, IpCidr::prefix_len);
+        format!("{}  {}  {}  {}  {}  {}  {}", self.name, self.driver_name, self.model, mac_text(&self.mac), self.link_text(), ip, prefix)
     }
 
     pub fn routes(&self) -> String {
