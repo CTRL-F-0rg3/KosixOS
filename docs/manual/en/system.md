@@ -67,6 +67,10 @@ A process is a group of threads sharing an address space, descriptors and creden
 
 The scheduler (`fair.c`) shares time fairly, with the policies `SCHED_NORMAL`, `SCHED_BATCH`, `SCHED_IDLE` and the real-time `SCHED_FIFO` and `SCHED_RR` (`rt::proc::sched_set`, `nice`). The kernel supports multiple cores (SMP).
 
+The scheduler accounts the CPU time of every thread (`se.sum_exec`), without splitting it into user and kernel time. `SYS_SCHED_GET` returns it for any thread (`runtime_ns`), and the `cpu_ns` field of `SYS_PROC_INFO` is the sum over all threads of the process, including threads that have already exited (`exited_exec`). The musl overlay exposes it through `clock_gettime(CLOCK_THREAD_CPUTIME_ID)`, `CLOCK_PROCESS_CPUTIME_ID`, `pthread_getcpuclockid`, `clock_getcpuclockid` and `getrusage` (`RUSAGE_SELF`, `RUSAGE_THREAD`; all of it goes to `ru_utime`). Test: `test-cputime`.
+
+A process name (16 characters, shown by `ps` and `sys:/proc`) comes from `argv[0]`. musl starts a dynamic program as `ld-musl-x86_64.so.1 <program> <arguments>`, so in that case the kernel takes the name from the second argument: a Java process is called `java`, not `ld-musl-x86_64`.
+
 ## Signals and exceptions
 
 CPU exceptions (page fault, division by zero) are delivered by the kernel to a dispatcher in user space (`SYS_FAULT_ENTRY`/`SYS_FAULT_RETURN`), which musl turns into synchronous signals (`SIGSEGV`, `SIGFPE`). Asynchronous signals between threads (`kill`, `tkill`) are still ignored.
@@ -270,7 +274,9 @@ Drivers (`ps2d`, `i2chidd`, USB HID in the kernel) turn device signals into `INP
 
 # Networking
 
-`netd` (smoltcp) handles PCI network cards (e1000, rtl8169) and USB networking from the kernel (`usbnet`: CDC-ECM, RNDIS, phone tethering). It provides DHCP, DNS and TCP/UDP sockets under `net:tcp` and `net:udp`; musl maps BSD sockets onto them, so `connect`, `send`, `recv` and `getaddrinfo` work. Still missing: `listen`/`accept`, IPv6, TLS and Wi-Fi. `btd` handles Bluetooth adapters over HCI (device discovery for now).
+`netd` (smoltcp) handles PCI network cards (e1000, rtl8169) and USB networking from the kernel (`usbnet`: CDC-ECM, RNDIS, phone tethering). It provides DHCP, DNS and TCP/UDP sockets under `net:tcp` and `net:udp`; musl maps BSD sockets onto them, so `connect`, `send`, `recv` and `getaddrinfo` work. Still missing: `listen`/`accept`, IPv6, TLS and Wi-Fi.
+
+`net:/interfaces` describes the interfaces, one per line, with fields separated by two spaces: name, driver, model, MAC, link state, IPv4 address (or `brak IP`) and prefix length. It is read by Settings, the kosh `ip` command and `java.net.NetworkInterface`. New fields are only ever appended to the end of the line. `btd` handles Bluetooth adapters over HCI (device discovery for now).
 
 # Sound
 

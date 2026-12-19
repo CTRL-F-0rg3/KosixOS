@@ -285,11 +285,75 @@ static long do_affinity(size_t size, unsigned char *mask)
 	return used;
 }
 
+struct kosix_sched {
+	int32_t policy, priority;
+	uint64_t runtime_ns, vruntime_ns, switches, wait_ns;
+};
+
+struct kosix_proc_info {
+	uint64_t pid, state, caps;
+	char name[16];
+	uint64_t parent;
+	uint32_t uid, gid;
+	uint64_t threads, cpu_ns, started_ns;
+	int64_t nice;
+};
+
+static long thread_cpu_ns(long tid, uint64_t *ns)
+{
+	struct kosix_sched s;
+	long r = KS2(K_SCHED_GET, tid, &s);
+	if (r < 0) return -EINVAL;
+	*ns = s.runtime_ns;
+	return 0;
+}
+
+static long process_cpu_ns(long pid, uint64_t *ns)
+{
+	struct kosix_proc_info info;
+	for (long cursor = 0; (cursor = KS2(K_PROC_INFO, cursor, &info)) > 0;) {
+		if ((long)info.pid == pid) {
+			*ns = info.cpu_ns;
+			return 0;
+		}
+	}
+	return -EINVAL;
+}
+
+/* pthread_getcpuclockid and clock_getcpuclockid encode the id as
+   (-id-1)*8 + 6 for a thread and (-id-1)*8 + 2 for a process. */
+static long cpu_clock(clockid_t clk, uint64_t *ns)
+{
+	if (clk == CLOCK_THREAD_CPUTIME_ID) return thread_cpu_ns(0, ns);
+	if (clk == CLOCK_PROCESS_CPUTIME_ID) return process_cpu_ns(KS0(K_GETPID), ns);
+	long id = ~(clk >> 3);
+	return clk & 4 ? thread_cpu_ns(id, ns) : process_cpu_ns(id, ns);
+}
+
 static long do_clock(clockid_t clk, struct timespec *ts)
 {
-	uint64_t ns = clk == CLOCK_REALTIME || clk == CLOCK_REALTIME_COARSE ? (uint64_t)KS0(K_CLOCK_REALTIME) : (uint64_t)KS0(K_TIME_NS);
+	uint64_t ns;
+	if (clk == CLOCK_REALTIME || clk == CLOCK_REALTIME_COARSE) {
+		ns = KS0(K_CLOCK_REALTIME);
+	} else if (clk == CLOCK_THREAD_CPUTIME_ID || clk == CLOCK_PROCESS_CPUTIME_ID || clk < 0) {
+		long r = cpu_clock(clk, &ns);
+		if (r < 0) return r;
+	} else {
+		ns = KS0(K_TIME_NS);
+	}
 	ts->tv_sec = ns / 1000000000ULL;
 	ts->tv_nsec = ns % 1000000000ULL;
+	return 0;
+}
+
+static long do_rusage(int who, struct rusage *ru)
+{
+	uint64_t ns = 0;
+	memset(ru, 0, sizeof(*ru));
+	if (who == RUSAGE_THREAD) thread_cpu_ns(0, &ns);
+	else if (who == RUSAGE_SELF) process_cpu_ns(KS0(K_GETPID), &ns);
+	ru->ru_utime.tv_sec = ns / 1000000000ULL;
+	ru->ru_utime.tv_usec = ns % 1000000000ULL / 1000;
 	return 0;
 }
 
@@ -766,9 +830,7 @@ long __kosix_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_getrlimit: return do_rlimit(a, (struct rlimit *)b);
 	case SYS_prlimit64: return do_rlimit(b, (struct rlimit *)d);
 	case SYS_setrlimit: return 0;
-	case SYS_getrusage:
-		memset((void *)b, 0, sizeof(struct rusage));
-		return 0;
+	case SYS_getrusage: return do_rusage(a, (struct rusage *)b);
 	case SYS_getcwd: {
 		const char *cwd = __kosix_cwd();
 		size_t len = strlen(cwd) + 1;

@@ -95,6 +95,7 @@ typedef struct proc {
   uint64_t gs_base; /* Wine keeps the Windows TEB here */
   struct proc *group;
   uint32_t threads;
+  uint64_t exited_exec; /* CPU time of the group's finished threads */
   uint64_t clear_tid;
   uint64_t fault_entry;
   uint64_t foreign_entry;
@@ -128,6 +129,7 @@ int proc_set_cred(int pid, const struct cred *c, uint32_t flags);
 void proc_set_fs_base(uint64_t base);
 void proc_set_gs_base(uint64_t base);
 void proc_poke(proc_t *p);
+uint64_t proc_cpu_ns(const proc_t *leader);
 proc_t *proc_current(void);
 proc_t *proc_by_pid(int pid);
 proc_t *proc_alive(int pid);

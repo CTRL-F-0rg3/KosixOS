@@ -49,7 +49,7 @@ def wallgen_binary():
     compiler = shutil.which("g++") or shutil.which("clang++")
     if not compiler:
         return None
-    cmd = [compiler, "-O2", "-std=c++20", "-DSYS_HOSTED", "-fno-exceptions", f"-I{WALLGEN_SRC}", f"-I{CPP / 'include'}", str(sources[0])]
+    cmd = [compiler, "-O2", "-std=c++20", "-fno-exceptions", f"-I{WALLGEN_SRC}", f"-I{CPP / 'include'}", str(sources[0])]
     cmd += [str(p) for p in sources[2:]] + ["-o", str(target)]
     result = subprocess.run(cmd, capture_output=True, text=True)
     return target if result.returncode == 0 else None

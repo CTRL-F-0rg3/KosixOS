@@ -26,7 +26,7 @@ build_program() {
 	rm -rf "$out"
 	mkdir -p "$out"
 	$TARGET-g++ $CXXFLAGS_SYS -c "$SYS/demo/$name.cpp" -o "$out/$name.o"
-	$TARGET-g++ -nostdlib++ "$out/$name.o" -o "$out/$name" -L"$WORK/sys" -lsys -lkosix -lm
+	$TARGET-g++ "$out/$name.o" -o "$out/$name" -L"$WORK/sys" -lsys -lkosix -lm
 	install -Dm755 "$out/$name" "$STAGE/usr/bin/$name"
 }
 

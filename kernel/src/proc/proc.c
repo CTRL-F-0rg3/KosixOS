@@ -512,6 +512,7 @@ static void release_thread(proc_t *t) {
   t->space = 0;
   t->released = true;
   t->state = P_FREE;
+  leader->exited_exec += t->se.sum_exec;
   leader->threads--;
   if (leader->threads > 0) return;
   if (leader->state == P_BLOCKED && leader->wait == W_PARKED) {
@@ -519,6 +520,15 @@ static void release_thread(proc_t *t) {
   } else if (leader->state == P_ZOMBIE && !leader->released && !on_cpu(leader)) {
     release(leader);
   }
+}
+
+uint64_t proc_cpu_ns(const proc_t *leader) {
+  uint64_t ns = leader->exited_exec;
+  for (int i = 0; i < PROC_MAX; i++) {
+    const proc_t *t = &g_procs[i];
+    if (t->state != P_FREE && t->group == leader) ns += t->se.sum_exec;
+  }
+  return ns;
 }
 
 static void release(proc_t *p) {

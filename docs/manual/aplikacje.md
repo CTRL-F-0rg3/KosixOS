@@ -21,7 +21,7 @@ Biblioteki systemu ukrywają oba mechanizmy. Ten podręcznik pokazuje, z któryc
 | Rust **no_std** | `rt`, `sys-app`, `sys-widgets`, `vise`, `wire` | Aplikacje systemowe uruchamiane bardzo wcześnie, małe narzędzia, kod współdzielony z demonami. |
 | **C** | musl + `libkosix` (`kosix/ui.h`, `kosix/draw.h`) | Proste programy okienkowe, gry, porty istniejącego kodu C. Kompiluje się też w samym systemie (`cc`). |
 | **C++** | `libsys` (`sys/ui.hpp`) lub `kosix/ui.hpp` | Programy z antyaliasingiem, motywem i widżetami systemu. |
-| Inne | Java (port Temurin), Lua, programy przez SDL3 | Patrz [Podręcznik portowania](porty.md). |
+| Inne | Java (OpenJDK 27 zbudowany ze źródeł dla KosixOS), Lua, programy przez SDL3 | Patrz [Podręcznik portowania](porty.md). |
 
 > **Wskazówka:** nowe programy w Rust pisz na **std** (workspace `userspace/std`, target `x86_64-unknown-kosix`). `no_std` zostaw dla demonów, sterowników i modułów rozruchowych.
 
@@ -170,6 +170,18 @@ int main(void)
 x86_64-kosix-gcc witaj.c -lkosix -o witaj   # na komputerze
 cc witaj.c -lkosix -o witaj                 # w KosixOS
 ```
+
+Lista procesów i stan systemu bez parsowania tekstu z `sys:/proc`:
+
+```c
+struct kx_proc_info p;
+for (long cursor = 0; (cursor = kx_proc_info(cursor, &p)) > 0;)
+        printf("%llu %s, CPU %llu ms\n", (unsigned long long)p.pid, p.name, (unsigned long long)(p.cpu_ns / 1000000));
+struct kx_sysinfo s;
+kx_sysinfo(&s);   /* mem_total, mem_free, uptime_ns, procs, cpus, version */
+```
+
+`kx_proc_info` zwraca następny kursor albo 0 na końcu listy. `cpu_ns` to czas CPU wszystkich wątków procesu, `started_ns` czas startu od uruchomienia systemu, `state` to `KX_PROC_READY`, `RUNNING`, `WAITING` albo `ZOMBIE`.
 
 Biblioteka C to musl z warstwą KosixOS: działają pliki, `fork`/`exec`, `posix_spawn`, wątki (`pthread`), potoki, gniazda TCP/UDP i Unix (`socketpair`), `dlopen`. Szczegóły i ograniczenia opisuje [Podręcznik portowania](porty.md).
 

@@ -1,0 +1,42 @@
+--- a/bfd/config.bfd
++++ b/bfd/config.bfd
+@@ -1341,7 +1341,7 @@
+     targ_archs="$targ_archs bfd_powerpc_arch bfd_rs6000_arch"
+     want64=true
+     ;;
+-  x86_64-*-dicos* | x86_64-*-dragonfly* | x86_64-*-haiku* | x86_64-*-redox*)
++  x86_64-*-dicos* | x86_64-*-dragonfly* | x86_64-*-haiku* | x86_64-*-redox* | x86_64-*-kosix*)
+     targ_defvec=x86_64_elf64_vec
+     targ_selvecs="i386_elf32_vec"
+     want64=true
+--- a/config.sub
++++ b/config.sub
+@@ -2109,6 +2109,7 @@
+ 	| secbsd* \
+ 	| sei* \
+ 	| serenity* \
++	| kosix* \
+ 	| sim* \
+ 	| skyos* \
+ 	| solaris* \
+--- a/gas/configure.tgt
++++ b/gas/configure.tgt
+@@ -243,6 +243,7 @@
+     esac ;;
+   i386-*-lynxos*)			fmt=elf em=lynx ;;
+   i386-*-redox*)			fmt=elf ;;
++  i386-*-kosix*)			fmt=elf ;;
+   i386-*-solaris*)			fmt=elf em=solaris ;;
+   i386-*-freebsd* \
+   | i386-*-kfreebsd*-gnu)		fmt=elf em=freebsd ;;
+--- a/ld/configure.tgt
++++ b/ld/configure.tgt
+@@ -953,6 +953,8 @@
+ x86_64-*-redox*)	targ_emul=elf_x86_64
+ 			targ_extra_emuls=elf_i386
+ 			;;
++x86_64-*-kosix*)	targ_emul=elf_x86_64
++			;;
+ x86_64-*-solaris2*)
+ 			targ_emul=elf_x86_64_sol2
+ 			targ_extra_libpath=elf_i386_sol2

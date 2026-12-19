@@ -9,6 +9,28 @@ Help is welcome, especially with the scheduler, memory management and other part
 - Every pull request is reviewed. Please wait for it to be accepted before it is merged.
 - Before a bigger change, open an issue so that two people don't work on the same thing.
 
+## Documentation of every addition
+
+Every new element, whether a driver, daemon, library, application, port, system call or scheme, comes with a detailed description in the same pull request. It must say:
+
+- what the element does and why it is needed;
+- how it works: its structure, the data flow, the protocols or hardware registers it uses, and the order in which things happen;
+- how it connects to the rest of the system: which schemes, endpoints, system calls, capabilities and configuration files it uses or provides;
+- what it does not support yet, its known limitations and what happens when it fails;
+- how it was tested: in QEMU, on which real hardware, and with which commands.
+
+The description goes into the manual (`docs/manual/`, in Polish and English) or into the crate documentation (`//!`), not only into the pull request text. A pull request that adds something without such a description is not merged, even if the code works.
+
+## Ports are built from source
+
+A port means software built from its source code for KosixOS, against the KosixOS libc, system calls and libraries. KosixOS is not a Linux compatibility layer, and it should not pretend to be Linux.
+
+- Do not ship prebuilt binaries made for Linux distributions (Alpine, glibc builds, vendor tarballs) as a port, even if they happen to run thanks to musl compatibility.
+- Patch the source where KosixOS differs from Linux, and keep those patches in `ports/<name>/` with a description of each one.
+- A port whose source has not been built yet can stay temporarily as a prebuilt binary only if its recipe and its documentation clearly mark it as a temporary stand-in, and an issue tracks the real port.
+
+The reason is that a downloaded Linux binary only shows that KosixOS can imitate Linux well enough. It says nothing about whether the program works on KosixOS's own interfaces. It also hides missing system features behind Linux-specific behavior that may break at any time, and it cannot be fixed or adapted here. The Java runtime is the example: it was meant to be OpenJDK built from source for KosixOS, not the Temurin binary for Alpine Linux.
+
 ## Code review
 
 Code review is the most important step before a merge. A reviewer reads the whole diff, not only the description, and does not approve code that nobody can explain.
