@@ -1,0 +1,46 @@
+--- a/src/nvim/os/process.c
++++ b/src/nvim/os/process.c
+@@ -31,7 +31,7 @@
+ # include "nvim/macros_defs.h"
+ #endif
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__kosix__)
+ # include <stdio.h>
+ #endif
+ 
+@@ -219,6 +219,34 @@
+     (*proc_count)++;
+   }
+   fclose(fp);
++
++#elif defined(__kosix__)
++  // sys:/proc lists every process as "PID PPID UID ..." under a header line.
++  FILE *fp = fopen("sys:/proc", "r");
++  if (fp == NULL) {
++    return 2;
++  }
++  char line[256];
++  bool exists = false;
++  while (fgets(line, sizeof(line), fp) != NULL) {
++    int pid;
++    int parent;
++    if (sscanf(line, "%d %d", &pid, &parent) != 2) {
++      continue;
++    }
++    exists = exists || pid == ppid;
++    if (parent == ppid) {
++      temp = xrealloc(temp, (*proc_count + 1) * sizeof(*temp));
++      temp[*proc_count] = pid;
++      (*proc_count)++;
++    }
++  }
++  fclose(fp);
++  if (!exists) {
++    xfree(temp);
++    *proc_count = 0;
++    return 1;  // Process not found.
++  }
+ #endif
+ 
+   *proc_list = temp;

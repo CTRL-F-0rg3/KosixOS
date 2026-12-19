@@ -592,7 +592,7 @@ kret_t sys_proc_info(ARGS) {
     out->uid = p->group->cred.uid;
     out->gid = p->group->cred.gid;
     out->threads = p->group == p ? p->threads : 0;
-    out->cpu_ns = p->se.sum_exec;
+    out->cpu_ns = proc_cpu_ns(p);
     out->started_ns = p->started * (1000000000ULL / PROC_TICK_HZ);
     out->nice = p->se.nice;
     return i + 1;
@@ -902,10 +902,23 @@ static kret_t spawn_args_from(uint64_t block, uint64_t len, struct spawn_args *a
   return args->argc == 0 ? K_EINVAL : K_OK;
 }
 
-static void program_name(const struct spawn_args *args, char name[16]) {
-  size_t start = 0, n = 0;
-  for (size_t i = 0; i < args->len && args->block[i] != 0; i++) {
+static size_t basename_at(const struct spawn_args *args, size_t from) {
+  size_t start = from;
+  for (size_t i = from; i < args->len && args->block[i] != 0; i++) {
     if (args->block[i] == '/' || args->block[i] == ':') start = i + 1;
+  }
+  return start;
+}
+
+/* Dynamic programs are started as "ld-musl-x86_64.so.1 <program> <args>":
+   the process is named after the program, not after the loader. */
+static void program_name(const struct spawn_args *args, char name[16]) {
+  static const char loader[] = "ld-musl-";
+  size_t start = basename_at(args, 0), n = 0;
+  if (args->argc > 1 && args->len > start + sizeof(loader) - 1 && memcmp(args->block + start, loader, sizeof(loader) - 1) == 0) {
+    size_t next = start;
+    while (next < args->len && args->block[next] != 0) next++;
+    if (next + 1 < args->len && args->block[next + 1] != 0) start = basename_at(args, next + 1);
   }
   while (n + 1 < 16 && start + n < args->len && args->block[start + n] != 0) {
     name[n] = args->block[start + n];

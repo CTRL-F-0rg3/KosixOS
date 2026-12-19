@@ -118,7 +118,7 @@ ports *names:
 # Builds musl and the cross toolchain (needed to link std programs) if they are missing.
 ports-toolchain:
     @need=""; \
-    for f in build/sysroot/usr/lib/libc.a:musl build/toolchain/bin/x86_64-kosix-gcc:toolchain build/toolchain/bin/x86_64-kosix-dynamic-gcc:toolchain; do \
+    for f in build/sysroot/usr/lib/libc.a:musl build/cross/bin/x86_64-kosix-ld:binutils build/cross/bin/x86_64-kosix-gcc:gcc build/toolchain/bin/x86_64-kosix-gcc:toolchain build/toolchain/bin/x86_64-kosix-dynamic-gcc:toolchain; do \
         [ -e "${f%%:*}" ] || case " $need " in *" ${f##*:} "*) ;; *) need="$need ${f##*:}";; esac; \
     done; \
     if [ -n "$need" ]; then echo "budowanie toolchaina:$need"; bash ports/build.sh $need; fi

@@ -67,6 +67,10 @@ Proces jest grupą wątków ze wspólną przestrzenią adresową, deskryptorami 
 
 Planista (`fair.c`) przydziela czas sprawiedliwie, z politykami `SCHED_NORMAL`, `SCHED_BATCH`, `SCHED_IDLE` oraz czasu rzeczywistego `SCHED_FIFO` i `SCHED_RR` (`rt::proc::sched_set`, `nice`). Jądro obsługuje wiele rdzeni (SMP).
 
+Planista liczy czas CPU każdego wątku (`se.sum_exec`), bez podziału na czas użytkownika i jądra. `SYS_SCHED_GET` zwraca go dla dowolnego wątku (`runtime_ns`), a `SYS_PROC_INFO` w polu `cpu_ns` podaje sumę wszystkich wątków procesu razem z wątkami już zakończonymi (`exited_exec`). Nakładka musl udostępnia to przez `clock_gettime(CLOCK_THREAD_CPUTIME_ID)`, `CLOCK_PROCESS_CPUTIME_ID`, `pthread_getcpuclockid`, `clock_getcpuclockid` i `getrusage` (`RUSAGE_SELF`, `RUSAGE_THREAD`; cały czas trafia do `ru_utime`). Test: `test-cputime`.
+
+Nazwa procesu (16 znaków, widoczna w `ps` i `sys:/proc`) pochodzi z `argv[0]`. Program dynamiczny musl uruchamia jako `ld-musl-x86_64.so.1 <program> <argumenty>`, więc w takim przypadku jądro bierze nazwę z drugiego argumentu: proces Javy nazywa się `java`, a nie `ld-musl-x86_64`.
+
 ## Sygnały i wyjątki
 
 Wyjątki procesora (błąd strony, dzielenie przez zero) jądro dostarcza do dyspozytora w przestrzeni użytkownika (`SYS_FAULT_ENTRY`/`SYS_FAULT_RETURN`), który w musl zamienia je na sygnały synchroniczne (`SIGSEGV`, `SIGFPE`). Asynchroniczne sygnały między wątkami (`kill`, `tkill`) są jeszcze ignorowane.
@@ -270,7 +274,9 @@ Sterowniki (`ps2d`, `i2chidd`, HID przez USB w jądrze) zamieniają sygnały urz
 
 # Sieć
 
-`netd` (smoltcp) obsługuje karty PCI (e1000, rtl8169) i sieć USB z jądra (`usbnet`: CDC-ECM, RNDIS, tethering z telefonu). Daje DHCP, DNS i gniazda TCP/UDP pod `net:tcp` i `net:udp`; musl zamienia na nie gniazda BSD, więc działają `connect`, `send`, `recv`, `getaddrinfo`. Brakuje jeszcze `listen`/`accept`, IPv6, TLS i Wi-Fi. `btd` obsługuje adaptery Bluetooth przez HCI (na razie wyszukiwanie urządzeń).
+`netd` (smoltcp) obsługuje karty PCI (e1000, rtl8169) i sieć USB z jądra (`usbnet`: CDC-ECM, RNDIS, tethering z telefonu). Daje DHCP, DNS i gniazda TCP/UDP pod `net:tcp` i `net:udp`; musl zamienia na nie gniazda BSD, więc działają `connect`, `send`, `recv`, `getaddrinfo`. Brakuje jeszcze `listen`/`accept`, IPv6, TLS i Wi-Fi.
+
+`net:/interfaces` opisuje interfejsy, po jednym w wierszu, z polami oddzielonymi dwiema spacjami: nazwa, sterownik, model, MAC, stan łącza, adres IPv4 (albo `brak IP`) i długość prefiksu. Czytają go Ustawienia, polecenie `ip` w kosh i `java.net.NetworkInterface`. Nowe pola dopisuje się tylko na końcu wiersza. `btd` obsługuje adaptery Bluetooth przez HCI (na razie wyszukiwanie urządzeń).
 
 # Dźwięk
 

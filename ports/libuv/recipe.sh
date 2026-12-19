@@ -19,7 +19,7 @@ build() {
 	mkdir -p "$out"
 	cross_env
 	for unit in "${SOURCES[@]}"; do
-		$CC $CFLAGS -U__linux__ -U__linux -Ulinux -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 \
+		$CC $CFLAGS -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 \
 			-I"$src/include" -I"$src/src" -c "$src/src/$unit.c" -o "$out/${unit//\//_}.o"
 	done
 	ar rcs "$out/libuv.a" "$out"/*.o
