@@ -1,0 +1,43 @@
+// Pozycja w pliku: numer linii i kolumny (od 1), jak w `SourceFile::line_col` w Rust.
+// Kolumna liczy znaki, a nie bajty: w `żółw x` nazwa `x` jest w kolumnie 6.
+
+use crate::text::utf8;
+
+public struct LineCol {
+    public line : usize,
+    public col  : usize,
+}
+
+// Przesuwa się po tekście tylko do przodu, więc kolejne tokeny kosztują razem
+// tyle, co jedno przejście przez plik.
+public struct LineTracker {
+    public text     : str,
+    public position : usize,
+    public line     : usize,
+    public col      : usize,
+}
+
+impl LineTracker {
+    public fn new(text : str) -> Self = Self { text, position: 0, line: 1, col: 1 };
+
+    // Pozycja bajtu `offset`; `offset` nie może być mniejszy niż w poprzednim wywołaniu.
+    public fn advance_to(mut self, offset : usize) -> LineCol {
+        while self.position < offset and self.position < self.text.len() {
+            let byte : u8 = self.text[self.position];
+            if byte == '\n' as u8 {
+                self.line += 1;
+                self.col = 1;
+            } elif utf8::is_char_start(byte) {
+                self.col += 1;
+            }
+            self.position += 1;
+        }
+        LineCol { line: self.line, col: self.col }
+    }
+}
+
+// Pozycja bajtu `offset` liczona od początku tekstu.
+public fn line_col(text : str, offset : usize) -> LineCol {
+    let mut tracker : LineTracker = LineTracker::new(text);
+    tracker.advance_to(offset)
+}

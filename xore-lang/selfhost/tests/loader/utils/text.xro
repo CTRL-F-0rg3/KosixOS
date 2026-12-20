@@ -1,0 +1,3 @@
+#included <"ffi.xrh">;
+#included <"../vector.xrh">;
+public fn upper(s : str) -> str = s;

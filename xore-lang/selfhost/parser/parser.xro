@@ -1,0 +1,411 @@
+// Rdzeń parsera: poruszanie się po tokenach, zgłaszanie błędów i odzyskiwanie po błędzie.
+// Odpowiednik crates/xore_parser/src/parser.rs.
+//
+// Funkcje parsujące zwracają `T ! Reported`. `Reported` znaczy „błąd został już zgłoszony”:
+// przerywa bieżącą konstrukcję, a wywołujący decyduje, gdzie wznowić czytanie
+// (`skip_to_statement_end`, `skip_to_next_item`). Dzięki temu parser zgłasza od razu
+// wszystkie błędy w pliku, a nie tylko pierwszy.
+//
+// Parser to zwykła struktura przekazywana jako `mut p : Parser` do funkcji w plikach
+// `items.xro`, `expressions.xro`... (jak `Lexer` w lekserze).
+
+use crate::diagnostics::diagnostic;
+use crate::diagnostics::diagnostic::{Diagnostic, Span};
+use crate::lexer::token;
+use crate::lexer::token::{Keyword, Token, TokenKind};
+use crate::syntax::ast::{Ast, Ident};
+
+public enum Reported {
+    Reported,
+}
+
+// Token zmieniony przy rozbijaniu `>>` na `>` `>` (do cofnięcia przy nieudanej próbie).
+struct SplitToken {
+    index    : usize,
+    original : Token,
+}
+
+public struct Parser {
+    // numer pliku i jego tekst (do miejsc w błędach i tekstu liczb w komunikatach)
+    public file            : usize,
+    public text            : str,
+    public tokens          : [Token],
+    public pos             : usize,
+    public ast             : Ast,
+    // Zgłoszone błędy, wypisywane na końcu (nieudana próba `checkpoint`/`rewind` może je wycofać).
+    public errors          : [Diagnostic],
+    // Czy w bieżącym wyrażeniu wolno użyć literału struktury `Nazwa { ... }`.
+    // Wyłączone w warunkach `if`/`while`/`match`/`for`, bo tam `{` zaczyna blok:
+    // `if x == y { ... }` to nie jest struktura `y`.
+    public struct_literals : bool,
+    split_tokens           : [SplitToken],
+}
+
+// Tokeny muszą kończyć się `Eof` (tak zwraca `lexer::tokenize`).
+public fn new(file : usize, text : str, own tokens : [Token]) -> Parser {
+    Parser { file, text, tokens, pos: 0, ast: Ast::new(), errors: [], struct_literals: true, split_tokens: [] }
+}
+
+// ---------- podglądanie ----------
+
+// Bieżący token.
+public fn peek(p : Parser) -> Token = p.tokens[p.pos];
+
+// Rodzaj bieżącego tokenu.
+public fn kind(p : Parser) -> TokenKind = p.tokens[p.pos].kind;
+
+// Rodzaj tokenu `n` pozycji dalej (`nth_kind(p, 0) == kind(p)`).
+public fn nth_kind(p : Parser, n : usize) -> TokenKind {
+    let mut index : usize = p.pos + n;
+    if index >= p.tokens.len() {
+        index = p.tokens.len() - 1;
+    }
+    p.tokens[index].kind
+}
+
+public fn at(p : Parser, expected : TokenKind) -> bool = kind(p) == expected;
+
+public fn at_keyword(p : Parser, keyword : Keyword) -> bool = kind(p) == TokenKind::Keyword(keyword);
+
+public fn at_eof(p : Parser) -> bool = kind(p) == TokenKind::Eof;
+
+// Gdzie zaczyna się bieżący token.
+public fn start(p : Parser) -> usize = p.tokens[p.pos].start;
+
+// Gdzie kończy się ostatnio pobrany token (koniec węzła, który właśnie przeczytaliśmy).
+public fn previous_end(p : Parser) -> usize {
+    if p.pos == 0 {
+        return p.tokens[0].start;
+    }
+    p.tokens[p.pos - 1].end
+}
+
+// Miejsce bieżącego tokenu.
+public fn current_span(p : Parser) -> Span = diagnostic::span(p.file, p.tokens[p.pos].start, p.tokens[p.pos].end);
+
+// Pusty zakres tuż za ostatnio pobranym tokenem (np. „tu brakuje `;`”).
+public fn after_previous(p : Parser) -> Span {
+    let end : usize = previous_end(p);
+    diagnostic::span(p.file, end, end)
+}
+
+// Miejsce jednoznakowego tokenu (nawiasu) zaczynającego się w `start`.
+public fn bracket_span(p : Parser, start : usize) -> Span = diagnostic::span(p.file, start, start + 1);
+
+// Zakres od `start` do końca ostatnio pobranego tokenu.
+public fn span_since(p : Parser, start : usize) -> Span = diagnostic::span(p.file, start, previous_end(p));
+
+// ---------- pobieranie ----------
+
+// Pobiera bieżący token i przechodzi do następnego (na `Eof` stoi w miejscu).
+public fn bump(mut p : Parser) -> Token {
+    let token : Token = peek(p);
+    if not at_eof(p) {
+        p.pos += 1;
+    }
+    token
+}
+
+// Jeśli bieżący token to `expected`, pobiera go i zwraca `true`.
+public fn eat(mut p : Parser, expected : TokenKind) -> bool {
+    if at(p, expected) {
+        bump(p);
+        return true;
+    }
+    false
+}
+
+public fn eat_keyword(mut p : Parser, keyword : Keyword) -> bool = eat(p, TokenKind::Keyword(keyword));
+
+// Wymaga tokenu `expected`; zwraca jego początek. Inaczej błąd "expected `x`, found ...".
+public fn expect(mut p : Parser, expected : TokenKind) -> usize ! Reported {
+    if at(p, expected) {
+        return bump(p).start;
+    }
+    fail unexpected(p, f"`{kind_text(expected)}`")
+}
+
+public fn expect_keyword(mut p : Parser, keyword : Keyword) -> usize ! Reported = expect(p, TokenKind::Keyword(keyword))?;
+
+// Wymaga nazwy. `what` opisuje, czego szukamy, np. "a function name".
+public fn expect_ident(mut p : Parser, what : str) -> Ident ! Reported {
+    match kind(p) {
+        TokenKind::Ident(name) => {
+            let at : usize = bump(p).start;
+            Ident { name, start: at }
+        }
+        _ => fail unexpected(p, what),
+    }
+}
+
+// Wymaga `;` kończącego instrukcję. Błąd wskazuje miejsce tuż za poprzednim tokenem.
+public fn expect_semicolon(mut p : Parser) -> unit ! Reported {
+    if eat(p, TokenKind::Semicolon) {
+        return;
+    }
+    let missing_at : Span = after_previous(p);
+    fail report(p, error("E0101", missing_at).label("expected `;` here").help("end the statement with `;`"))
+}
+
+// Wymaga nawiasu zamykającego `close` do nawiasu otwartego w `open`.
+public fn expect_closing(mut p : Parser, close : TokenKind, open : usize) -> usize ! Reported {
+    if at(p, close) {
+        return bump(p).start;
+    }
+    let opening : str = opening_for(close);
+    let open_span : Span = bracket_span(p, open);
+    if at_eof(p) {
+        fail report(
+            p,
+            error("E0105", open_span)
+                .label(f"this `{opening}` is never closed")
+                .help(f"add `{kind_text(close)}` where it should end"),
+        );
+    }
+    let found : str = describe(p);
+    let at : Span = current_span(p);
+    fail report(
+        p,
+        error("E0100", at)
+            .label(f"expected `{kind_text(close)}`, found {found}")
+            .secondary(open_span, f"to close this `{opening}`"),
+    )
+}
+
+// Strzałka: `->` i `=>` znaczą w xore to samo (typ zwracany, ramię `match`).
+public fn at_arrow(p : Parser) -> bool = at(p, TokenKind::Arrow) or at(p, TokenKind::FatArrow);
+
+public fn eat_arrow(mut p : Parser) -> bool {
+    if at_arrow(p) {
+        bump(p);
+        return true;
+    }
+    false
+}
+
+public fn expect_arrow(mut p : Parser) -> usize ! Reported {
+    if at_arrow(p) {
+        return bump(p).start;
+    }
+    fail unexpected(p, "`->` or `=>`")
+}
+
+// Czy stoimy na `>` (także jako początek `>>`, `>=`, `>>=`)?
+public fn at_closing_angle(p : Parser) -> bool {
+    match kind(p) {
+        TokenKind::Gt | TokenKind::Shr | TokenKind::Ge | TokenKind::ShrEq => true,
+        _ => false,
+    }
+}
+
+// Pobiera `>` zamykające generyki. Z `>>` zabiera tylko pierwszy znak,
+// żeby `Map<str, Vec<i32>>` zamknęło oba nawiasy.
+public fn eat_closing_angle(mut p : Parser) -> bool {
+    let rest : TokenKind = match kind(p) {
+        TokenKind::Gt => {
+            bump(p);
+            return true;
+        }
+        TokenKind::Shr => TokenKind::Gt,
+        TokenKind::Ge => TokenKind::Eq,
+        TokenKind::ShrEq => TokenKind::Ge,
+        _ => return false,
+    };
+    // Podmieniamy bieżący token na jego resztę (bez pierwszego `>`).
+    let original : Token = peek(p);
+    let index : usize = p.pos;
+    p.tokens[index] = Token { kind: rest, start: original.start + 1, end: original.end };
+    p.split_tokens.push(SplitToken { index, original });
+    true
+}
+
+// Wymaga `>` zamykającego `<` otwarte w `open`.
+public fn expect_closing_angle(mut p : Parser, open : usize) -> unit ! Reported {
+    if eat_closing_angle(p) {
+        return;
+    }
+    let found : str = describe(p);
+    let at : Span = current_span(p);
+    let open_span : Span = bracket_span(p, open);
+    fail report(p, error("E0100", at).label(f"expected `>`, found {found}").secondary(open_span, "to close this `<`"))
+}
+
+// ---------- błędy ----------
+
+// Nowy błąd w miejscu `at`.
+public fn error(code : str, at : Span) -> Diagnostic = diagnostic::error(code, at.file, at.start, at.end);
+
+// Zapisuje błąd i zwraca znacznik `Reported` (do `fail`).
+public fn report(mut p : Parser, own error : Diagnostic) -> Reported {
+    p.errors.push(error);
+    Reported::Reported
+}
+
+// Błąd "expected {expected}, found {bieżący token}".
+public fn unexpected(mut p : Parser, expected : str) -> Reported {
+    let found : str = describe(p);
+    let at : Span = current_span(p);
+    report(p, error("E0100", at).label(f"expected {expected}, found {found}"))
+}
+
+// ---------- odzyskiwanie po błędzie ----------
+
+// Pomija resztę zepsutej instrukcji: za najbliższy `;` albo do `}` zamykającego blok.
+public fn skip_to_statement_end(mut p : Parser) -> unit {
+    // Po błędzie wracamy do zwykłego stanu (w bloku literały struktur są dozwolone).
+    p.struct_literals = true;
+    let mut depth : usize = 0;
+    while true {
+        match kind(p) {
+            TokenKind::Eof => return,
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => { depth += 1; }
+            TokenKind::RParen | TokenKind::RBracket => {
+                if depth > 0 {
+                    depth -= 1;
+                }
+            }
+            TokenKind::RBrace => {
+                if depth == 0 {
+                    return;
+                }
+                depth -= 1;
+            }
+            TokenKind::Semicolon => {
+                if depth == 0 {
+                    bump(p);
+                    return;
+                }
+            }
+            _ => {}
+        }
+        bump(p);
+    }
+}
+
+// Pomija tokeny do początku następnego elementu (`fn`, `struct`, `use`...),
+// za `;` albo za `}` kończący zepsuty element. Nie zjada `}`, który zamyka blok wyżej.
+public fn skip_to_next_item(mut p : Parser) -> unit {
+    p.struct_literals = true;
+    let first : usize = p.pos;
+    let mut depth : usize = 0;
+    while true {
+        if depth == 0 and p.pos > first and starts_item(kind(p)) {
+            return;
+        }
+        match kind(p) {
+            TokenKind::Eof => return,
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => { depth += 1; }
+            TokenKind::RParen | TokenKind::RBracket => {
+                if depth > 0 {
+                    depth -= 1;
+                }
+            }
+            TokenKind::RBrace => {
+                if depth == 0 {
+                    return;
+                }
+                depth -= 1;
+                if depth == 0 {
+                    bump(p);
+                    return;
+                }
+            }
+            TokenKind::Semicolon => {
+                if depth == 0 {
+                    bump(p);
+                    return;
+                }
+            }
+            _ => {}
+        }
+        bump(p);
+    }
+}
+
+// ---------- próby ----------
+//
+// Tam, gdzie z góry nie wiadomo, co jest dalej (np. czy `a<b>(c)` to wywołanie generyczne,
+// czy porównania), parser próbuje: zapamiętuje stan (`checkpoint`), czyta, a gdy się
+// nie uda — wraca do zapamiętanego stanu (`rewind`) i wycofuje zgłoszone w tym czasie błędy.
+
+public struct Checkpoint {
+    pos             : usize,
+    errors          : usize,
+    splits          : usize,
+    struct_literals : bool,
+}
+
+public fn checkpoint(p : Parser) -> Checkpoint {
+    Checkpoint { pos: p.pos, errors: p.errors.len(), splits: p.split_tokens.len(), struct_literals: p.struct_literals }
+}
+
+public fn rewind(mut p : Parser, saved : Checkpoint) -> unit {
+    p.pos = saved.pos;
+    while p.errors.len() > saved.errors {
+        p.errors.pop();
+    }
+    while p.split_tokens.len() > saved.splits {
+        match p.split_tokens.pop() {
+            some(split) => {
+                let index : usize = split.index;
+                p.tokens[index] = split.original;
+            }
+            none => {}
+        }
+    }
+    p.struct_literals = saved.struct_literals;
+}
+
+// ---------- opisy tokenów ----------
+
+// Tekst tokenu do komunikatów: `fn`, `x`, `;`...
+public fn kind_text(kind : TokenKind) -> str {
+    match kind {
+        TokenKind::Ident(name) => name,
+        TokenKind::Keyword(keyword) => token::keyword_text(keyword),
+        TokenKind::Eof => "end of file",
+        other => token::symbol(other),
+    }
+}
+
+// Opis bieżącego tokenu: "identifier `x`", "keyword `let`", "end of file"...
+public fn describe(p : Parser) -> str {
+    let current : Token = peek(p);
+    match current.kind {
+        TokenKind::Ident(name) => f"identifier `{name}`",
+        TokenKind::Keyword(keyword) => f"keyword `{token::keyword_text(keyword)}`",
+        TokenKind::Int(_) | TokenKind::Float(_) => f"number `{p.text[current.start..current.end]}`",
+        TokenKind::Str(_) => "a string",
+        TokenKind::FormatStr(raw) => f"`f\"{raw}\"`",
+        TokenKind::Char(_) => "a character",
+        TokenKind::Directive(name) => f"directive `#{name}`",
+        TokenKind::Eof => "end of file",
+        other => f"`{token::symbol(other)}`",
+    }
+}
+
+// Nawias otwierający dla podanego zamykającego.
+fn opening_for(close : TokenKind) -> str {
+    match close {
+        TokenKind::RParen => "(",
+        TokenKind::RBracket => "[",
+        TokenKind::RBrace => "{",
+        TokenKind::Gt => "<",
+        TokenKind::Pipe => "|",
+        _ => "?",
+    }
+}
+
+// Czy token zaczyna nowy element pliku? Używane przy odzyskiwaniu po błędzie.
+fn starts_item(kind : TokenKind) -> bool {
+    match kind {
+        TokenKind::Directive(_) => true,
+        TokenKind::Keyword(keyword) => match keyword {
+            Keyword::Fn | Keyword::Struct | Keyword::Enum | Keyword::Trait | Keyword::Impl | Keyword::Type
+            | Keyword::Use | Keyword::Const | Keyword::Let | Keyword::Public | Keyword::Private | Keyword::Pure
+            | Keyword::Inline | Keyword::Async | Keyword::Extern => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}

@@ -1,0 +1,46 @@
+// Wypisywanie na standardowe wyjście błędów (komunikaty o błędach).
+// `std::io` pisze na standardowe wyjście; tu to samo dla stderr.
+
+extern fn dprintf(fd : i32, format : str, ...) -> i32;
+
+const STDERR : i32 = 2;
+
+public fn write_str(text : str) -> unit {
+    if text.len() > 0 {
+        dprintf(STDERR, "%.*s", text.len() as i32, text);
+    }
+}
+
+public fn write_uint(value : usize) -> unit {
+    dprintf(STDERR, "%zu", value);
+}
+
+public fn write_spaces(count : usize) -> unit {
+    for _ in 0..count {
+        dprintf(STDERR, " ");
+    }
+}
+
+// Znak w UTF-8: 1 do 4 bajtów zależnie od kodu.
+public fn write_char(c : char) -> unit {
+    let code : u32 = c as u32;
+    if code < 0x80 {
+        write_byte(code);
+    } elif code < 0x800 {
+        write_byte(0xC0 | (code >> 6));
+        write_byte(0x80 | (code & 0x3F));
+    } elif code < 0x10000 {
+        write_byte(0xE0 | (code >> 12));
+        write_byte(0x80 | ((code >> 6) & 0x3F));
+        write_byte(0x80 | (code & 0x3F));
+    } else {
+        write_byte(0xF0 | (code >> 18));
+        write_byte(0x80 | ((code >> 12) & 0x3F));
+        write_byte(0x80 | ((code >> 6) & 0x3F));
+        write_byte(0x80 | (code & 0x3F));
+    }
+}
+
+fn write_byte(byte : u32) -> unit {
+    dprintf(STDERR, "%c", byte as i32);
+}

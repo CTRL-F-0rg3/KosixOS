@@ -1,0 +1,697 @@
+// Etapy analizy przed sprawdzaniem ciał funkcji: rejestracja elementów, importy,
+// sygnatury, metody z `impl`, a na końcu `main` i funkcje specjalne `std`.
+// Odpowiednik crates/xore_sema/src/collect.rs.
+
+use crate::diagnostics::diagnostic;
+use crate::diagnostics::diagnostic::{Diagnostic, Span};
+use crate::loader::loader::{Loader, ModuleKind};
+use crate::sema::analyzer;
+use crate::sema::analyzer::{AliasInfo, Analyzer, Binding, ConstInfo, ConstState, EnumInfo, FunctionInfo, NameTable, StructInfo};
+use crate::sema::check;
+use crate::sema::hir;
+use crate::sema::hir::{FieldDef, FunctionId, ModuleId, VariantDef};
+use crate::sema::types;
+use crate::sema::types::{TypeKind, TypeId};
+use crate::syntax::ast;
+use crate::syntax::ast::{Ast, Ident, ParamMode};
+
+// Cała analiza po kolei (jak `Analyzer::run`).
+public fn run(mut a : Analyzer, program : Loader) -> unit {
+    let module_count : usize = program.modules.len();
+    for index in 0..module_count {
+        analyzer::add_module(a, program, index);
+    }
+    for module in 0..module_count {
+        register_items(a, program, module);
+    }
+    for module in 0..module_count {
+        resolve_imports(a, program, module);
+    }
+    for module in 0..module_count {
+        register_impls(a, program, module);
+    }
+    resolve_struct_fields(a, program);
+    resolve_enum_variants(a, program);
+    resolve_signatures(a, program);
+    check_headers_match_definitions(a);
+    check_constants(a, program);
+    check_bodies(a, program);
+    find_lang_items(a);
+    if a.options.require_main {
+        find_entry(a, program);
+    }
+}
+
+// ---------- 1. elementy modułów ----------
+
+fn register_items(mut a : Analyzer, program : Loader, module : ModuleId) -> unit {
+    for item in program.modules[module].module.items {
+        let is_public : bool = item.is_public;
+        match item.kind {
+            ast::ItemKind::Function(function) => {
+                let id : FunctionId = add_function(a, function, module, none, is_public);
+                define(a, module, function.name, Binding::Function(id));
+            }
+            ast::ItemKind::Struct(definition) => {
+                let id : usize = a.structs.len();
+                let symbol : str = f"{dotted_path(a, module)}.{definition.name.name}";
+                a.structs.push(hir::StructDef { name: definition.name.name, symbol, fields: [] });
+                a.struct_info.push(StructInfo { ast: definition.clone(), module, is_public, methods: NameTable::new() });
+                if definition.generics.len() > 0 {
+                    analyzer::unsupported(a, analyzer::ident_span(a, module, definition.name), "generic structs");
+                }
+                define(a, module, definition.name, Binding::Struct(id));
+            }
+            ast::ItemKind::Const(constant) => {
+                let id : usize = a.consts.len();
+                a.consts.push(ConstInfo {
+                    ast: constant.clone(),
+                    module,
+                    is_public,
+                    ty: types::ERROR,
+                    value: none,
+                    state: ConstState::NotChecked,
+                });
+                define(a, module, constant.name, Binding::Const(id));
+            }
+            ast::ItemKind::TypeAlias(alias) => {
+                let id : usize = a.aliases.len();
+                a.aliases.push(AliasInfo { ast: alias.clone(), module, is_public, resolved: none });
+                define(a, module, alias.name, Binding::Alias(id));
+            }
+            ast::ItemKind::Statement(statement) => {
+                let at : Span = analyzer::span_in(a, module, statement.start, statement.end);
+                analyzer::report(
+                    a,
+                    diagnostic::error("E0403", at.file, at.start, at.end)
+                        .label("statements must be inside a function")
+                        .help("move it into `main`, or use `const` for a constant value"),
+                );
+            }
+            ast::ItemKind::Enum(definition) => {
+                let id : usize = a.enums.len();
+                let symbol : str = f"{dotted_path(a, module)}.{definition.name.name}";
+                a.enums.push(hir::EnumDef { name: definition.name.name, symbol, variants: [] });
+                a.enum_info.push(EnumInfo { ast: definition.clone(), module, is_public, methods: NameTable::new() });
+                if definition.generics.len() > 0 {
+                    analyzer::unsupported(a, analyzer::ident_span(a, module, definition.name), "generic enums");
+                }
+                define(a, module, definition.name, Binding::Enum(id));
+            }
+            ast::ItemKind::Trait(definition) => {
+                analyzer::unsupported(a, analyzer::ident_span(a, module, definition.name), "traits");
+            }
+            // `use`, `#included` i `impl` — w kolejnych etapach.
+            _ => {}
+        }
+    }
+}
+
+// Ścieżka modułu z kropkami, np. `app.models` (do nazw symboli).
+fn dotted_path(a : Analyzer, module : ModuleId) -> str {
+    let mut text : str = "";
+    for index in 0..a.modules[module].path.len() {
+        if index > 0 {
+            text = f"{text}.";
+        }
+        text = f"{text}{a.modules[module].path[index]}";
+    }
+    text
+}
+
+// Dodaje nazwę do modułu; zgłasza błąd, jeśli już jest.
+fn define(mut a : Analyzer, module : ModuleId, name : Ident, binding : Binding) -> unit {
+    match analyzer::lookup(a.modules[module].items, name.name) {
+        some(_) => {
+            let at : Span = analyzer::ident_span(a, module, name);
+            analyzer::report(
+                a,
+                diagnostic::error("E0204", at.file, at.start, at.end)
+                    .label(f"`{name.name}` is defined more than once in this module"),
+            );
+            return;
+        }
+        none => {}
+    }
+    analyzer::insert(a.modules[module].items, name.name, binding);
+}
+
+// Rejestruje funkcję (bez typów — te ustala `resolve_signatures`).
+fn add_function(mut a : Analyzer, function : ast::Function, module : ModuleId, self_type : TypeId?, is_public : bool) -> FunctionId {
+    let modifiers : ast::FunctionModifiers = function.modifiers;
+    let mut symbol : str = function.name.name; // funkcja z C — nazwa bez zmian
+    if not modifiers.is_extern {
+        symbol = dotted_path(a, module);
+        match self_type {
+            some(ty) => {
+                symbol = f"{symbol}.{analyzer::type_name(a, ty)}";
+            }
+            none => {}
+        }
+        symbol = f"{symbol}.{function.name.name}";
+    }
+
+    let id : FunctionId = a.functions.len();
+    let at : Span = analyzer::ident_span(a, module, function.name);
+    a.functions.push(hir::Function {
+        name: function.name.name,
+        symbol,
+        module,
+        parameters: [],
+        modes: [],
+        returns: types::UNIT,
+        error: none,
+        body: none,
+        is_extern: modifiers.is_extern,
+        is_variadic: false,
+        is_inline: modifiers.is_inline,
+        is_pure: modifiers.is_pure,
+        is_public,
+        span: at,
+    });
+    a.function_info.push(FunctionInfo {
+        ast: function.clone(),
+        module,
+        self_type,
+        parameter_names: [],
+        defaults: [],
+        takes_self: false,
+    });
+
+    if modifiers.is_async {
+        analyzer::unsupported(a, at, "`async` functions");
+    }
+    if function.generics.len() > 0 {
+        analyzer::unsupported(a, at, "generic functions");
+    }
+    id
+}
+
+// ---------- 2. importy ----------
+
+fn resolve_imports(mut a : Analyzer, program : Loader, module : ModuleId) -> unit {
+    for item in program.modules[module].module.items {
+        match item.kind {
+            ast::ItemKind::Use(declaration) => {
+                // `use crate::...` wskazuje na projekt albo bibliotekę, w której stoi.
+                let mut prefix : [str] = [];
+                if not declaration.library {
+                    prefix.push(a.modules[module].path[0]);
+                }
+                import_tree(a, module, declaration.tree, prefix);
+            }
+            _ => {}
+        }
+    }
+
+    // `#included` — wszystkie elementy nagłówka stają się widoczne w module.
+    for index in 0..program.includes_from.len() {
+        if program.includes_from[index] != module {
+            continue;
+        }
+        let header : ModuleId = program.includes_to[index];
+        let items : NameTable = a.modules[header].items.clone();
+        for position in 0..items.names.len() {
+            analyzer::insert(a.modules[module].imports, items.names[position], items.bindings[position]);
+        }
+    }
+}
+
+fn import_tree(mut a : Analyzer, module : ModuleId, tree : ast::UseTree, prefix : [str]) -> unit {
+    let mut path : [str] = prefix.clone();
+    for ident in tree.prefix {
+        path.push(ident.name);
+    }
+    match tree.kind {
+        ast::UseTreeKind::Group(children) => {
+            for child in children {
+                import_tree(a, module, child, path);
+            }
+        }
+        ast::UseTreeKind::Single(alias) => {
+            if tree.prefix.len() == 0 {
+                return;
+            }
+            let last : Ident = tree.prefix[tree.prefix.len() - 1].clone();
+            let binding : Binding = resolve_import(a, path, last, module) ?? return;
+            let name : str = match alias {
+                some(other) => other.name,
+                none => last.name,
+            };
+            analyzer::insert(a.modules[module].imports, name, binding);
+        }
+    }
+}
+
+// Ścieżka z `use`: cały moduł albo element modułu.
+fn resolve_import(mut a : Analyzer, path : [str], last : Ident, from : ModuleId) -> Binding? {
+    match analyzer::module_by_path(a, path) {
+        some(module) => return some(Binding::Module(module)),
+        none => {}
+    }
+    let mut parent : [str] = path.clone();
+    parent.pop();
+    // Brak pliku został już zgłoszony przy wczytywaniu (E0200/E0201).
+    let parent_module : ModuleId = analyzer::module_by_path(a, parent) ?? return none;
+    analyzer::member_of_module(a, parent_module, last, from)
+}
+
+// ---------- 3. metody z `impl` ----------
+
+fn register_impls(mut a : Analyzer, program : Loader, module : ModuleId) -> unit {
+    for item in program.modules[module].module.items {
+        match item.kind {
+            ast::ItemKind::Impl(implementation) => register_impl(a, program, module, implementation),
+            _ => {}
+        }
+    }
+}
+
+fn register_impl(mut a : Analyzer, program : Loader, module : ModuleId, implementation : ast::Impl) -> unit {
+    let type_start : usize = program.modules[module].ast.types[implementation.self_type].start;
+    let type_end : usize = program.modules[module].ast.types[implementation.self_type].end;
+    let type_span : Span = analyzer::span_in(a, module, type_start, type_end);
+    match implementation.trait_path {
+        some(_) => {
+            analyzer::unsupported(a, type_span, "trait implementations");
+            return;
+        }
+        none => {}
+    }
+    let self_type : TypeId = analyzer::resolve_type(a, program, implementation.self_type, module, none);
+    let is_type : bool = match a.types.kinds[self_type] {
+        TypeKind::Struct(_) => true,
+        TypeKind::Enum(_) => true,
+        _ => false,
+    };
+    if not is_type {
+        if self_type != types::ERROR {
+            analyzer::report(
+                a,
+                diagnostic::error("E0300", type_span.file, type_span.start, type_span.end)
+                    .label("`impl` blocks are only supported for structs and enums"),
+            );
+        }
+        return;
+    }
+
+    for method in implementation.items {
+        match method.kind {
+            ast::ItemKind::Function(function) => {
+                let id : FunctionId = add_function(a, function, module, some(self_type), method.is_public);
+                let mut already : bool = false;
+                match a.types.kinds[self_type] {
+                    TypeKind::Struct(struct_id) => {
+                        already = is_some_binding(analyzer::lookup(a.struct_info[struct_id].methods, function.name.name));
+                        analyzer::insert(a.struct_info[struct_id].methods, function.name.name, Binding::Function(id));
+                    }
+                    TypeKind::Enum(enum_id) => {
+                        already = is_some_binding(analyzer::lookup(a.enum_info[enum_id].methods, function.name.name));
+                        analyzer::insert(a.enum_info[enum_id].methods, function.name.name, Binding::Function(id));
+                    }
+                    _ => {}
+                }
+                if already {
+                    let at : Span = analyzer::ident_span(a, module, function.name);
+                    analyzer::report(
+                        a,
+                        diagnostic::error("E0204", at.file, at.start, at.end)
+                            .label(f"method `{function.name.name}` is defined more than once"),
+                    );
+                }
+            }
+            _ => {
+                analyzer::unsupported(a, analyzer::span_in(a, module, method.start, method.end), "items other than functions in `impl`");
+            }
+        }
+    }
+}
+
+fn is_some_binding(binding : Binding?) -> bool = match binding {
+    some(_) => true,
+    none => false,
+};
+
+// ---------- 4. pola struktur i sygnatury funkcji ----------
+
+fn resolve_struct_fields(mut a : Analyzer, program : Loader) -> unit {
+    for id in 0..a.structs.len() {
+        let definition : ast::Struct = a.struct_info[id].ast.clone();
+        let module : ModuleId = a.struct_info[id].module;
+        let own_type : TypeId = types::struct_type(a.types, id);
+        let mut fields : [FieldDef] = [];
+        for field in definition.fields {
+            let mut duplicate : bool = false;
+            for existing in fields {
+                if existing.name == field.name.name {
+                    duplicate = true;
+                }
+            }
+            if duplicate {
+                let at : Span = analyzer::ident_span(a, module, field.name);
+                analyzer::report(a, diagnostic::error("E0204", at.file, at.start, at.end).label(f"field `{field.name.name}` is declared twice"));
+                continue;
+            }
+            let ty : TypeId = analyzer::resolve_type(a, program, field.ty, module, some(own_type));
+            fields.push(FieldDef { name: field.name.name, ty });
+        }
+        a.structs[id].fields = fields;
+    }
+}
+
+fn resolve_enum_variants(mut a : Analyzer, program : Loader) -> unit {
+    for id in 0..a.enums.len() {
+        let definition : ast::Enum = a.enum_info[id].ast.clone();
+        let module : ModuleId = a.enum_info[id].module;
+        let own_type : TypeId = types::enum_type(a.types, id);
+        let mut variants : [VariantDef] = [];
+        for variant in definition.variants {
+            let mut duplicate : bool = false;
+            for existing in variants {
+                if existing.name == variant.name.name {
+                    duplicate = true;
+                }
+            }
+            if duplicate {
+                let at : Span = analyzer::ident_span(a, module, variant.name);
+                analyzer::report(a, diagnostic::error("E0204", at.file, at.start, at.end).label(f"variant `{variant.name.name}` is declared twice"));
+                continue;
+            }
+            let mut fields : [TypeId] = [];
+            match variant.kind {
+                ast::VariantKind::Unit => {}
+                ast::VariantKind::Tuple(field_types) => {
+                    for ty in field_types {
+                        fields.push(analyzer::resolve_type(a, program, ty, module, some(own_type)));
+                    }
+                }
+                ast::VariantKind::Struct(_) => {
+                    analyzer::unsupported(a, analyzer::span_in(a, module, variant.start, variant.end), "enum variants with named fields");
+                }
+            }
+            variants.push(VariantDef { name: variant.name.name, fields });
+        }
+        a.enums[id].variants = variants;
+    }
+}
+
+fn resolve_signatures(mut a : Analyzer, program : Loader) -> unit {
+    for id in 0..a.functions.len() {
+        let function : ast::Function = a.function_info[id].ast.clone();
+        let module : ModuleId = a.function_info[id].module;
+        let self_type : TypeId? = a.function_info[id].self_type;
+        match function.form {
+            ast::FunctionForm::Single(definition) => resolve_single_signature(a, program, id, definition, module, self_type),
+            ast::FunctionForm::Clauses(clauses) => resolve_clauses_signature(a, program, id, clauses, module),
+        }
+    }
+}
+
+fn resolve_single_signature(mut a : Analyzer, program : Loader, id : FunctionId, definition : ast::FunctionDefinition, module : ModuleId, self_type : TypeId?) -> unit {
+    if definition.parameter_lists.len() > 1 {
+        let at : Span = a.functions[id].span;
+        analyzer::unsupported(a, at, "curried functions");
+    }
+    let mut parameters : [ast::Param] = [];
+    if definition.parameter_lists.len() > 0 {
+        parameters = definition.parameter_lists[0].parameters.clone();
+    }
+
+    let mut parameter_types : [TypeId] = [];
+    let mut modes : [ParamMode] = [];
+    let mut names : [str] = [];
+    let mut defaults : [ast::ExprId?] = [];
+    let mut takes_self : bool = false;
+    for index in 0..parameters.len() {
+        let parameter : ast::Param = parameters[index].clone();
+        let at : Span = analyzer::span_in(a, module, parameter.start, parameter.end);
+        let name : str = match program.modules[module].ast.patterns[parameter.pattern].kind {
+            ast::PatternKind::Binding(ident, _) => ident.name,
+            _ => "_",
+        };
+        let mut ty : TypeId = types::ERROR; // brak typu zgłosił już parser (E0103)
+        let has_type : bool = match parameter.ty {
+            some(_) => true,
+            none => false,
+        };
+        if name == "self" and not has_type {
+            takes_self = index == 0;
+            match self_type {
+                some(own) => { ty = own; }
+                none => {
+                    analyzer::report(
+                        a,
+                        diagnostic::error("E0203", at.file, at.start, at.end)
+                            .label("`self` can only be used in methods inside `impl`"),
+                    );
+                }
+            }
+        } else {
+            match parameter.ty {
+                some(declared) => { ty = analyzer::resolve_type(a, program, declared, module, self_type); }
+                none => {}
+            }
+        }
+        let has_default : bool = match parameter.default {
+            some(_) => true,
+            none => false,
+        };
+        if parameter.mode == ParamMode::Mut and has_default {
+            analyzer::report(
+                a,
+                diagnostic::error("E0300", at.file, at.start, at.end)
+                    .label("a `mut` parameter cannot have a default value")
+                    .note("`mut` borrows a variable of the caller, so the caller must always pass one"),
+            );
+        }
+        parameter_types.push(ty);
+        modes.push(parameter.mode);
+        names.push(name);
+        defaults.push(parameter.default);
+    }
+
+    let returns : TypeId = analyzer::resolve_type(a, program, definition.returns.ty, module, self_type);
+    let mut error : TypeId? = none;
+    match definition.returns.error {
+        some(error_type) => { error = some(analyzer::resolve_type(a, program, error_type, module, self_type)); }
+        none => {}
+    }
+
+    a.functions[id].parameters = parameter_types;
+    a.functions[id].modes = modes;
+    a.functions[id].returns = returns;
+    a.functions[id].error = error;
+    a.functions[id].is_variadic = definition.variadic;
+
+    a.function_info[id].parameter_names = names;
+    a.function_info[id].defaults = defaults;
+    a.function_info[id].takes_self = takes_self;
+}
+
+// Funkcja wieloklauzulowa: typ parametru na danej pozycji bierzemy z pierwszej
+// klauzuli, która go podaje; typ wyniku — z pierwszej klauzuli.
+fn resolve_clauses_signature(mut a : Analyzer, program : Loader, id : FunctionId, clauses : [ast::FunctionClause], module : ModuleId) -> unit {
+    if clauses.len() == 0 {
+        return;
+    }
+    let first : ast::FunctionClause = clauses[0].clone();
+    let count : usize = first.parameters.len();
+    let mut found : [TypeId?] = [];
+    for _ in 0..count {
+        found.push(none);
+    }
+
+    for clause in clauses {
+        if clause.parameters.len() != count {
+            let at : Span = analyzer::span_in(a, module, clause.start, clause.end);
+            analyzer::report(a, diagnostic::error("E0300", at.file, at.start, at.end).label(f"expected {count} parameter(s), like the first clause"));
+            continue;
+        }
+        for position in 0..clause.parameters.len() {
+            let parameter : ast::Param = clause.parameters[position].clone();
+            if parameter.mode != ParamMode::Borrow {
+                analyzer::unsupported(a, analyzer::span_in(a, module, parameter.start, parameter.end), "`mut`/`own` parameters in functions with clauses");
+            }
+            let declared : ast::TypeId = parameter.ty ?? continue;
+            let resolved : TypeId = analyzer::resolve_type(a, program, declared, module, none);
+            match found[position] {
+                none => { found[position] = some(resolved); }
+                some(existing) => {
+                    if not (types::fits(existing, resolved) or types::fits(resolved, existing)) {
+                        let expected : str = analyzer::type_name(a, existing);
+                        let found_name : str = analyzer::type_name(a, resolved);
+                        let type_start : usize = program.modules[module].ast.types[declared].start;
+                        let type_end : usize = program.modules[module].ast.types[declared].end;
+                        let at : Span = analyzer::span_in(a, module, type_start, type_end);
+                        analyzer::report(
+                            a,
+                            diagnostic::error("E0300", at.file, at.start, at.end)
+                                .label(f"expected `{expected}`, found `{found_name}`")
+                                .note("all clauses must use the same parameter types"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let mut parameters : [TypeId] = [];
+    for position in 0..count {
+        match found[position] {
+            some(ty) => parameters.push(ty),
+            none => {
+                let at : Span = analyzer::span_in(a, module, first.parameters[position].start, first.parameters[position].end);
+                analyzer::report(
+                    a,
+                    diagnostic::error("E0300", at.file, at.start, at.end)
+                        .label("no clause gives this parameter a type")
+                        .help("write the type in at least one clause, e.g. `(n : u64)`"),
+                );
+                parameters.push(types::ERROR);
+            }
+        }
+    }
+
+    let returns : TypeId = analyzer::resolve_type(a, program, first.returns.ty, module, none);
+    let mut error : TypeId? = none;
+    match first.returns.error {
+        some(error_type) => { error = some(analyzer::resolve_type(a, program, error_type, module, none)); }
+        none => {}
+    }
+
+    let mut modes : [ParamMode] = [];
+    let mut names : [str] = [];
+    let mut defaults : [ast::ExprId?] = [];
+    for index in 0..count {
+        modes.push(ParamMode::Borrow);
+        names.push(f"_{index}");
+        defaults.push(none);
+    }
+    a.functions[id].modes = modes;
+    a.functions[id].parameters = parameters;
+    a.functions[id].returns = returns;
+    a.functions[id].error = error;
+    a.function_info[id].parameter_names = names;
+    a.function_info[id].defaults = defaults;
+}
+
+// Deklaracja z nagłówka i definicja z pliku źródłowego muszą mieć te same typy.
+fn check_headers_match_definitions(mut a : Analyzer) -> unit {
+    let mut errors : [Diagnostic] = [];
+    for declaration in a.functions {
+        if not a.modules[declaration.module].is_header {
+            continue;
+        }
+        // Ostatnia definicja o tym symbolu (jak `HashMap::insert` w Rust).
+        let mut definition_id : FunctionId? = none;
+        for id in 0..a.functions.len() {
+            if not a.modules[a.functions[id].module].is_header and a.functions[id].symbol == declaration.symbol {
+                definition_id = some(id);
+            }
+        }
+        let id : FunctionId = definition_id ?? continue;
+        let definition : hir::Function = a.functions[id].clone();
+        if declaration.parameters != definition.parameters
+            or declaration.modes != definition.modes
+            or declaration.returns != definition.returns
+            or declaration.error != definition.error {
+            errors.push(
+                diagnostic::error("E0312", declaration.span.file, declaration.span.start, declaration.span.end)
+                    .label(f"`{declaration.name}` is declared with different types here")
+                    .secondary(definition.span, "than in its definition here"),
+            );
+        }
+    }
+    for error in errors {
+        analyzer::report(a, error.clone());
+    }
+}
+
+// ---------- 5. stałe i ciała funkcji ----------
+
+fn check_constants(mut a : Analyzer, program : Loader) -> unit {
+    for id in 0..a.consts.len() {
+        check::ensure_const_checked(a, program, id);
+    }
+}
+
+fn check_bodies(mut a : Analyzer, program : Loader) -> unit {
+    for id in 0..a.functions.len() {
+        let module : ModuleId = a.function_info[id].module;
+        let is_declaration : bool = program.modules[module].kind == ModuleKind::Header;
+        let body : hir::Body? = check::check_function(a, program, id, is_declaration);
+        a.functions[id].body = body;
+    }
+}
+
+// ---------- 6. main i funkcje specjalne ----------
+
+fn find_entry(mut a : Analyzer, program : Loader) -> unit {
+    let root : ModuleId = program.root;
+    let found : Binding? = analyzer::item_of_module(a, root, "main");
+    let mut id : FunctionId = 0;
+    let mut is_function : bool = false;
+    match found {
+        some(Binding::Function(function)) => {
+            id = function;
+            is_function = true;
+        }
+        _ => {}
+    }
+    if not is_function {
+        let file : usize = program.modules[root].file;
+        analyzer::report(
+            a,
+            diagnostic::error("E0407", file, 0, 0)
+                .label("this file has no `main` function")
+                .suggestion("add:", "fn main() -> unit {}"),
+        );
+        return;
+    }
+
+    let returns : TypeId = a.functions[id].returns;
+    let mut entry_return : hir::EntryReturn? = none;
+    if returns == types::UNIT {
+        entry_return = some(hir::EntryReturn::Unit);
+    } elif returns == types::I32 {
+        entry_return = some(hir::EntryReturn::ExitCode);
+    }
+    let error_ok : bool = match a.functions[id].error {
+        none => true,
+        some(error) => error == types::STR,
+    };
+    match entry_return {
+        some(kind) => {
+            if a.functions[id].parameters.len() == 0 and error_ok {
+                let fallible : bool = match a.functions[id].error {
+                    some(_) => true,
+                    none => false,
+                };
+                a.entry = some(hir::Entry { function: id, returns: kind, fallible });
+                return;
+            }
+        }
+        none => {}
+    }
+    let at : Span = a.functions[id].span;
+    analyzer::report(
+        a,
+        diagnostic::error("E0408", at.file, at.start, at.end)
+            .label("`main` must take no parameters and return `unit` or `i32`")
+            .note("an error type is allowed too: `fn main() -> unit ! str`"),
+    );
+}
+
+fn find_lang_items(mut a : Analyzer) -> unit {
+    if not a.options.std_available {
+        return;
+    }
+    let module : ModuleId = analyzer::module_by_path(a, ["std", "rt"]) ?? return;
+    a.lang.panic = function_named(a, module, "panic");
+    a.lang.main_failed = function_named(a, module, "main_failed");
+}
+
+fn function_named(a : Analyzer, module : ModuleId, name : str) -> FunctionId? = match analyzer::item_of_module(a, module, name) {
+    some(Binding::Function(id)) => some(id),
+    _ => none,
+};

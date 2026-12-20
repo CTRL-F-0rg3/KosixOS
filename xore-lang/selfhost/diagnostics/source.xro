@@ -1,0 +1,76 @@
+// Pliki źródłowe: tekst, nazwa i początki linii. Odpowiednik crates/xore_span/src/source.rs.
+//
+// Pozycje w kodzie to bajty od początku pliku. Linię i kolumnę (od 1) liczymy dopiero przy
+// wypisywaniu błędu. Kolumna liczy znaki, a nie bajty: w `żółw x` nazwa `x` jest w kolumnie 6.
+
+use crate::text::utf8;
+
+public struct SourceFile {
+    // ścieżka tak, jak ją podano (pokazywana w `--> plik:linia:kolumna`)
+    public name        : str,
+    public text        : str,
+    // bajt, od którego zaczyna się każda linia (pierwsza zawsze od 0)
+    public line_starts : [usize],
+}
+
+public struct LineCol {
+    public line : usize,
+    public col  : usize,
+}
+
+public fn new(name : str, text : str) -> SourceFile {
+    let mut line_starts : [usize] = [0];
+    for index in 0..text.len() {
+        if text[index] == '\n' as u8 {
+            line_starts.push(index + 1);
+        }
+    }
+    SourceFile { name, text, line_starts }
+}
+
+// Linia i kolumna bajtu `offset`.
+public fn line_col(file : SourceFile, offset : usize) -> LineCol {
+    let mut at : usize = offset;
+    if at > file.text.len() {
+        at = file.text.len();
+    }
+    // Ostatnia linia, która zaczyna się nie dalej niż `at` (wyszukiwanie binarne).
+    let mut low : usize = 0;
+    let mut high : usize = file.line_starts.len();
+    while high - low > 1 {
+        let middle : usize = (low + high) / 2;
+        if file.line_starts[middle] <= at {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    LineCol { line: low + 1, col: char_count(file.text, file.line_starts[low], at) + 1 }
+}
+
+// Liczba linii w pliku.
+public fn line_count(file : SourceFile) -> usize = file.line_starts.len();
+
+// Treść linii o numerze `line` (od 1), bez znaku nowej linii.
+public fn line_text(file : SourceFile, line : usize) -> str {
+    let start : usize = file.line_starts[line - 1];
+    let mut end : usize = file.text.len();
+    if line < file.line_starts.len() {
+        end = file.line_starts[line];
+    }
+    while end > start and (file.text[end - 1] == '\n' as u8 or file.text[end - 1] == '\r' as u8) {
+        end -= 1;
+    }
+    file.text[start..end]
+}
+
+// Ile znaków (nie bajtów) jest w `text[start..end]`.
+public fn char_count(text : str, start : usize, end : usize) -> usize {
+    let mut count : usize = 0;
+    for index in start..end {
+        if utf8::is_char_start(text[index]) {
+            count += 1;
+        }
+    }
+    count
+}

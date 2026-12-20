@@ -1,0 +1,20 @@
+fn missing_arrow(a : i32) { a }
+fn no_type(a, b : i32) -> i32 = a + b;
+struct Point { x : f64 y : f64 }
+fn body() -> unit {
+    let x : i32 = ;
+    let y : i32 = 1
+    let z : [i32] = [1, 2;
+    if x { 1 } else { 2 }
+    -1;
+    call(1, 2 3);
+    match x { 1 => a 2 => b }
+    let s : str = f"a {x} b {} c {y + } d }";
+}
+use something;
+#weird <"x">;
+public 5;
+fn generic() -> Map<str, Vec<i32>> = a < b > c;
+fn ok() -> i32 = 1;
+impl X for (A, B) { fn f() -> unit; }
+fn last(

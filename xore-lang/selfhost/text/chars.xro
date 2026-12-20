@@ -1,0 +1,96 @@
+// Rodzaje znaków: litery, cyfry, białe znaki.
+//
+// Dla ASCII sprawdzamy dokładnie. Dla innych znaków Rust (kompilator stage0) korzysta z pełnych
+// tablic Unicode; tu wystarcza przybliżenie: zakresy liter popularnych alfabetów (łaciński
+// z polskimi znakami, grecki, cyrylica...) i pisma wschodnioazjatyckie.
+
+public fn is_ascii_digit(c : char) -> bool {
+    c >= '0' and c <= '9'
+}
+
+public fn is_ascii_letter(c : char) -> bool {
+    (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
+}
+
+public fn is_hex_digit(c : char) -> bool {
+    is_ascii_digit(c) or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F')
+}
+
+// Wartość cyfry w danym systemie liczbowym (2, 8, 10, 16); -1, gdy to nie jest jego cyfra.
+public fn digit_value(c : char, radix : u32) -> i32 {
+    let value : i32 = if is_ascii_digit(c) {
+        (c as u32 - '0' as u32) as i32
+    } elif c >= 'a' and c <= 'z' {
+        (c as u32 - 'a' as u32) as i32 + 10
+    } elif c >= 'A' and c <= 'Z' {
+        (c as u32 - 'A' as u32) as i32 + 10
+    } else {
+        -1
+    };
+    if value >= radix as i32 {
+        return -1;
+    }
+    value
+}
+
+// Litera (także spoza ASCII, np. `ż`, `ß`, `я`).
+public fn is_alphabetic(c : char) -> bool {
+    if (c as u32) < 0x80 {
+        return is_ascii_letter(c);
+    }
+    let code : u32 = c as u32;
+    match code {
+        0xAA | 0xB5 | 0xBA => true,           // ª µ º
+        0xC0..=0x24F => code != 0xD7 and code != 0xF7, // łacina rozszerzona, bez × i ÷
+        0x250..=0x2C1 => true,                // IPA, litery modyfikujące
+        0x370..=0x3FF => code != 0x37E and code != 0x387 and code != 0x375, // greka
+        0x400..=0x52F => code < 0x482 or code > 0x489, // cyrylica, bez znaków łączących
+        0x531..=0x587 => true,                // ormiański
+        0x5D0..=0x5EA => true,                // hebrajski
+        0x620..=0x64A => true,                // arabski
+        0x1E00..=0x1FFF => true,              // łacina i greka z akcentami
+        0x3041..=0x30FF => true,              // hiragana, katakana
+        0x3400..=0x4DBF => true,              // CJK
+        0x4E00..=0x9FFF => true,              // CJK
+        0xAC00..=0xD7A3 => true,              // hangul
+        _ => false,
+    }
+}
+
+// Cyfra (w tym cyfry innych pism i np. `²`, które Rust też uznaje za liczbowe).
+public fn is_numeric(c : char) -> bool {
+    if is_ascii_digit(c) {
+        return true;
+    }
+    let code : u32 = c as u32;
+    match code {
+        0xB2 | 0xB3 | 0xB9 => true,   // ² ³ ¹
+        0xBC..=0xBE => true,          // ¼ ½ ¾
+        0x660..=0x669 => true,        // cyfry arabskie
+        0x2070..=0x2079 => code != 0x2071 and code != 0x2072 and code != 0x2073, // indeksy górne
+        0x2080..=0x2089 => true,      // indeksy dolne
+        0x2150..=0x2189 => true,      // ułamki i cyfry rzymskie
+        0xFF10..=0xFF19 => true,      // cyfry pełnej szerokości
+        _ => false,
+    }
+}
+
+// Biały znak — dokładnie te same co `char::is_whitespace` w Rust.
+public fn is_whitespace(c : char) -> bool {
+    let code : u32 = c as u32;
+    match code {
+        0x09..=0x0D | 0x20 | 0x85 | 0xA0 | 0x1680 => true,
+        0x2000..=0x200A | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 => true,
+        _ => false,
+    }
+}
+
+// Czy znak może zaczynać nazwę? Litery (także polskie) i `_`.
+public fn is_identifier_start(c : char) -> bool {
+    c == '_' or is_alphabetic(c)
+}
+
+// Czy znak może wystąpić dalej w nazwie? Litery, cyfry i `_`.
+public fn is_identifier_continue(c : char) -> bool {
+    c == '_' or is_alphabetic(c) or is_numeric(c)
+}

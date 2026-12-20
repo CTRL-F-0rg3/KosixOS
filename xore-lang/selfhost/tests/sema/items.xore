@@ -1,0 +1,8 @@
+// Elementy: brak `main`, instrukcje poza funkcją, rzeczy jeszcze nieobsługiwane.
+
+fn first_of<T>(items : [T]) -> T? = none;
+
+const BAD : i32 = "text";
+const SELF : i32 = SELF + 1;
+
+fn not_main() -> unit {}

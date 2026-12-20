@@ -1,0 +1,92 @@
+// std::fs — pliki.
+//
+// Korzysta z funkcji C (fopen, fread...). Wskaźniki z C, np. `FILE*`, xore trzyma jako `usize`;
+// 0 znaczy "brak" (NULL w C).
+
+extern fn fopen(path : usize, mode : str) -> usize;
+extern fn fseek(file : usize, offset : i64, origin : i32) -> i32;
+extern fn ftell(file : usize) -> i64;
+extern fn fread(buffer : usize, size : usize, count : usize, file : usize) -> usize;
+extern fn fclose(file : usize) -> i32;
+extern fn calloc(count : usize, size : usize) -> usize;
+extern fn free(pointer : usize) -> unit;
+extern fn realpath(path : usize, resolved : usize) -> usize;
+extern fn opendir(path : usize) -> usize;
+extern fn closedir(directory : usize) -> i32;
+extern fn access(path : usize, mode : i32) -> i32;
+
+// Pomocnicze funkcje kompilatora (zobacz `RUNTIME_FUNCTIONS` w xore_codegen/src/entry.rs).
+extern fn xore_c_string(text : str, length : usize) -> usize;
+extern fn xore_pointer_text(pointer : usize) -> str;
+
+const SEEK_SET : i32 = 0;
+const SEEK_END : i32 = 2;
+// `access(path, F_OK)` sprawdza tylko, czy plik istnieje.
+const F_OK : i32 = 0;
+
+// Wczytuje cały plik tekstowy. Tekst zostaje w pamięci do końca programu.
+public fn read_file(path : str) -> str ! str {
+    let c_path : usize = xore_c_string(path, path.len());
+    let file : usize = fopen(c_path, "rb");
+    free(c_path);
+    if file == 0 {
+        fail "cannot open the file";
+    }
+
+    fseek(file, 0, SEEK_END);
+    let size : i64 = ftell(file);
+    fseek(file, 0, SEEK_SET);
+    if size < 0 {
+        fclose(file);
+        fail "cannot read the file";
+    }
+
+    // Jeden bajt więcej: calloc zeruje pamięć, więc tekst kończy się zerem jak w C.
+    let buffer : usize = calloc(size as usize + 1, 1);
+    let read : usize = fread(buffer, 1, size as usize, file);
+    fclose(file);
+    if read != size as usize {
+        fail "cannot read the whole file";
+    }
+
+    let text : str = xore_pointer_text(buffer);
+    if text.len() != read {
+        fail "the file contains a zero byte, so it is not a text file";
+    }
+    text
+}
+
+// Czy pod tą ścieżką coś jest (plik, katalog...)?
+public fn exists(path : str) -> bool {
+    let c_path : usize = xore_c_string(path, path.len());
+    let found : bool = access(c_path, F_OK) == 0;
+    free(c_path);
+    found
+}
+
+// Czy to katalog?
+public fn is_dir(path : str) -> bool {
+    let c_path : usize = xore_c_string(path, path.len());
+    let directory : usize = opendir(c_path);
+    free(c_path);
+    if directory == 0 {
+        return false;
+    }
+    closedir(directory);
+    true
+}
+
+// Czy to plik (istnieje i nie jest katalogiem)?
+public fn is_file(path : str) -> bool = exists(path) and not is_dir(path);
+
+// Pełna ścieżka bez `.`, `..` i dowiązań (jak `realpath` w C); `none`, gdy plik nie istnieje.
+// Tekst zostaje w pamięci do końca programu.
+public fn canonicalize(path : str) -> str? {
+    let c_path : usize = xore_c_string(path, path.len());
+    let resolved : usize = realpath(c_path, 0);
+    free(c_path);
+    if resolved == 0 {
+        return none;
+    }
+    some(xore_pointer_text(resolved))
+}

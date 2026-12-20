@@ -1,0 +1,91 @@
+// Wypisywanie liczb: dziesiętnie, szesnastkowo, z wyrównaniem do kolumny.
+
+use import std::io;
+
+// Liczba cyfr dziesiętnych.
+public fn decimal_width(value : u64) -> usize {
+    let mut width : usize = 1;
+    let mut rest : u64 = value / 10;
+    while rest > 0 {
+        width += 1;
+        rest /= 10;
+    }
+    width
+}
+
+public fn write_spaces(count : usize) -> unit {
+    for _ in 0..count {
+        io::write_char(' ');
+    }
+}
+
+// Liczba wyrównana do prawej w polu o szerokości `width` (jak `{:>5}` w Rust).
+public fn write_right_aligned(value : u64, width : usize) -> unit {
+    let digits : usize = decimal_width(value);
+    if digits < width {
+        write_spaces(width - digits);
+    }
+    io::write_uint(value);
+}
+
+// Liczba wyrównana do lewej w polu o szerokości `width` (jak `{:<4}` w Rust).
+public fn write_left_aligned(value : u64, width : usize) -> unit {
+    io::write_uint(value);
+    let digits : usize = decimal_width(value);
+    if digits < width {
+        write_spaces(width - digits);
+    }
+}
+
+// Liczba 128-bitowa dziesiętnie (std wypisuje najwyżej 64 bity).
+public fn write_u128(value : u128) -> unit {
+    // Cyfry powstają od końca, więc zbieramy je w tablicy i wypisujemy odwrotnie.
+    let mut digits : [u8; 40] = [0; 40];
+    let mut count : usize = 0;
+    let mut rest : u128 = value;
+    while true {
+        digits[count] = (rest % 10) as u8;
+        count += 1;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    while count > 0 {
+        count -= 1;
+        io::write_char(('0' as u8 + digits[count]) as char);
+    }
+}
+
+// Liczba szesnastkowo, małymi literami, bez zer z przodu (jak `{:x}` w Rust).
+public fn write_hex(value : u64) -> unit {
+    let mut shift : u64 = 60;
+    let mut started : bool = false;
+    while true {
+        let digit : u64 = (value >> shift) & 0xF;
+        if digit != 0 or started or shift == 0 {
+            started = true;
+            let c : u8 = if digit < 10 { '0' as u8 + digit as u8 } else { 'a' as u8 + (digit - 10) as u8 };
+            io::write_char(c as char);
+        }
+        if shift == 0 {
+            break;
+        }
+        shift -= 4;
+    }
+}
+
+// Liczba `u128` jako tekst (`f"{x}"` obsługuje tylko 64 bity).
+public fn u128_text(value : u128) -> str {
+    if value == 0 {
+        return "0";
+    }
+    let mut digits : str = "";
+    let mut rest : u128 = value;
+    while rest > 0 {
+        let digit : u64 = (rest % 10) as u64;
+        digits = f"{digit}{digits}";
+        rest /= 10;
+    }
+    digits
+}

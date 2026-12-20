@@ -1,0 +1,13 @@
+fn a( -> i32 { 0 }
+fn b() -> i32 { let x : i32 = 1 x }
+struct S { a : i32 b : i32 }
+enum E { A, B(, }
+fn c() -> [i32 { 0 }
+use foo;
+impl S { fn d(self) -> i32 = 1 }
+fn e() -> i32 { match 1 { 1 => 2 3 => 4 } }
+fn f() -> i32 { (1 + 2 }
+fn g() -> List<i32 { 0 }
+pure pure fn h() {}
+fn i() -> i32 { f"abc{}" ; f"{1" ; 0 }
+let top : i32 = 1;

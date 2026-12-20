@@ -1,0 +1,22 @@
+// Program bez systemu operacyjnego: bez `std`, wynik zwracamy jako kod wyjścia.
+use import core::math;
+
+fn collatz_steps(start : u64) -> i32 {
+    let mut n : u64 = start;
+    let mut steps : i32 = 0;
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 };
+        steps += 1;
+    }
+    steps
+}
+
+fn main() -> i32 {
+    let numbers : [u64; 4] = [6, 7, 27, 97];
+    let mut total : i32 = 0;
+    for n in numbers {
+        total += collatz_steps(n);
+    }
+    // 8 + 16 + 111 + 118 = 253; sqrt(9.0) = 3 -> 253 - 3 = 250
+    total - math::sqrt(9.0) as i32
+}

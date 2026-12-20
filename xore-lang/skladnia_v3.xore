@@ -1,0 +1,262 @@
+// xore lang — propozycja składni v0.3
+// xore = x + core
+// Język funkcyjny, oparty na wyrażeniach. Ostatnie wyrażenie bloku (bez ;) jest jego wartością.
+
+// ---------- Moduły i biblioteki ----------
+use crate::models::User;               // use         -> odwołanie do crate (kod projektu)
+use crate::utils::{math, strings};
+use crate::config as cfg;
+
+use import json;                       // use import -> biblioteki z katalogu lib/
+use import http::client;
+use import collections::{Map, Set};
+use import mathlib as ml;
+
+// ---------- Zmienne (domyślnie niemutowalne) ----------
+let x : i32 = 123;
+let name : str = "xore";
+let pi : f64 = 3.14159;
+let flag : bool = true;
+let ch : char = 'x';
+let nothing : unit = ();
+let inferred = 42;                     // typ wywnioskowany: i32
+let mut counter : u64 = 0;             // mutowalna — rzadko używana
+counter += 1;
+
+const MAX_SIZE : usize = 1024;
+
+// ---------- Typy liczbowe ----------
+let a : i8 = -1;
+let b : u16 = 0xFF;
+let c : u64 = 0b1010_1010;
+let d : f32 = 1.5e3;
+let big : i128 = 1_000_000_000_000;
+
+// ---------- Konwersje ----------
+let f : f64 = x as f64;                // rzutowanie jawne, bezstratne / szerokie
+let n : u8  = 300.try_as<u8>()?;       // rzutowanie z możliwym błędem -> Result
+let w : u8  = 300.wrapping_as<u8>();   // zawinięcie przy przepełnieniu
+let s : str = x.to_str();
+let p : i32 = "123".parse<i32>()?;     // str -> liczba
+let u : User = raw.into();             // przez trait From / Into
+
+// ---------- Tablice i kolekcje ----------
+let arr : [i32; 5] = [1, 2, 3, 4, 5];  // tablica o stałym rozmiarze
+let dyn : [i32] = [1, 2, 3];           // tablica dynamiczna
+let zeros : [i32; 8] = [0; 8];         // 8 zer
+let matrix : [[i32; 3]; 3] = [[1,0,0], [0,1,0], [0,0,1]];
+let slice : [i32] = arr[1..4];
+let first : i32 = arr[0];
+let tup : (i32, str, f64) = (1, "dwa", 3.0);
+let dict : Map<str, i32> = { "a": 1, "b": 2 };
+let range = 0..10;
+let incl = 0..=10;
+
+// ---------- Funkcje ----------
+fn add(a : i32, b : i32) -> i32 {
+    a + b
+}
+
+fn square(n : i32) -> i32 = n * n;     // wersja jednowyrażeniowa
+
+fn greet(name : str, greeting : str = "Hej") -> unit {
+    print("{greeting}, {name}!");
+}
+
+// warianty funkcji
+public fn api_call() -> unit {}        // widoczna na zewnątrz modułu/crate
+private fn helper() -> unit {}         // domyślna widoczność
+pure fn sum(a : i32, b : i32) -> i32 = a + b;      // bez efektów ubocznych
+const fn size() -> usize = 64;         // obliczana w czasie kompilacji
+inline fn fast(n : i32) -> i32 = n << 1;
+async fn fetch(url : str) -> str ! HttpError {
+    await client::get(url)?
+}
+public pure fn pi_val() -> f64 = 3.14159;          // można łączyć modyfikatory
+extern fn c_abs(n : i32) -> i32;                   // funkcja z FFI
+
+// ---------- Funkcje zaawansowane ----------
+// Kolejność sekcji nagłówka:
+//   fn nazwa(parametry)  [if/else guardy]  [requires/ensures]  [where ...]  -> Typ  { ciało }
+
+// 1. Guardy: wczesne wyjścia sprawdzane PRZED ciałem
+fn clamp(v : i32, lo : i32, hi : i32)
+    if (v < lo) { return lo; }
+    else if (v > hi) { return hi; }
+    -> i32
+{
+    v
+}
+
+// 2. where: wiązania wartości widoczne w ciele (kolejne widzą poprzednie)
+fn circle_area(r : f64)
+    where sq : f64 = r * r
+    where a  : f64 = pi * sq
+    -> f64
+{
+    a
+}
+
+// 3. where ... else: wiązanie z blokiem awaryjnym (jak let-else)
+fn first_even(items : [i32])
+    where x : i32 = items.find(|n| n % 2 == 0) else { return none; }
+    -> i32?
+{
+    some(x)
+}
+
+// 4. Wszystko razem: guardy + where/else + typ błędu
+public pure fn parse_port(input : str)
+    if (input.is_empty()) { fail "pusty napis"; }
+    else if (input.len() > 5) { fail "za długi"; }
+    where n    : u32 = input.parse<u32>()  else { fail "to nie liczba"; }
+    where port : u16 = n.try_as<u16>()     else { fail "poza zakresem"; }
+    -> u16 ! str
+{
+    port
+}
+
+// 5. -> Self w impl
+impl Point {
+    public fn scaled(self, k : f64)
+        if (k == 1.0) { return self; }
+        where nx : f64 = self.x * k
+        where ny : f64 = self.y * k
+        -> Self
+    {
+        Self { x: nx, y: ny }
+    }
+}
+
+// 6. Funkcja wieloklauzulowa (dopasowanie wzorców w parametrach)
+fn fib
+    | (0)          -> u64 = 0;
+    | (1)          -> u64 = 1;
+    | (n : u64)    -> u64 = fib(n - 1) + fib(n - 2);
+
+// 7. Kontrakty: warunki wejścia i wyjścia
+fn isqrt(n : i64)
+    requires (n >= 0)
+    ensures  (|r| r * r <= n and (r + 1) * (r + 1) > n)
+    -> i64
+{
+    // ...
+    0
+}
+
+// 8. where dla ograniczeń typów (rozróżnienie po tym, że nie ma "= wartość")
+fn max_of<T>(a : T, b : T)
+    where T : Ord
+    -> T
+{
+    if a > b { a } else { b }
+}
+
+// ---------- Domknięcia, funkcje wyższego rzędu ----------
+let double = |n : i32| -> i32 { n * 2 };
+let inc = |n| n + 1;                               // typy wywnioskowane
+
+fn apply(f : fn(i32) -> i32, v : i32) -> i32 = f(v);
+fn compose<A, B, C>(f : fn(A) -> B, g : fn(B) -> C) -> fn(A) -> C {
+    |x| g(f(x))
+}
+
+// currying i częściowa aplikacja
+fn mul(a : i32)(b : i32) -> i32 = a * b;
+let triple = mul(3);                               // fn(i32) -> i32
+let r = triple(5);                                 // 15
+
+// pipe
+let result : i32 = [1, 2, 3, 4, 5]
+    |> map(|n| n * 2)
+    |> filter(|n| n > 4)
+    |> fold(0, |acc, n| acc + n);
+
+// ---------- Sterowanie przepływem (wszystko jest wyrażeniem) ----------
+let label : str = if x > 100 { "duże" } elif x > 10 { "średnie" } else { "małe" };
+
+let kind : str = match x {
+    0          => "zero",
+    1..=9      => "cyfra",
+    n if n < 0 => "ujemna",
+    _          => "inne",
+};
+
+for i in 0..10 {
+    if i == 3 { continue; }
+    if i == 8 { break; }
+    print(i);
+}
+
+while counter < 10 {
+    counter += 1;
+}
+
+// ---------- Typy algebraiczne ----------
+struct Point {
+    x : f64,
+    y : f64,
+}
+
+enum Shape {
+    Circle(f64),
+    Rect(f64, f64),
+    Empty,
+}
+
+type Id = u64;                                     // alias typu
+
+fn area(s : Shape) -> f64 {
+    match s {
+        Shape::Circle(r)  => pi * r ** 2,
+        Shape::Rect(w, h) => w * h,
+        Shape::Empty      => 0.0,
+    }
+}
+
+let p = Point { x: 1.0, y: 2.0 };
+let q = Point { x: 5.0, ..p };                     // kopia z modyfikacją
+let Point { x: px, y: py } = p;                    // destrukturyzacja
+
+// ---------- Traity i implementacje ----------
+trait Describe {
+    fn describe(self) -> str;
+}
+
+impl Describe for Point {
+    fn describe(self) -> str = "Point({self.x}, {self.y})";
+}
+
+impl Point {
+    public fn new(x : f64, y : f64) -> Point = Point { x, y };
+}
+
+// ---------- Generyki ----------
+fn first_of<T>(items : [T]) -> T? {
+    if items.len() == 0 { none } else { some(items[0]) }
+}
+
+// ---------- Opcjonalne i błędy ----------
+let maybe : i32? = none;
+let val : i32 = maybe ?? 42;                       // wartość domyślna
+let len = maybe?.abs();                            // bezpieczne wywołanie
+
+fn divide(a : f64, b : f64) -> f64 ! str {         // wynik albo błąd typu str
+    if b == 0.0 { fail "dzielenie przez zero"; }
+    a / b
+}
+
+let ok  : f64 = divide(4.0, 2.0)?;                 // propagacja błędu
+let alt : f64 = divide(1.0, 0.0) catch 0.0;        // wartość zastępcza
+
+// ---------- Operatory ----------
+let math1 = 2 ** 8 + 17 % 5;
+let logic = x > 3 and not flag or false;
+let bits  = (0b1010 & 0b0110) | (1 << 4) ^ ~a;     // & | ^ ~ << >>
+
+// ---------- Punkt wejścia ----------
+public fn main() -> unit ! str {
+    print("Witaj w xore lang!");
+    let data = json::parse("{\"a\": 1}")?;
+    print(data);
+}

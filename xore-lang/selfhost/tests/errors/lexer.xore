@@ -1,0 +1,16 @@
+fn main() -> i32 {
+    let a : i32 = 0x;
+    let b : i32 = 0b102;
+    let c : i32 = 12abc;
+    let d : f64 = 1.5e;
+    let e : str = "abc\q";
+    let f : str = "\u{zz}";
+    let g : str = "\u{110000}";
+    let h : str = "\u12";
+    let i : char = '';
+    let j : char = 'ab';
+    let k : char = 'a;
+    let l : str = "x\
+    let m : i32 = 5 @ 3;
+    let n : str = "unterminated
+}

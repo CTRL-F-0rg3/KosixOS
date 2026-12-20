@@ -1,0 +1,236 @@
+// Argumenty `build` / `run`. Odpowiednik crates/xore/src/options.rs.
+
+use crate::codegen::target::OptLevel;
+
+// Co ma powstać (`--emit`).
+public enum Emit {
+    // Zwykły program dla systemu, na którym budujemy (albo `--target`).
+    Exe,
+    // Statyczny ELF bez systemu operacyjnego i biblioteki C.
+    Elf,
+    // Surowy obraz pamięci z `.elf`.
+    Bin,
+    // Cały program jako jeden plik bitcode.
+    Xrb,
+    // Tekstowy IR LLVM (do czytania).
+    Ll,
+    // Asembler.
+    Asm,
+    // Plik obiektowy.
+    Obj,
+}
+
+public struct BuildOptions {
+    public input             : str,
+    public emit              : [Emit],
+    public output            : str?,
+    public out_dir           : str?,
+    public target            : str?,
+    public name              : str?,
+    public optimization      : OptLevel,
+    // `--lib`: biblioteka (`.xrb`) zamiast programu.
+    public library           : bool,
+    // `--linker-script`: skrypt linkera dla `.elf`/`.bin` (np. jądro w górnej połowie pamięci).
+    public linker_script     : str?,
+    // `--verbose`: pokazuje polecenia linkera.
+    public verbose           : bool,
+    // Argumenty dla programu po `--` (tylko `run`).
+    public program_arguments : [str],
+}
+
+public const BUILD_HELP : str = "usage: xore build <main.xore> [options]
+       xore run <main.xore> [options] [-- program arguments]
+
+options:
+  --emit <kinds>      what to produce, comma separated (default: exe)
+                        exe   native executable for the operating system
+                        elf   static ELF without an operating system (no std)
+                        bin   raw binary image made from the ELF
+                        xrb   whole program as LLVM bitcode
+                        ll    LLVM IR as text
+                        asm   assembly
+                        obj   object file
+  -o <path>           output path (when one executable is produced)
+  --out-dir <dir>     where to put artifacts (default: build/ next to the main file)
+  --target <triple>   target platform, e.g. aarch64-unknown-linux-gnu
+  --name <name>       program name (default: name of the main file)
+  --lib               build a library: build/<name>/lib.xrb + lib.xrh
+  --linker-script <f> linker script for elf/bin (ld.lld -T), e.g. for a kernel
+  -O0 -O1 -O2 -O3     optimization level (default: -O2)
+  -v, --verbose       show linker commands
+";
+
+fn parse_emit(name : str) -> Emit? = match name {
+    "exe" => some(Emit::Exe),
+    "elf" => some(Emit::Elf),
+    "bin" => some(Emit::Bin),
+    "xrb" => some(Emit::Xrb),
+    "ll" | "ir" => some(Emit::Ll),
+    "asm" | "s" => some(Emit::Asm),
+    "obj" | "o" => some(Emit::Obj),
+    _ => none,
+};
+
+// Plik wykonywalny (a nie plik pośredni)?
+public fn is_final(emit : Emit) -> bool = match emit {
+    Emit::Exe | Emit::Elf | Emit::Bin => true,
+    _ => false,
+};
+
+public fn same(left : Emit, right : Emit) -> bool = emit_index(left) == emit_index(right);
+
+fn emit_index(emit : Emit) -> u8 = match emit {
+    Emit::Exe => 0,
+    Emit::Elf => 1,
+    Emit::Bin => 2,
+    Emit::Xrb => 3,
+    Emit::Ll => 4,
+    Emit::Asm => 5,
+    Emit::Obj => 6,
+};
+
+public fn wants(options : BuildOptions, kind : Emit) -> bool {
+    for emit in options.emit {
+        if same(emit, kind) {
+            return true;
+        }
+    }
+    false
+}
+
+// Przy błędzie: `none` i opis w `error`.
+public fn parse(args : [str], mut error : str) -> BuildOptions? {
+    let mut options : BuildOptions = BuildOptions {
+        input: "",
+        emit: [],
+        output: none,
+        out_dir: none,
+        target: none,
+        name: none,
+        optimization: OptLevel::O2,
+        library: false,
+        linker_script: none,
+        verbose: false,
+        program_arguments: [],
+    };
+    let mut input : str? = none;
+    let mut index : usize = 0;
+
+    while index < args.len() {
+        let arg : str = args[index];
+        index += 1;
+        // Opcje z wartością biorą następny argument.
+        let takes_value : bool = match arg {
+            "--emit" | "-o" | "--output" | "--out-dir" | "--target" | "--name" | "--linker-script" => true,
+            _ => false,
+        };
+        let mut value : str = "";
+        if takes_value {
+            if index >= args.len() {
+                error = f"`{arg}` needs a value";
+                return none;
+            }
+            value = args[index];
+            index += 1;
+        }
+        match arg {
+            "--emit" => {
+                for part in split_commas(value) {
+                    let name : str = trim(part);
+                    if name.len() == 0 {
+                        continue;
+                    }
+                    let kind : Emit = parse_emit(name) ?? {
+                        error = f"unknown --emit kind `{name}`";
+                        return none;
+                    };
+                    if not wants(options, kind) {
+                        options.emit.push(kind);
+                    }
+                }
+            }
+            "-o" | "--output" => { options.output = some(value); }
+            "--out-dir" => { options.out_dir = some(value); }
+            "--target" => { options.target = some(value); }
+            "--name" => { options.name = some(value); }
+            "--linker-script" => { options.linker_script = some(value); }
+            "--lib" => { options.library = true; }
+            "-v" | "--verbose" => { options.verbose = true; }
+            "-O0" => { options.optimization = OptLevel::O0; }
+            "-O1" => { options.optimization = OptLevel::O1; }
+            "-O2" => { options.optimization = OptLevel::O2; }
+            "-O3" => { options.optimization = OptLevel::O3; }
+            "--" => {
+                while index < args.len() {
+                    options.program_arguments.push(args[index]);
+                    index += 1;
+                }
+            }
+            _ => {
+                if arg.len() > 0 and arg[0] == '-' as u8 {
+                    error = f"unknown option `{arg}`";
+                    return none;
+                }
+                if is_some(input) {
+                    error = f"only one main file can be built, got another: `{arg}`";
+                    return none;
+                }
+                input = some(arg);
+            }
+        }
+    }
+
+    options.input = input ?? {
+        error = "no input file";
+        return none;
+    };
+    if options.emit.len() == 0 {
+        options.emit.push(if options.library { Emit::Xrb } else { Emit::Exe });
+    }
+    let mut final_count : usize = 0;
+    for emit in options.emit {
+        if is_final(emit) {
+            final_count += 1;
+        }
+    }
+    if options.library and final_count > 0 {
+        error = "`--lib` builds a library; it cannot produce exe/elf/bin";
+        return none;
+    }
+    if is_some(options.output) and final_count > 1 {
+        error = "`-o` works with a single executable; use --out-dir for several";
+        return none;
+    }
+    some(options)
+}
+
+fn is_some(value : str?) -> bool = match value {
+    some(_) => true,
+    none => false,
+};
+
+fn split_commas(text : str) -> [str] {
+    let mut parts : [str] = [];
+    let mut start : usize = 0;
+    for index in 0..=text.len() {
+        if index == text.len() or text[index] == ',' as u8 {
+            parts.push(text[start..index]);
+            start = index + 1;
+        }
+    }
+    parts
+}
+
+fn trim(text : str) -> str {
+    let mut start : usize = 0;
+    let mut end : usize = text.len();
+    while start < end and is_space(text[start]) {
+        start += 1;
+    }
+    while end > start and is_space(text[end - 1]) {
+        end -= 1;
+    }
+    text[start..end]
+}
+
+fn is_space(byte : u8) -> bool = byte == ' ' as u8 or byte == '\t' as u8 or byte == '\n' as u8 or byte == '\r' as u8;

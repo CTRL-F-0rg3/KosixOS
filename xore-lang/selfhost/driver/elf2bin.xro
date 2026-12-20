@@ -1,0 +1,208 @@
+// ELF → `.bin`: surowy obraz pamięci, taki jak `objcopy -O binary`.
+// Odpowiednik crates/xore_link/src/elf2bin.rs.
+//
+// Bierzemy sekcje, które trafiają do pamięci (flaga `SHF_ALLOC`: kod, stałe, dane),
+// i układamy je w jednym pliku od najniższego adresu. Przerwy między nimi wypełniamy zerami.
+// Pomijamy nagłówki ELF i sekcje bez zawartości w pliku (`.bss`) — program uruchamiający
+// `.bin` sam czyści tę pamięć.
+
+// Informacje o zapisanym obrazie.
+public struct BinImage {
+    // Adres, pod który trzeba wczytać pierwszy bajt pliku.
+    public load_address : u64,
+    // Adres punktu wejścia (`_start`).
+    public entry        : u64,
+    public size         : u64,
+}
+
+// Sekcja zajmuje pamięć w czasie działania.
+const SHF_ALLOC : u64 = 2;
+// Sekcja bez zawartości w pliku (`.bss`).
+const SHT_NOBITS : u64 = 8;
+
+struct Section {
+    kind    : u64,
+    flags   : u64,
+    // Adres w pamięci.
+    address : u64,
+    // Położenie zawartości w pliku.
+    offset  : u64,
+    size    : u64,
+}
+
+// Nagłówek ELF (32- albo 64-bitowy, little/big endian).
+struct Elf {
+    is_64               : bool,
+    little_endian       : bool,
+    entry               : u64,
+    section_headers     : u64,
+    section_header_size : u64,
+    section_header_count : u64,
+}
+
+// Plik czytamy bajt po bajcie do `[u8]`: ELF zawiera bajty zerowe, więc nie zmieści się w `str`.
+extern fn fopen(path : str, mode : str) -> usize;
+extern fn fgetc(file : usize) -> i32;
+extern fn fputc(byte : i32, file : usize) -> i32;
+extern fn fclose(file : usize) -> i32;
+extern fn xore_c_string(text : str, length : usize) -> usize;
+extern fn xore_pointer_text(pointer : usize) -> str;
+
+// Przy błędzie: `none` i opis w `error`.
+public fn elf_to_bin(elf_path : str, bin_path : str, mut error : str) -> BinImage? {
+    let mut data : [u8] = [];
+    if not read_bytes(elf_path, data) {
+        error = f"cannot read `{elf_path}`: the file cannot be opened";
+        return none;
+    }
+    let elf : Elf = parse(data, error) ?? return none;
+
+    let mut sections : [Section] = [];
+    for index in 0..elf.section_header_count {
+        let section : Section = read_section(data, elf, index, error) ?? return none;
+        if section.flags & SHF_ALLOC != 0 and section.kind != SHT_NOBITS and section.size > 0 {
+            sections.push(section);
+        }
+    }
+    if sections.len() == 0 {
+        error = "the ELF file has no sections to put in the image";
+        return none;
+    }
+    let mut load_address : u64 = sections[0].address;
+    let mut end : u64 = sections[0].address + sections[0].size;
+    for section in sections {
+        if section.address < load_address {
+            load_address = section.address;
+        }
+        if section.address + section.size > end {
+            end = section.address + section.size;
+        }
+    }
+
+    let size : usize = (end - load_address) as usize;
+    let mut image : [u8] = [];
+    for _ in 0..size {
+        image.push(0);
+    }
+    for section in sections {
+        if section.offset + section.size > data.len() as u64 {
+            error = "a section points outside the ELF file";
+            return none;
+        }
+        let start : usize = (section.address - load_address) as usize;
+        let from : usize = section.offset as usize;
+        for index in 0..section.size as usize {
+            image[start + index] = data[from + index];
+        }
+    }
+
+    if not write_bytes(bin_path, image) {
+        error = f"cannot write `{bin_path}`: the file cannot be written";
+        return none;
+    }
+    some(BinImage { load_address, entry: elf.entry, size: size as u64 })
+}
+
+fn parse(data : [u8], mut error : str) -> Elf? {
+    if data.len() < 52 or data[0] != 127 or data[1] != 69 or data[2] != 76 or data[3] != 70 {
+        error = "not an ELF file";
+        return none;
+    }
+    let mut elf : Elf = Elf {
+        is_64: false,
+        little_endian: data[5] == 1,
+        entry: 0,
+        section_headers: 0,
+        section_header_size: 0,
+        section_header_count: 0,
+    };
+    match data[4] {
+        1 => { elf.is_64 = false; }
+        2 => { elf.is_64 = true; }
+        _ => {
+            error = "unknown ELF class";
+            return none;
+        }
+    }
+    if elf.is_64 {
+        elf.entry = read(data, elf, 24, 8, error) ?? return none;
+        elf.section_headers = read(data, elf, 40, 8, error) ?? return none;
+        elf.section_header_size = read(data, elf, 58, 2, error) ?? return none;
+        elf.section_header_count = read(data, elf, 60, 2, error) ?? return none;
+    } else {
+        elf.entry = read(data, elf, 24, 4, error) ?? return none;
+        elf.section_headers = read(data, elf, 32, 4, error) ?? return none;
+        elf.section_header_size = read(data, elf, 46, 2, error) ?? return none;
+        elf.section_header_count = read(data, elf, 48, 2, error) ?? return none;
+    }
+    some(elf)
+}
+
+// Nagłówek sekcji `index`. Układ pól różni się między ELF32 i ELF64.
+fn read_section(data : [u8], elf : Elf, index : u64, mut error : str) -> Section? {
+    let base : u64 = elf.section_headers + index * elf.section_header_size;
+    if elf.is_64 {
+        return some(Section {
+            kind: read(data, elf, base + 4, 4, error) ?? return none,
+            flags: read(data, elf, base + 8, 8, error) ?? return none,
+            address: read(data, elf, base + 16, 8, error) ?? return none,
+            offset: read(data, elf, base + 24, 8, error) ?? return none,
+            size: read(data, elf, base + 32, 8, error) ?? return none,
+        });
+    }
+    some(Section {
+        kind: read(data, elf, base + 4, 4, error) ?? return none,
+        flags: read(data, elf, base + 8, 4, error) ?? return none,
+        address: read(data, elf, base + 12, 4, error) ?? return none,
+        offset: read(data, elf, base + 16, 4, error) ?? return none,
+        size: read(data, elf, base + 20, 4, error) ?? return none,
+    })
+}
+
+// Liczba bez znaku o długości `size` bajtów spod `offset`.
+fn read(data : [u8], elf : Elf, offset : u64, size : u64, mut error : str) -> u64? {
+    if offset + size > data.len() as u64 {
+        error = "truncated ELF file";
+        return none;
+    }
+    let mut value : u64 = 0;
+    for index in 0..size {
+        let shift : u64 = if elf.little_endian { index } else { size - 1 - index };
+        value = value | ((data[(offset + index) as usize] as u64) << (8 * shift));
+    }
+    some(value)
+}
+
+// Cały plik jako bajty; `false`, gdy nie da się go otworzyć.
+fn read_bytes(path : str, mut bytes : [u8]) -> bool {
+    let file : usize = fopen(c_text(path), "rb");
+    if file == 0 {
+        return false;
+    }
+    while true {
+        let byte : i32 = fgetc(file);
+        if byte < 0 {
+            break;
+        }
+        bytes.push(byte as u8);
+    }
+    fclose(file);
+    true
+}
+
+fn write_bytes(path : str, bytes : [u8]) -> bool {
+    let file : usize = fopen(c_text(path), "wb");
+    if file == 0 {
+        return false;
+    }
+    let mut written : bool = true;
+    for byte in bytes {
+        if fputc(byte as i32, file) < 0 {
+            written = false;
+            break;
+        }
+    }
+    fclose(file) == 0 and written
+}
+
+fn c_text(text : str) -> str = xore_pointer_text(xore_c_string(text, text.len()));

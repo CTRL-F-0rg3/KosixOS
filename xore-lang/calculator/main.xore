@@ -1,0 +1,15 @@
+use crate::eval;
+use crate::eval::Op;
+use import calc_ui;
+
+fn map_op(code: i32) -> Op = match code {
+    0 => Op::Add,
+    1 => Op::Sub,
+    2 => Op::Mul,
+    _ => Op::Div,
+};
+
+fn main() -> unit {
+    calc_ui::calc_ui_init(0, 0);
+    let _status: i32 = calc_ui::calc_ui_run("xore calc");
+}

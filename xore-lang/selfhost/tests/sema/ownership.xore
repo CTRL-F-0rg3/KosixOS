@@ -1,0 +1,89 @@
+// Własność: użycie po przeniesieniu, przeniesienie pola/elementu, zmiana listy w `for`,
+// przeniesienie w pętli, gałęzie `if`/`match`, parametry pożyczone i `own`.
+
+struct Bag { items : [i64], name : str }
+
+fn keep(own values : [i64]) -> i64 { values.len() as i64 }
+fn look(values : [i64]) -> i64 { values.len() as i64 }
+
+fn steal(bag : Bag) -> [i64] = bag.items;
+fn steal_param(values : [i64]) -> [i64] = values;
+fn steal_mut(mut values : [i64]) -> [i64] = values;
+fn change_borrowed(values : [i64]) -> unit { values.push(1); }
+
+fn branches(flag : bool) -> unit {
+    let data : [i64] = [1];
+    if flag {
+        keep(data);
+    }
+    print(data.len());
+
+    let other : [i64] = [2];
+    match flag {
+        true => { keep(other); }
+        false => {}
+    }
+    print(look(other));
+
+    let mut revived : [i64] = [3];
+    keep(revived);
+    revived = [4];
+    print(revived.len());
+}
+
+fn loops() -> unit {
+    let looped : [i64] = [7];
+    for i in 0..3 {
+        keep(looped);
+    }
+    let mut kept : [i64] = [8];
+    while kept.len() < 3 {
+        let moved : [i64] = kept;
+        kept = moved;
+        kept.push(1);
+    }
+    let lost : [i64] = [9];
+    let mut turns : i32 = 0;
+    while turns < 2 {
+        turns += 1;
+        if turns == 1 { continue; }
+        keep(lost);
+    }
+}
+
+fn frozen() -> unit {
+    let mut grow : [i64] = [1];
+    for value in grow {
+        grow.push(value);
+    }
+    let mut nested : [[i64]] = [[1], [2]];
+    for row in nested {
+        nested.pop();
+    }
+    let mut bags : [Bag] = [];
+    match bags.pop() {
+        some(bag) => { bags.push(bag); }
+        none => {}
+    }
+}
+
+fn main() -> unit {
+    let first : [i64] = [1, 2, 3];
+    let second : [i64] = first;
+    print(first.len());
+    print(second.len());
+
+    let bag : Bag = Bag { items: [4, 5], name: "bag" };
+    let stolen : [i64] = bag.items;
+    let lists : [[i64]] = [[1], [2]];
+    let element : [i64] = lists[0];
+    let copy : [i64] = lists[1].clone();
+    let repeated : [[i64]; 2] = [[1]; 2];
+
+    let moved_twice : [i64] = [1];
+    keep(moved_twice);
+    keep(moved_twice);
+    branches(true);
+    loops();
+    frozen();
+}

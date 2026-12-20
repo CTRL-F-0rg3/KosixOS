@@ -1,0 +1,8 @@
+// Błędy loadera: brak modułu, brak biblioteki, brak nagłówka i błąd składni w module.
+use crate::missing::thing;
+use import nothing::here;
+#included <"absent.xrh">;
+use crate::broken;
+
+fn main() -> unit {
+}

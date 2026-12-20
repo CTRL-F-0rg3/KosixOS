@@ -1,0 +1,2 @@
+# Generator kodu selfhosta woła C API LLVM.
+-lLLVM

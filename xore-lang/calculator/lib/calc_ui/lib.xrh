@@ -1,0 +1,3 @@
+public extern fn calc_ui_init(argc: i32, argv: usize) -> i32;
+public extern fn calc_ui_set_display(text: str) -> unit;
+public extern fn calc_ui_run(title: str) -> i32;

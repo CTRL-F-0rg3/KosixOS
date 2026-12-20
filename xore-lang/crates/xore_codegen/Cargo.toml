@@ -1,0 +1,9 @@
+[package]
+name = "xore_codegen"
+description = "Generowanie LLVM IR z HIR, zapis .xrb (bitcode), łączenie i emisja pliku obiektowego"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+xore_sema.workspace = true
+llvm-sys.workspace = true

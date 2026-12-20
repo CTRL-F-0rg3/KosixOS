@@ -1,0 +1,279 @@
+// Generator kodu jako całość: HIR → moduły LLVM → pliki `.xrb` → jeden połączony moduł.
+// Odpowiednik crates/xore_codegen/src/lib.rs.
+//
+// Przebieg:
+// 1. `generate` — każdy moduł xore staje się osobnym modułem LLVM (zapisywanym jako `.xrb`),
+//    plus moduł z punktem wejścia programu,
+// 2. `link` — wszystkie moduły (i gotowe `.xrb` bibliotek) łączymy w jeden,
+// 3. `Linked` — optymalizacja i zapis: `.o`, `.s`, `.ll` albo `.xrb`.
+//
+// Funkcje, które mogą się nie udać, zwracają `none` i zapisują opis błędu w `error`.
+//
+// - llvm.xro        — cienka warstwa nad C API LLVM
+// - types.xro       — typy xore w LLVM
+// - gen.xro         — stan generatora, jedna funkcja: układ bloków, instrukcje, wyjście z funkcji
+// - expressions.xro — wyrażenia i operatory
+// - control.xro     — `if`, `match`, pętle, `?`, `catch`
+// - glue.xro        — zwalnianie, kopiowanie, porównanie złożonych wartości
+// - entry.xro       — `main` / `_start`
+// - target.xro      — platforma docelowa, optymalizacja, pliki
+
+use import std::fs;
+use crate::codegen::entry;
+use crate::codegen::gen;
+use crate::codegen::gen::Gen;
+use crate::codegen::llvm;
+use crate::codegen::llvm::Llvm;
+use crate::codegen::target;
+use crate::codegen::target::{OptLevel, Target};
+use crate::codegen::types;
+use crate::codegen::types::Types;
+use crate::sema::analyzer;
+use crate::sema::analyzer::Analyzer;
+use crate::text::path;
+
+public struct Options {
+    // Z systemem operacyjnym (i biblioteką C) czy bez (`.elf`, `.bin`).
+    public hosted            : bool,
+    // Platforma docelowa; `none` — ta, na której działa kompilator.
+    public target            : str?,
+    public optimization      : OptLevel,
+    // Czy dodać punkt wejścia (`main` / `_start`). Biblioteki go nie mają.
+    public with_entry        : bool,
+    // Czy generować też moduły bibliotek (`core`, `std`), czy tylko kod projektu.
+    public include_libraries : bool,
+}
+
+// Wygenerowany moduł LLVM odpowiadający jednemu modułowi xore (np. `app.models`, `xore.entry`).
+public struct Unit {
+    public name : str,
+    public l    : Llvm,
+}
+
+// Wynik generowania: osobne moduły, jeszcze niepołączone.
+public struct Compilation {
+    public units        : [Unit],
+    public machine      : Target,
+    public optimization : OptLevel,
+    public context      : usize,
+}
+
+// Wszystkie moduły połączone w jeden, gotowy do zapisu.
+public struct Linked {
+    public l            : Llvm,
+    public machine      : Target,
+    public optimization : OptLevel,
+}
+
+// Generuje moduły LLVM dla całego programu. Błąd oznacza problem z platformą docelową
+// albo błąd w samym kompilatorze (niepoprawny IR).
+public fn generate(mut a : Analyzer, options : Options, mut error : str) -> Compilation? {
+    let context : usize = llvm::new_context();
+    // Kod zawsze jest relokowalny (PIC). Możliwości procesora, na którym budujemy, używamy
+    // tylko w programach dla tego systemu: `.elf`/`.bin` uruchamia się na innej maszynie.
+    let machine : Target = target::new(options.target, options.optimization, options.hosted, error) ?? return none;
+
+    // `is_owned` dla każdego typu programu (generator kodu tylko czyta analizę).
+    let mut owned : [bool] = [];
+    for id in 0..a.types.kinds.len() {
+        owned.push(analyzer::is_owned(a, id));
+    }
+    let scratch : Llvm = llvm::new(context, "xore.types");
+    let layout : Types = types::new(scratch, a, machine.data_layout, owned);
+    let mut g : Gen = gen::new(scratch, layout, options.hosted);
+
+    let mut units : [Unit] = [];
+    for id in 0..a.modules.len() {
+        if not has_code(a, id) or (not a.modules[id].is_crate and not options.include_libraries) {
+            continue;
+        }
+        let name : str = join(a.modules[id].path, ".");
+        gen::start_module(g, llvm::new(context, name), options.hosted);
+        gen::generate_module(g, a, id);
+        units.push(Unit { name, l: g.l });
+    }
+
+    if options.with_entry {
+        match a.entry {
+            some(main) => {
+                let mut entry_modules : [Llvm] = [];
+                if options.hosted {
+                    entry_modules = entry::hosted(g, a, context, main, error) ?? return none;
+                } else {
+                    entry_modules = entry::freestanding(g, a, context, main, machine, error) ?? return none;
+                }
+                for module in entry_modules {
+                    units.push(Unit { name: "xore.entry", l: module });
+                }
+            }
+            none => {}
+        }
+    }
+
+    for unit in units {
+        target::configure(machine, unit.l);
+        match llvm::verify(unit.l) {
+            some(message) => {
+                error = f"internal compiler error: invalid LLVM IR in `{unit.name}`:\n{message}";
+                return none;
+            }
+            none => {}
+        }
+    }
+    some(Compilation { units, machine, optimization: options.optimization, context })
+}
+
+// Czy moduł ma jakąś funkcję z ciałem (moduły z samymi deklaracjami nie dają kodu).
+fn has_code(a : Analyzer, module : usize) -> bool {
+    for function in a.functions {
+        if function.module == module {
+            match function.body {
+                some(_) => return true,
+                none => {}
+            }
+        }
+    }
+    false
+}
+
+fn join(parts : [str], separator : str) -> str {
+    let mut text : str = "";
+    for index in 0..parts.len() {
+        if index > 0 {
+            text = f"{text}{separator}";
+        }
+        text = f"{text}{parts[index]}";
+    }
+    text
+}
+
+// Zapisuje każdy moduł jako `<katalog>/<moduł>.xrb`; zwraca zapisane ścieżki.
+public fn write_units(compilation : Compilation, directory : str, mut error : str) -> [str]? {
+    if not create_dir_all(directory) {
+        error = f"cannot create `{directory}`";
+        return none;
+    }
+    let mut written : [str] = [];
+    for index in 0..compilation.units.len() {
+        // Moduł punktu wejścia może być podzielony na kilka części.
+        let name : str = compilation.units[index].name;
+        let mut duplicates : usize = 0;
+        for earlier in 0..index {
+            if compilation.units[earlier].name == name {
+                duplicates += 1;
+            }
+        }
+        let file_name : str = if duplicates == 0 { name } else { f"{name}.{duplicates}" };
+        let file : str = path::join(directory, f"{file_name}.xrb");
+        match target::write_bitcode(compilation.units[index].l, file) {
+            some(message) => {
+                error = message;
+                return none;
+            }
+            none => {}
+        }
+        written.push(file);
+    }
+    some(written)
+}
+
+// Łączy moduły (i gotowe pliki `.xrb`) w jeden. Dla programu (`executable`) wszystko poza
+// punktem wejścia staje się wewnętrzne, dzięki czemu optymalizator usuwa nieużywany kod.
+public fn link(compilation : Compilation, prebuilt : [str], executable : bool, mut error : str) -> Linked? {
+    let linked : Llvm = llvm::new(compilation.context, "xore.linked");
+    target::configure(compilation.machine, linked);
+
+    for unit in compilation.units {
+        match target::link_into(linked, unit.l) {
+            some(message) => {
+                error = f"{unit.name}: {message}";
+                return none;
+            }
+            none => {}
+        }
+    }
+    for file in prebuilt {
+        let module : Llvm = target::read_bitcode(compilation.context, file, error) ?? return none;
+        target::configure(compilation.machine, module);
+        match target::link_into(linked, module) {
+            some(message) => {
+                error = f"{file}: {message}";
+                return none;
+            }
+            none => {}
+        }
+    }
+
+    if executable {
+        for function in llvm::functions(linked) {
+            let name : str = llvm::value_name(function);
+            if not llvm::is_declaration(function) and not entry::is_exported_symbol(name) {
+                llvm::set_internal(function);
+            }
+        }
+    }
+    match llvm::verify(linked) {
+        some(message) => {
+            error = f"internal compiler error: invalid LLVM IR after linking:\n{message}";
+            return none;
+        }
+        none => {}
+    }
+    some(Linked { l: linked, machine: compilation.machine, optimization: compilation.optimization })
+}
+
+// ---------- zapis połączonego programu (`none` — udało się, inaczej opis błędu) ----------
+
+public fn optimize(linked : Linked) -> str? = target::optimize(linked.machine, linked.l, linked.optimization);
+
+public fn write_object(linked : Linked, file : str) -> str? = target::emit(linked.machine, linked.l, file, false);
+
+public fn write_assembly(linked : Linked, file : str) -> str? = target::emit(linked.machine, linked.l, file, true);
+
+public fn write_bitcode(linked : Linked, file : str) -> str? = target::write_bitcode(linked.l, file);
+
+public fn write_ir(linked : Linked, file : str) -> str? {
+    if not write_file(file, llvm::to_ir_text(linked.l)) {
+        return some(f"cannot write `{file}`");
+    }
+    none
+}
+
+// ---------- pliki ----------
+
+extern fn mkdir(path : str, mode : u32) -> i32;
+extern fn fopen(path : str, mode : str) -> usize;
+extern fn fwrite(bytes : str, size : usize, count : usize, file : usize) -> usize;
+extern fn fclose(file : usize) -> i32;
+extern fn xore_c_string(text : str, length : usize) -> usize;
+extern fn xore_pointer_text(pointer : usize) -> str;
+
+// Kopia napisu zakończona bajtem zero (dla funkcji z C).
+public fn c_text(text : str) -> str = xore_pointer_text(xore_c_string(text, text.len()));
+
+// Tworzy katalog razem z brakującymi katalogami nadrzędnymi (`mkdir -p`).
+public fn create_dir_all(directory : str) -> bool {
+    if directory.len() == 0 or fs::is_dir(directory) {
+        return true;
+    }
+    for end in 1..=directory.len() {
+        if end == directory.len() or directory[end] == '/' as u8 {
+            let prefix : str = directory[0..end];
+            if not fs::is_dir(prefix) {
+                mkdir(c_text(prefix), 511); // 0o777, z poprawką `umask`
+            }
+        }
+    }
+    fs::is_dir(directory)
+}
+
+// Zapisuje bajty napisu do pliku (cały plik od nowa).
+public fn write_file(file : str, bytes : str) -> bool {
+    let handle : usize = fopen(c_text(file), "wb");
+    if handle == 0 {
+        return false;
+    }
+    let written : usize = if bytes.len() == 0 { 0 } else { fwrite(bytes, 1, bytes.len(), handle) };
+    let closed : i32 = fclose(handle);
+    written == bytes.len() and closed == 0
+}

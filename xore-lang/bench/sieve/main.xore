@@ -1,0 +1,24 @@
+// Sito Eratostenesa: dostęp do dużej tablicy.
+const SIZE : usize = 2000000;
+
+fn main() -> unit {
+    let mut total : u64 = 0;
+    for round in 0..50 {
+        let mut composite : [bool; 2000000] = [false; 2000000];
+        let mut count : u64 = 0;
+        let mut i : usize = 2;
+        while i < SIZE {
+            if not composite[i] {
+                count += 1;
+                let mut j : usize = i * i;
+                while j < SIZE {
+                    composite[j] = true;
+                    j += i;
+                }
+            }
+            i += 1;
+        }
+        total += count;
+    }
+    print(total);
+}

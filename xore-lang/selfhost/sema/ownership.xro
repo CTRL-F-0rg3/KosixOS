@@ -1,0 +1,710 @@
+// Analiza własności: przeniesienia wartości z listami `[T]` i ich bezpieczeństwo.
+// Odpowiednik crates/xore_sema/src/ownership.rs.
+//
+// Działa na gotowym HIR jednej funkcji, po sprawdzeniu typów. Wartość typu z listą
+// (`analyzer::is_owned`) ma jednego właściciela:
+//
+// - użycie zmiennej tam, gdzie wartość "odchodzi" (`let b = a`, `return a`, argument `own`,
+//   pole nowej struktury, `lista.push(a)`...) ją **przenosi**: HIR dostaje `Move` zamiast `Local`,
+//   a dalsze użycie `a` to błąd E0413 (dopóki `a` nie dostanie nowej wartości),
+// - wszędzie indziej wartość jest tylko **pożyczana** (zwykły argument, `a.len()`, `a[i]`,
+//   `for x in a`, `match a`) i zostaje u właściciela,
+// - nie można przenieść wartości, która nie należy do zmiennej: pola, elementu listy,
+//   pożyczonego parametru (E0414) — trzeba ją skopiować `.clone()`,
+// - nie można zmienić listy, po której właśnie idzie pętla `for` albo z której `match`
+//   pożyczył wartości (E0415).
+//
+// Przepływ sterowania: stan (zbiór przeniesionych zmiennych) rozdziela się na gałęzie `if`
+// i `match` i łączy po nich. Ciało pętli sprawdzamy dwa razy: drugi raz ze stanem po
+// pierwszym obrocie — tak wychodzi przeniesienie w poprzednim obrocie pętli.
+
+use crate::diagnostics::diagnostic::{Diagnostic, Span};
+use crate::sema::analyzer;
+use crate::sema::analyzer::Analyzer;
+use crate::sema::check::error_at;
+use crate::sema::hir;
+use crate::sema::hir::{Body, BlockId, ExprId, ExprKind, Local, LocalId, MatchArm, Ownership, Pattern, PatternId, PlaceId, PlaceKind, Stmt};
+use crate::sema::types::TypeId;
+use crate::syntax::ast::ParamMode;
+
+// Jak wyrażenie używa swojej wartości.
+enum Use {
+    // wartość odchodzi (do nowej zmiennej, struktury, wyniku funkcji...)
+    Move,
+    // wartość jest tylko czytana, właściciel ją zachowuje
+    Borrow,
+}
+
+// Przeniesione zmienne i miejsce przeniesienia. `reachable == false` — ten punkt programu
+// jest nieosiągalny (np. zaraz po `return`); w Rust to `None`.
+struct State {
+    reachable : bool,
+    moved     : [LocalId],
+    spans     : [Span],
+}
+
+fn unreachable() -> State = State { reachable: false, moved: [], spans: [] };
+
+struct LoopState {
+    // Stany przy `break` (łączą się ze stanem po pętli).
+    breaks    : [State],
+    // Stany przy `continue` (łączą się ze stanem na końcu obrotu).
+    continues : [State],
+}
+
+struct Checker {
+    locals        : [Local],
+    state         : State,
+    loops         : [LoopState],
+    // Zmienne, których nie wolno teraz zmieniać, i miejsce, gdzie zostały pożyczone.
+    frozen_locals : [LocalId],
+    frozen_spans  : [Span],
+    // Większe od zera w pierwszym przejściu przez pętlę (wtedy nie zgłaszamy błędów;
+    // drugie przejście znajdzie te same i dodatkowo te z poprzedniego obrotu).
+    quiet         : u32,
+}
+
+// Sprawdza funkcję i oznacza przeniesienia (`Local` → `Move`) w jej HIR.
+public fn check_body(mut a : Analyzer, body : Body) -> unit {
+    let mut o : Checker = Checker {
+        locals: body.locals.clone(),
+        state: State { reachable: true, moved: [], spans: [] },
+        loops: [],
+        frozen_locals: [],
+        frozen_spans: [],
+        quiet: 0,
+    };
+    block(o, a, body.block, Use::Move);
+    match body.postcondition {
+        some(post) => expr(o, a, post.condition, Use::Borrow),
+        none => {}
+    }
+}
+
+fn is_owned(mut a : Analyzer, ty : TypeId) -> bool = analyzer::is_owned(a, ty);
+
+fn report(o : Checker, mut a : Analyzer, own error : Diagnostic) -> unit {
+    if o.quiet == 0 {
+        analyzer::report(a, error);
+    }
+}
+
+// ---------- bloki i instrukcje ----------
+
+fn block(mut o : Checker, mut a : Analyzer, id : BlockId, usage : Use) -> unit {
+    let statements : [Stmt] = a.hir.blocks[id].statements.clone();
+    for statement in statements {
+        match statement {
+            Stmt::Let(local, value) => {
+                expr(o, a, value, Use::Move);
+                revive(o, local);
+            }
+            Stmt::LetElse(local, value, otherwise) => {
+                expr(o, a, value, Use::Move);
+                let before : State = o.state.clone();
+                block(o, a, otherwise, Use::Move);
+                o.state = before; // `otherwise` zawsze wychodzi z funkcji
+                revive(o, local);
+            }
+            Stmt::Expr(value) => expr(o, a, value, Use::Borrow),
+        }
+    }
+    // Wartość bloku z listami zawsze z niego wychodzi (zmienne bloku zaraz znikną),
+    // więc ją przenosimy; jeśli otoczenie tylko ją czyta, stanie się zmienną tymczasową.
+    match a.hir.blocks[id].tail {
+        some(tail) => {
+            let tail_type : TypeId = a.hir.exprs[tail].ty;
+            let tail_usage : Use = if is_owned(a, tail_type) { Use::Move } else { usage };
+            expr(o, a, tail, tail_usage);
+        }
+        none => {}
+    }
+}
+
+// ---------- wyrażenia ----------
+
+fn expr(mut o : Checker, mut a : Analyzer, id : ExprId, usage : Use) -> unit {
+    let at : Span = a.hir.exprs[id].span;
+    let ty : TypeId = a.hir.exprs[id].ty;
+    let owned : bool = is_owned(a, ty);
+
+    // Nowa wartość z listami, która jest tylko czytana: nikt jej nie przejmie, więc
+    // zostaje zmienną tymczasową, zwalnianą na końcu instrukcji.
+    if usage == Use::Borrow and owned and not borrows_existing_value(a, id) {
+        expr(o, a, id, Use::Move);
+        let inner_kind : ExprKind = a.hir.exprs[id].kind.clone();
+        let inner : ExprId = hir::add_expr(a.hir, inner_kind, ty, at);
+        a.hir.exprs[id].kind = ExprKind::Temporary(inner);
+        return;
+    }
+
+    let kind : ExprKind = a.hir.exprs[id].kind.clone();
+    match kind {
+        ExprKind::Local(local) => use_local(o, a, id, local, owned, usage, at),
+        ExprKind::Move(local) => use_local(o, a, id, local, owned, usage, at),
+        ExprKind::Field(object, _) => {
+            if usage == Use::Move and owned and not is_temporary_root(o, a, object) {
+                report_partial_move(o, a, at, "a field");
+            }
+            expr(o, a, object, Use::Borrow);
+        }
+        ExprKind::Index(array, index) => {
+            if usage == Use::Move and owned {
+                report_partial_move(o, a, at, "an element");
+            }
+            expr(o, a, array, Use::Borrow);
+            expr(o, a, index, Use::Borrow);
+        }
+
+        ExprKind::Call(function, arguments) => {
+            let modes : [ParamMode] = a.functions[function].modes.clone();
+            for position in 0..arguments.len() {
+                let argument : ExprId = arguments[position];
+                let mode : ParamMode = if position < modes.len() { modes[position] } else { ParamMode::Borrow };
+                match mode {
+                    ParamMode::Own => expr(o, a, argument, Use::Move),
+                    ParamMode::Mut => {
+                        expr(o, a, argument, Use::Borrow);
+                        mutation(o, a, argument, true);
+                    }
+                    ParamMode::Borrow => expr(o, a, argument, Use::Borrow),
+                }
+            }
+        }
+        ExprKind::Format(pieces) => {
+            for piece in pieces {
+                expr(o, a, piece, Use::Borrow);
+            }
+        }
+        ExprKind::Struct(_, fields) => move_all(o, a, fields),
+        ExprKind::Variant(_, _, fields) => move_all(o, a, fields),
+        ExprKind::Array(fields) => move_all(o, a, fields),
+        ExprKind::List(fields) => move_all(o, a, fields),
+        ExprKind::ArrayRepeat(value, _) => {
+            let value_type : TypeId = a.hir.exprs[value].ty;
+            if is_owned(a, value_type) {
+                let value_at : Span = a.hir.exprs[value].span;
+                report(
+                    o,
+                    a,
+                    error_at("E0414", value_at)
+                        .label("this value owns a list, so it cannot be repeated")
+                        .help("build the array element by element, e.g. with `.clone()`"),
+                );
+            }
+            expr(o, a, value, Use::Borrow);
+        }
+        ExprKind::SomeValue(value) => expr(o, a, value, Use::Move),
+        ExprKind::ListPush(list, value) => {
+            expr(o, a, value, Use::Move);
+            expr(o, a, list, Use::Borrow);
+            mutation(o, a, list, true);
+        }
+        ExprKind::ListPop(list) => {
+            expr(o, a, list, Use::Borrow);
+            mutation(o, a, list, true);
+        }
+        ExprKind::Temporary(inner) => expr(o, a, inner, Use::Move),
+        ExprKind::ListLen(inner) => expr(o, a, inner, Use::Borrow),
+        ExprKind::Clone(inner) => expr(o, a, inner, Use::Borrow),
+        ExprKind::StrLen(inner) => expr(o, a, inner, Use::Borrow),
+        ExprKind::Cast(inner) => expr(o, a, inner, Use::Borrow),
+        ExprKind::Unary(_, operand) => expr(o, a, operand, Use::Borrow),
+        ExprKind::Binary(_, left, right) => {
+            expr(o, a, left, Use::Borrow);
+            expr(o, a, right, Use::Borrow);
+        }
+        ExprKind::StrByte(text, index) => {
+            expr(o, a, text, Use::Borrow);
+            expr(o, a, index, Use::Borrow);
+        }
+        ExprKind::StrSlice(text, start, end, _) => {
+            expr(o, a, text, Use::Borrow);
+            expr(o, a, start, Use::Borrow);
+            expr(o, a, end, Use::Borrow);
+        }
+        ExprKind::Assert(condition, _) => expr(o, a, condition, Use::Borrow),
+
+        ExprKind::Block(inner) => block(o, a, inner, usage),
+        ExprKind::If(condition, then_block, else_block) => {
+            expr(o, a, condition, Use::Borrow);
+            let before : State = o.state.clone();
+            block(o, a, then_block, usage);
+            let after_then : State = o.state.clone();
+            o.state = before;
+            match else_block {
+                some(otherwise) => block(o, a, otherwise, usage),
+                none => {}
+            }
+            merge(o, after_then);
+        }
+        ExprKind::Match(scrutinees, arms) => match_expr(o, a, scrutinees, arms, usage),
+        ExprKind::While(condition, body) => repeat(o, a, some(condition), body),
+        ExprKind::ForRange(_, start, end, _, body) => {
+            expr(o, a, start, Use::Borrow);
+            expr(o, a, end, Use::Borrow);
+            repeat(o, a, none, body);
+        }
+        ExprKind::ForArray(_, array, body) => {
+            expr(o, a, array, Use::Borrow);
+            let root : LocalId? = place_root(a, array);
+            match root {
+                some(local) => {
+                    o.frozen_locals.push(local);
+                    o.frozen_spans.push(a.hir.exprs[array].span);
+                }
+                none => {}
+            }
+            repeat(o, a, none, body);
+            match root {
+                some(_) => {
+                    o.frozen_locals.pop();
+                    o.frozen_spans.pop();
+                }
+                none => {}
+            }
+        }
+        ExprKind::Break => {
+            let state : State = take_state(o);
+            let last : usize = o.loops.len();
+            if last > 0 {
+                o.loops[last - 1].breaks.push(state);
+            }
+        }
+        ExprKind::Continue => {
+            let state : State = take_state(o);
+            let last : usize = o.loops.len();
+            if last > 0 {
+                o.loops[last - 1].continues.push(state);
+            }
+        }
+        ExprKind::Return(value) => {
+            match value {
+                some(inner) => expr(o, a, inner, Use::Move),
+                none => {}
+            }
+            o.state = unreachable();
+        }
+        ExprKind::Fail(value) => {
+            expr(o, a, value, Use::Move);
+            o.state = unreachable();
+        }
+        ExprKind::Try(value) => expr(o, a, value, Use::Move),
+        ExprKind::Catch(value, fallback) => value_or_fallback(o, a, value, fallback),
+        ExprKind::OrElse(value, fallback) => value_or_fallback(o, a, value, fallback),
+        ExprKind::Assign(target, op, value) => {
+            expr(o, a, value, Use::Move);
+            let compound : bool = match op {
+                some(_) => true,
+                none => false,
+            };
+            assign(o, a, target, compound, at);
+        }
+        _ => {}
+    }
+}
+
+// Zmienna użyta jako wartość: przy `Use::Move` jej wartość odchodzi (`Local` → `Move`).
+fn use_local(mut o : Checker, mut a : Analyzer, id : ExprId, local : LocalId, owned : bool, usage : Use, at : Span) -> unit {
+    if not owned {
+        return;
+    }
+    require_not_moved(o, a, local, at);
+    if usage == Use::Move and move_local(o, a, local, at) {
+        a.hir.exprs[id].kind = ExprKind::Move(local);
+    }
+}
+
+fn move_all(mut o : Checker, mut a : Analyzer, values : [ExprId]) -> unit {
+    for value in values {
+        expr(o, a, value, Use::Move);
+    }
+}
+
+// `wartość catch zastępcza`, `opcja ?? zastępcza`: zastępcza liczy się tylko czasem.
+fn value_or_fallback(mut o : Checker, mut a : Analyzer, value : ExprId, fallback : ExprId) -> unit {
+    expr(o, a, value, Use::Move);
+    let before : State = o.state.clone();
+    expr(o, a, fallback, Use::Move);
+    merge(o, before);
+}
+
+fn match_expr(mut o : Checker, mut a : Analyzer, scrutinees : [ExprId], arms : [MatchArm], usage : Use) -> unit {
+    for scrutinee in scrutinees {
+        expr(o, a, scrutinee, Use::Borrow);
+    }
+    // Nazwy z wzorców pożyczają części dopasowanej wartości: póki ich używamy,
+    // wartości nie wolno zmieniać.
+    let mut borrows_parts : bool = false;
+    for arm in arms {
+        for pattern in arm.patterns {
+            if binds_owned(o, a, pattern) {
+                borrows_parts = true;
+            }
+        }
+    }
+    let mut frozen_count : usize = 0;
+    for scrutinee in scrutinees {
+        if borrows_parts {
+            match place_root(a, scrutinee) {
+                some(root) => {
+                    o.frozen_locals.push(root);
+                    o.frozen_spans.push(a.hir.exprs[scrutinee].span);
+                    frozen_count += 1;
+                }
+                none => {}
+            }
+        }
+    }
+
+    let before : State = o.state.clone();
+    let mut merged : State = unreachable();
+    for arm in arms {
+        o.state = before.clone();
+        match arm.guard {
+            some(guard) => expr(o, a, guard, Use::Borrow),
+            none => {}
+        }
+        expr(o, a, arm.body, usage);
+        let after : State = take_state(o);
+        merged = merge_states(merged, after);
+    }
+    o.state = merged;
+    for _ in 0..frozen_count {
+        o.frozen_locals.pop();
+        o.frozen_spans.pop();
+    }
+}
+
+// Czy wzorzec wiąże nazwę z wartością, która ma właściciela (czyli ją pożycza)?
+fn binds_owned(o : Checker, mut a : Analyzer, pattern : PatternId) -> bool {
+    let kind : Pattern = a.hir.patterns[pattern].clone();
+    match kind {
+        Pattern::Binding(local) => is_owned(a, o.locals[local].ty),
+        Pattern::Variant(_, _, fields) => {
+            let mut any : bool = false;
+            for field in fields {
+                if binds_owned(o, a, field) {
+                    any = true;
+                }
+            }
+            any
+        }
+        Pattern::SomeValue(inner) => binds_owned(o, a, inner),
+        Pattern::Or(alternatives) => {
+            let mut any : bool = false;
+            for alternative in alternatives {
+                if binds_owned(o, a, alternative) {
+                    any = true;
+                }
+            }
+            any
+        }
+        _ => false,
+    }
+}
+
+// Pętla: ciało sprawdzamy drugi raz ze stanem po pierwszym obrocie, żeby wykryć użycie
+// wartości przeniesionej w poprzednim obrocie. `condition` to warunek `while` (sprawdzany
+// przed każdym obrotem); pętla może się skończyć bez `break` tuż przed ciałem.
+fn repeat(mut o : Checker, mut a : Analyzer, condition : ExprId?, body : BlockId) -> unit {
+    let entry : State = o.state.clone();
+
+    o.quiet += 1;
+    o.loops.push(LoopState { breaks: [], continues: [] });
+    loop_turn(o, a, condition, body);
+    let first : LoopState = o.loops.pop() ?? LoopState { breaks: [], continues: [] };
+    let mut end_of_turn : State = take_state(o);
+    for state in first.continues {
+        end_of_turn = merge_states(end_of_turn, state.clone());
+    }
+    o.quiet -= 1;
+
+    // Drugi obrót: zaczyna się albo od wejścia, albo od końca pierwszego obrotu.
+    o.state = merge_states(entry, end_of_turn);
+    o.loops.push(LoopState { breaks: [], continues: [] });
+    let exit : State = loop_turn(o, a, condition, body);
+    let second : LoopState = o.loops.pop() ?? LoopState { breaks: [], continues: [] };
+
+    let current : State = take_state(o);
+    let mut after : State = merge_states(exit, current);
+    for state in second.continues {
+        after = merge_states(after, state.clone());
+    }
+    for state in second.breaks {
+        after = merge_states(after, state.clone());
+    }
+    o.state = after;
+}
+
+// Jeden obrót pętli. Zwraca stan w miejscu, gdzie pętla może się skończyć bez `break`.
+fn loop_turn(mut o : Checker, mut a : Analyzer, condition : ExprId?, body : BlockId) -> State {
+    match condition {
+        some(check) => expr(o, a, check, Use::Borrow),
+        none => {}
+    }
+    let exit : State = o.state.clone();
+    block(o, a, body, Use::Borrow);
+    exit
+}
+
+// ---------- przypisania i zmiany ----------
+
+fn assign(mut o : Checker, mut a : Analyzer, target : PlaceId, compound : bool, at : Span) -> unit {
+    let target_type : TypeId = a.hir.places[target].ty;
+    match a.hir.places[target].kind {
+        PlaceKind::Local(local) => {
+            if compound {
+                require_not_moved(o, a, local, at);
+            }
+            check_not_frozen(o, a, local, at);
+            if is_owned(a, target_type) and o.locals[local].ownership == Ownership::Borrowed {
+                report_borrowed_change(o, a, local, at);
+            }
+            if not compound {
+                revive(o, local);
+            }
+            return;
+        }
+        _ => {}
+    }
+    // Pole albo element: zmienna, do której należą, musi mieć wartość i nie może być pożyczona.
+    let root : LocalId = place_local(a, target);
+    require_not_moved(o, a, root, at);
+    check_not_frozen(o, a, root, at);
+    if is_owned(a, target_type) and o.locals[root].ownership == Ownership::Borrowed {
+        report_borrowed_change(o, a, root, at);
+    }
+    place_indices(o, a, target);
+}
+
+// Indeksy w miejscu przypisania (`a[i].x = ...`) to zwykłe wyrażenia.
+fn place_indices(mut o : Checker, mut a : Analyzer, place : PlaceId) -> unit {
+    match a.hir.places[place].kind {
+        PlaceKind::Local(_) => {}
+        PlaceKind::Field(base, _) => place_indices(o, a, base),
+        PlaceKind::Index(base, index) => {
+            place_indices(o, a, base);
+            expr(o, a, index, Use::Borrow);
+        }
+    }
+}
+
+// Miejsce `value` zostanie zmienione (argument `mut`, `push`, `pop`).
+fn mutation(mut o : Checker, mut a : Analyzer, value : ExprId, changes_list : bool) -> unit {
+    let root : LocalId = place_root(a, value) ?? return;
+    let at : Span = a.hir.exprs[value].span;
+    check_not_frozen(o, a, root, at);
+    let value_type : TypeId = a.hir.exprs[value].ty;
+    let owned : bool = is_owned(a, value_type) or changes_list;
+    if owned and o.locals[root].ownership == Ownership::Borrowed and is_owned(a, o.locals[root].ty) {
+        report_borrowed_change(o, a, root, at);
+    }
+}
+
+fn check_not_frozen(o : Checker, mut a : Analyzer, local : LocalId, at : Span) -> unit {
+    let mut index : usize = o.frozen_locals.len();
+    while index > 0 {
+        index -= 1;
+        if o.frozen_locals[index] == local {
+            let name : str = o.locals[local].name;
+            let borrowed_at : Span = o.frozen_spans[index];
+            report(
+                o,
+                a,
+                error_at("E0415", at)
+                    .label(f"`{name}` is changed here")
+                    .secondary(borrowed_at, f"while `{name}` is borrowed here")
+                    .note("a loop or `match` that reads parts of a value needs it to stay unchanged"),
+            );
+            return;
+        }
+    }
+}
+
+fn report_borrowed_change(o : Checker, mut a : Analyzer, local : LocalId, at : Span) -> unit {
+    let name : str = o.locals[local].name;
+    report(
+        o,
+        a,
+        error_at("E0415", at)
+            .label(f"`{name}` is borrowed, so its lists cannot be changed")
+            .help(f"make an own copy first: `let mut copy : ... = {name}.clone();`"),
+    );
+}
+
+// ---------- stan ----------
+
+// Zmienna dostaje (nową) wartość: znowu jest jej właścicielem.
+fn revive(mut o : Checker, local : LocalId) -> unit {
+    if not o.state.reachable {
+        return;
+    }
+    let mut moved : [LocalId] = [];
+    let mut spans : [Span] = [];
+    for index in 0..o.state.moved.len() {
+        if o.state.moved[index] != local {
+            moved.push(o.state.moved[index]);
+            spans.push(o.state.spans[index]);
+        }
+    }
+    o.state.moved = moved;
+    o.state.spans = spans;
+}
+
+// Gdzie zmienna została przeniesiona (`none`, gdy nie została albo miejsce jest nieosiągalne).
+fn moved_at(o : Checker, local : LocalId) -> Span? {
+    if not o.state.reachable {
+        return none;
+    }
+    for index in 0..o.state.moved.len() {
+        if o.state.moved[index] == local {
+            return some(o.state.spans[index]);
+        }
+    }
+    none
+}
+
+// Przenosi wartość zmiennej. Zwraca `false`, gdy nie wolno (błąd jest zgłoszony).
+fn move_local(mut o : Checker, mut a : Analyzer, local : LocalId, at : Span) -> bool {
+    let name : str = o.locals[local].name;
+    match o.locals[local].ownership {
+        Ownership::Owned => return move_owned(o, a, local, at),
+        Ownership::Temporary => return move_owned(o, a, local, at),
+        Ownership::Borrowed => {
+            report(
+                o,
+                a,
+                error_at("E0414", at)
+                    .label(f"`{name}` is borrowed, so it cannot be moved")
+                    .help(f"make a copy: `{name}.clone()`, or take the parameter with `own`"),
+            );
+        }
+        Ownership::MutBorrowed => {
+            report(
+                o,
+                a,
+                error_at("E0414", at)
+                    .label(f"`{name}` belongs to the caller, so it cannot be moved")
+                    .help(f"make a copy: `{name}.clone()`"),
+            );
+        }
+    }
+    false
+}
+
+fn move_owned(mut o : Checker, mut a : Analyzer, local : LocalId, at : Span) -> bool {
+    for frozen in o.frozen_locals {
+        if frozen == local {
+            check_not_frozen(o, a, local, at);
+            return false;
+        }
+    }
+    if o.state.reachable {
+        // Jak `HashMap::insert`: nowe miejsce przeniesienia zastępuje stare.
+        let mut replaced : bool = false;
+        for index in 0..o.state.moved.len() {
+            if o.state.moved[index] == local {
+                o.state.spans[index] = at;
+                replaced = true;
+            }
+        }
+        if not replaced {
+            o.state.moved.push(local);
+            o.state.spans.push(at);
+        }
+    }
+    true
+}
+
+fn require_not_moved(mut o : Checker, mut a : Analyzer, local : LocalId, at : Span) -> unit {
+    let moved : Span = moved_at(o, local) ?? return;
+    let name : str = o.locals[local].name;
+    let mut error : Diagnostic = error_at("E0413", at).label(f"`{name}` is used here after it was moved");
+    if moved == at {
+        error = error.note("it was moved here in the previous turn of the loop");
+    } else {
+        error = error.secondary(moved, f"`{name}` was moved here");
+    }
+    error = error.help(f"give `{name}` a new value first, or move a copy: `{name}.clone()`");
+    report(o, a, error);
+    // Jeden błąd na przeniesienie wystarczy.
+    revive(o, local);
+}
+
+fn report_partial_move(o : Checker, mut a : Analyzer, at : Span, what : str) -> unit {
+    report(
+        o,
+        a,
+        error_at("E0414", at)
+            .label(f"this moves {what} out of a value that owns it")
+            .help("make a copy with `.clone()`, or take it apart with `match`"),
+    );
+}
+
+// Czy wartość należy do zmiennej pomocniczej `..base` (z niej wolno przenosić pola)?
+fn is_temporary_root(o : Checker, a : Analyzer, object : ExprId) -> bool = match place_root(a, object) {
+    some(root) => o.locals[root].ownership == Ownership::Temporary,
+    none => false,
+};
+
+// Bieżący stan; w jego miejscu zostaje „nieosiągalny” (jak `Option::take` w Rust).
+fn take_state(mut o : Checker) -> State {
+    let state : State = o.state.clone();
+    o.state = unreachable();
+    state
+}
+
+fn merge(mut o : Checker, own other : State) -> unit {
+    let current : State = take_state(o);
+    o.state = merge_states(current, other);
+}
+
+// Po połączeniu dróg zmienna jest przeniesiona, jeśli była przeniesiona na którejkolwiek.
+fn merge_states(own first : State, own second : State) -> State {
+    if not first.reachable {
+        return second;
+    }
+    if not second.reachable {
+        return first;
+    }
+    let mut result : State = first;
+    for index in 0..second.moved.len() {
+        let mut present : bool = false;
+        for existing in result.moved {
+            if existing == second.moved[index] {
+                present = true;
+            }
+        }
+        if not present {
+            result.moved.push(second.moved[index]);
+            result.spans.push(second.spans[index]);
+        }
+    }
+    result
+}
+
+// Czy wyrażenie czyta wartość, która już ma właściciela (zmienną, jej pole, element)?
+fn borrows_existing_value(a : Analyzer, id : ExprId) -> bool = match a.hir.exprs[id].kind {
+    ExprKind::Local(_) => true,
+    ExprKind::Move(_) => true,
+    ExprKind::Field(_, _) => true,
+    ExprKind::Index(_, _) => true,
+    ExprKind::Temporary(_) => true,
+    _ => false,
+};
+
+// Zmienna, w której leży miejsce `x`, `x.pole`, `x[i]` (dla innych wyrażeń `none`).
+public fn place_root(a : Analyzer, id : ExprId) -> LocalId? = match a.hir.exprs[id].kind {
+    ExprKind::Local(local) => some(local),
+    ExprKind::Move(local) => some(local),
+    ExprKind::Field(object, _) => place_root(a, object),
+    ExprKind::Index(array, _) => place_root(a, array),
+    _ => none,
+};
+
+fn place_local(a : Analyzer, place : PlaceId) -> LocalId = match a.hir.places[place].kind {
+    PlaceKind::Local(local) => local,
+    PlaceKind::Field(base, _) => place_local(a, base),
+    PlaceKind::Index(base, _) => place_local(a, base),
+};

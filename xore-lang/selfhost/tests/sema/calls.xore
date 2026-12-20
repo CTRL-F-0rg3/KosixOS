@@ -1,0 +1,62 @@
+// Wywołania: argumenty nazwane, domyślne, `mut`, `own`, metody, `pure`, błędy (`!`).
+
+struct Counter { value : i64 }
+
+impl Counter {
+    public fn new() -> Self = Self { value: 0 };
+    public fn bump(mut self, by : i64) -> unit { self.value += by; }
+    public fn get(self) -> i64 = self.value;
+}
+
+fn greet(name : str, greeting : str = "Hello") -> unit {
+    print(f"{greeting}, {name}");
+}
+
+fn bump(mut counter : i32) -> unit { counter += 1; }
+fn pair(mut a : i32, b : i32) -> unit { a += b; }
+
+pure fn double(x : i32) -> i32 {
+    print(x);
+    x * 2
+}
+
+pure fn triple(x : i32) -> i32 = x * 3;
+
+fn divide(a : i32, b : i32) -> i32 ! str {
+    if b == 0 { fail "division by zero"; }
+    a / b
+}
+
+fn no_errors(x : i32) -> i32 {
+    let y : i32 = divide(x, 2)?;
+    fail "nope";
+}
+
+fn main() -> unit {
+    greet("Ala", greting: "Hej");
+    greet("Ala", name: "Ola");
+    greet(greeting: "Hej");
+    let count : i32 = 0;
+    bump(count);
+    bump(5);
+    let mut n : i32 = 1;
+    pair(n, n);
+    let c : Counter = Counter::new();
+    c.bump(1);
+    c.reset();
+    print(c.get(5));
+    let x : i32 = divide(4, 2);
+    let y : i32 = divide(4, 0) catch "zero";
+    let z : i32 = divide(4, 1) catch 0;
+    print(triple(z));
+    let list : [i32] = [1, 2];
+    list.push(3);
+    let mut grow : [i32] = [];
+    grow.push("x");
+    grow.insert(1);
+    print(grow.len(1));
+    let text : str = "abc";
+    print(text.size());
+    print(text[0..10]);
+    print(len(text));
+}

@@ -1,0 +1,399 @@
+// Wyświetlanie błędów w terminalu. Odpowiednik crates/xore_diagnostics/src/render.rs
+// (ten sam wygląd znak w znak), np.:
+//
+//     error[E0101]: missing semicolon
+//       --> src/main.xore:3:16
+//         |
+//       2> fn main() -> unit {
+//       3> let a : i32 = 1
+//         |               ^ expected `;` here
+//       4> let b : i32 = 2;
+//         |
+//       = help: end the statement with `;`
+//       = docs: run xore explain E0101 for a detailed explanation
+//
+// Wszystko trafia od razu na stderr.
+
+use import std::env;
+use crate::diagnostics::codes;
+use crate::diagnostics::diagnostic::{Diagnostic, Label};
+use crate::diagnostics::highlight;
+use crate::diagnostics::highlight::{Highlight, Region};
+use crate::diagnostics::source;
+use crate::diagnostics::source::{LineCol, SourceFile};
+use crate::text::stderr;
+
+extern fn isatty(fd : i32) -> i32;
+
+// Najmniejsza szerokość kolumny z numerami linii, żeby `-->` i `=` miały gdzie się zmieścić.
+const MIN_GUTTER_WIDTH : usize = 3;
+
+// Style tekstu (kody ANSI).
+public enum Style {
+    Plain,
+    Bold,
+    // `error`, `^^^` i opis głównego błędu
+    Error,
+    // `-->`, `|`, numery linii, `---` przy pomocniczych podkreśleniach
+    Accent,
+    // kod w podpowiedziach
+    Suggestion,
+    // kody błędów, np. `E0012`
+    Code,
+    // kolorowanie składni
+    Keyword,
+    Type,
+    String,
+    Number,
+    Comment,
+}
+
+fn ansi(style : Style) -> str = match style {
+    Style::Plain => "",
+    Style::Bold => "1",
+    Style::Error => "1;31",
+    Style::Accent => "1;34",
+    Style::Suggestion => "32",
+    Style::Code => "33",
+    Style::Keyword => "35",
+    Style::Type => "36",
+    Style::String => "32",
+    Style::Number => "33",
+    Style::Comment => "2",
+};
+
+public struct Renderer {
+    public colors : bool,
+}
+
+// Kolory tylko wtedy, gdy błędy trafiają do terminala i nie ustawiono `NO_COLOR`.
+public fn should_use_colors() -> bool {
+    if isatty(2) == 0 {
+        return false;
+    }
+    match env::var("NO_COLOR") {
+        some(_) => false,
+        none => true,
+    }
+}
+
+// ---------- kolory ----------
+//
+// Tekst wypisujemy kawałkami. Linia kodu idzie najpierw do listy kawałków, bo przed końcem
+// linii trzeba usunąć ostatnią spację (tak jak `.replace(" \n", "\n")` w Rust).
+
+fn paint(r : Renderer, text : str, style : Style) -> unit {
+    if not r.colors or style == Style::Plain or text.len() == 0 {
+        stderr::write_str(text);
+        return;
+    }
+    stderr::write_str("\u{1b}[");
+    stderr::write_str(ansi(style));
+    stderr::write_str("m");
+    stderr::write_str(text);
+    stderr::write_str("\u{1b}[0m");
+}
+
+fn paint_into(r : Renderer, mut pieces : [str], text : str, style : Style) -> unit {
+    if not r.colors or style == Style::Plain or text.len() == 0 {
+        pieces.push(text);
+        return;
+    }
+    pieces.push("\u{1b}[");
+    pieces.push(ansi(style));
+    pieces.push("m");
+    pieces.push(text);
+    pieces.push("\u{1b}[0m");
+}
+
+// ---------- cały komunikat ----------
+
+// Cały komunikat o błędzie, zakończony pustą linią. `files` — wszystkie wczytane pliki
+// (numer pliku w `Span` to indeks na tej liście).
+public fn render(r : Renderer, files : [SourceFile], d : Diagnostic) -> unit {
+    if d.labels.len() == 0 {
+        // Błąd bez miejsca w kodzie: sam nagłówek i opisy.
+        header(r, d);
+        footer(r, d, MIN_GUTTER_WIDTH);
+        return;
+    }
+    let file_id : usize = d.labels[0].span.file;
+    let file : SourceFile = files[file_id].clone();
+    let location : LineCol = source::line_col(file, d.labels[0].span.start);
+
+    let lines : [usize] = lines_to_show(d, file, file_id);
+    let mut last_line : usize = location.line;
+    if lines.len() > 0 {
+        last_line = lines[lines.len() - 1];
+    }
+    let mut width : usize = decimal_width(last_line);
+    if width < MIN_GUTTER_WIDTH {
+        width = MIN_GUTTER_WIDTH;
+    }
+
+    header(r, d);
+
+    //   --> src/main.xore:3:16
+    stderr::write_spaces(width - 3);
+    paint(r, "-->", Style::Accent);
+    stderr::write_str(" ");
+    stderr::write_str(file.name);
+    stderr::write_str(":");
+    stderr::write_uint(location.line);
+    stderr::write_str(":");
+    stderr::write_uint(location.col);
+    stderr::write_str("\n");
+    empty_gutter(r, width);
+
+    // linie kodu z podkreśleniami
+    for index in 0..lines.len() {
+        let line : usize = lines[index];
+        if index > 0 and line > lines[index - 1] + 1 {
+            paint(r, "...", Style::Accent);
+            stderr::write_str("\n");
+        }
+        source_line(r, file, line, width);
+        for label in labels_on_line(d, file, file_id, line) {
+            label_line(r, file, label, width);
+        }
+    }
+    empty_gutter(r, width);
+    footer(r, d, width);
+}
+
+// `error[E0101]: missing semicolon`
+fn header(r : Renderer, d : Diagnostic) -> unit {
+    paint(r, f"error[{d.code}]", Style::Error);
+    paint(r, f": {codes::title(d.code)}", Style::Bold);
+    stderr::write_str("\n");
+}
+
+// `= note: ...`, `= help: ...`, `= docs: ...`
+fn footer(r : Renderer, d : Diagnostic, width : usize) -> unit {
+    for note in d.notes {
+        footer_start(r, width, "note:");
+        stderr::write_str(note);
+        stderr::write_str("\n");
+    }
+    for help in d.helps {
+        footer_start(r, width, "help:");
+        stderr::write_str(help.message);
+        match help.code {
+            some(code) => {
+                stderr::write_str(" ");
+                paint(r, code, Style::Suggestion);
+            }
+            none => {}
+        }
+        stderr::write_str("\n");
+    }
+    footer_start(r, width, "docs:");
+    stderr::write_str("run xore explain ");
+    paint(r, d.code, Style::Code);
+    stderr::write_str(" for a detailed explanation\n\n");
+}
+
+fn footer_start(r : Renderer, width : usize, kind : str) -> unit {
+    stderr::write_spaces(width - 3);
+    paint(r, "=", Style::Accent);
+    stderr::write_str(" ");
+    paint(r, kind, Style::Bold);
+    stderr::write_str(" ");
+}
+
+// Podsumowanie na końcu kompilacji, np. "error: could not compile `app` due to 2 previous errors".
+public fn render_summary(r : Renderer, error_count : usize, target : str) -> unit {
+    let plural : str = if error_count == 1 { "error" } else { "errors" };
+    paint(r, "error", Style::Error);
+    paint(r, f": could not compile `{target}` due to {error_count} previous {plural}", Style::Bold);
+    stderr::write_str("\n");
+}
+
+// ---------- części komunikatu ----------
+
+// `     |`
+fn empty_gutter(r : Renderer, width : usize) -> unit {
+    stderr::write_spaces(width + 1);
+    paint(r, "|", Style::Accent);
+    stderr::write_str("\n");
+}
+
+// `  12> let x : i32 = 1;` (z kolorowaniem składni, gdy kolory są włączone)
+fn source_line(r : Renderer, file : SourceFile, line : usize, width : usize) -> unit {
+    let mut pieces : [str] = [];
+    paint_into(r, pieces, f"{spaces(width - decimal_width(line))}{line}>", Style::Accent);
+    pieces.push(" ");
+    let code : str = source::line_text(file, line);
+
+    let mut position : usize = 0;
+    if r.colors {
+        for region in highlight::highlight(code) {
+            if region.start < position or region.end > code.len() {
+                continue; // zabezpieczenie przed nakładającymi się fragmentami
+            }
+            paint_into(r, pieces, code[position..region.start], Style::Plain);
+            paint_into(r, pieces, code[region.start..region.end], syntax_style(region.kind));
+            position = region.end;
+        }
+    }
+    paint_into(r, pieces, code[position..code.len()], Style::Plain);
+
+    // Bez spacji tuż przed końcem linii (np. gdy linia kodu jest pusta).
+    let last : usize = last_nonempty(pieces);
+    for index in 0..pieces.len() {
+        let piece : str = pieces[index];
+        if index == last and piece[piece.len() - 1] == ' ' as u8 {
+            stderr::write_str(piece[0..piece.len() - 1]);
+        } else {
+            stderr::write_str(piece);
+        }
+    }
+    stderr::write_str("\n");
+}
+
+// Indeks ostatniego niepustego kawałka (zawsze jakiś jest: numer linii).
+fn last_nonempty(pieces : [str]) -> usize {
+    let mut index : usize = pieces.len() - 1;
+    while index > 0 and pieces[index].len() == 0 {
+        index -= 1;
+    }
+    index
+}
+
+fn syntax_style(kind : Highlight) -> Style = match kind {
+    Highlight::Keyword => Style::Keyword,
+    Highlight::Type => Style::Type,
+    Highlight::String => Style::String,
+    Highlight::Number => Style::Number,
+    Highlight::Comment => Style::Comment,
+};
+
+// `     |         ^^^ expected `u8`, found `str``
+fn label_line(r : Renderer, file : SourceFile, label : Label, width : usize) -> unit {
+    let start : LineCol = source::line_col(file, label.span.start);
+    let line : str = source::line_text(file, start.line);
+
+    stderr::write_spaces(width + 1);
+    paint(r, "|", Style::Accent);
+    stderr::write_str(" ");
+
+    // Wcięcie do kolumny błędu. Tabulatory kopiujemy, żeby znacznik trafił we właściwe miejsce.
+    let mut column : usize = 1;
+    let mut index : usize = 0;
+    while column < start.col and index < line.len() {
+        if line[index] == '\t' as u8 {
+            stderr::write_str("\t");
+        } else {
+            stderr::write_str(" ");
+        }
+        index += 1;
+        while index < line.len() and not is_char_start(line[index]) {
+            index += 1;
+        }
+        column += 1;
+    }
+
+    // Podkreślamy tylko pierwszą linię zakresu, zawsze co najmniej jeden znak.
+    let mut end : usize = label.span.start;
+    while end < label.span.end and file.text[end] != '\n' as u8 {
+        end += 1;
+    }
+    let mut underline_width : usize = source::char_count(file.text, label.span.start, end);
+    if underline_width == 0 {
+        underline_width = 1;
+    }
+
+    let marker : str = if label.primary { "^" } else { "-" };
+    let style : Style = if label.primary { Style::Error } else { Style::Accent };
+    let mut marks : str = repeat(marker, underline_width);
+    if label.message.len() > 0 {
+        marks = f"{marks} {label.message}";
+    }
+    paint(r, marks, style);
+    stderr::write_str("\n");
+}
+
+// Numery linii do pokazania: każda podkreślona linia oraz jedna linia przed nią i po niej,
+// rosnąco i bez powtórzeń.
+fn lines_to_show(d : Diagnostic, file : SourceFile, file_id : usize) -> [usize] {
+    let mut lines : [usize] = [];
+    for label in d.labels {
+        if label.span.file != file_id {
+            continue;
+        }
+        let line : usize = source::line_col(file, label.span.start).line;
+        if line > 1 {
+            insert_sorted(lines, line - 1);
+        }
+        insert_sorted(lines, line);
+        if line < source::line_count(file) {
+            insert_sorted(lines, line + 1);
+        }
+    }
+    lines
+}
+
+fn insert_sorted(mut lines : [usize], line : usize) -> unit {
+    let mut position : usize = 0;
+    while position < lines.len() and lines[position] < line {
+        position += 1;
+    }
+    if position < lines.len() and lines[position] == line {
+        return;
+    }
+    lines.push(line);
+    let mut index : usize = lines.len() - 1;
+    while index > position {
+        lines[index] = lines[index - 1];
+        index -= 1;
+    }
+    lines[position] = line;
+}
+
+// Podpisy w danej linii, od lewej do prawej (przy równych początkach — w kolejności dodania).
+fn labels_on_line(d : Diagnostic, file : SourceFile, file_id : usize, line : usize) -> [Label] {
+    let mut labels : [Label] = [];
+    for label in d.labels {
+        if label.span.file != file_id or source::line_col(file, label.span.start).line != line {
+            continue;
+        }
+        // Wstawianie z zachowaniem kolejności (sortowanie stabilne, jak `sort_by_key`).
+        let mut position : usize = labels.len();
+        while position > 0 and labels[position - 1].span.start > label.span.start {
+            position -= 1;
+        }
+        labels.push(label);
+        let mut index : usize = labels.len() - 1;
+        while index > position {
+            labels[index] = labels[index - 1];
+            index -= 1;
+        }
+        labels[position] = label;
+    }
+    labels
+}
+
+// ---------- pomocnicze ----------
+
+fn decimal_width(value : usize) -> usize {
+    let mut width : usize = 1;
+    let mut rest : usize = value;
+    while rest >= 10 {
+        rest /= 10;
+        width += 1;
+    }
+    width
+}
+
+fn is_char_start(byte : u8) -> bool = (byte & 0xC0) != 0x80;
+
+fn spaces(count : usize) -> str = repeat(" ", count);
+
+// `text` powtórzone `count` razy (nowy napis).
+fn repeat(text : str, count : usize) -> str {
+    let mut result : str = "";
+    for _ in 0..count {
+        result = f"{result}{text}";
+    }
+    result
+}

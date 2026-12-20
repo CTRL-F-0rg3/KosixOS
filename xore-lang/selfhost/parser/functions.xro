@@ -1,0 +1,407 @@
+// Funkcje. Odpowiednik crates/xore_parser/src/functions.rs.
+//
+//     [modyfikatory] fn nazwa[<T>](parametry)[(parametry)...]
+//         [if (...) { ... } else if (...) { ... }]     guardy
+//         [requires (...)] [ensures (...)]               kontrakty
+//         [where x : T = ... [else { ... }]]             wiązania
+//         [where T : Ord]                                ograniczenia typów
+//         -> Typ [! TypBłędu]
+//     { ciało }   albo   = wyrażenie;   albo   ;
+//
+// oraz funkcje wieloklauzulowe:
+//
+//     fn fib
+//         | (0)       -> u64 = 0;
+//         | (n : u64) -> u64 = fib(n - 1) + fib(n - 2);
+
+use crate::lexer::token::{Keyword, TokenKind};
+use crate::parser::expressions;
+use crate::parser::parser;
+use crate::diagnostics::diagnostic;
+use crate::diagnostics::diagnostic::Span;
+use crate::parser::parser::{Parser, Reported};
+use crate::parser::patterns;
+use crate::parser::statements;
+use crate::parser::types;
+use crate::syntax::ast::{
+    BlockId, ExprId, Function, FunctionBody, FunctionClause, FunctionDefinition, FunctionForm, FunctionModifiers,
+    GenericParam, HeaderClause, Ident, Param, ParamMode, ParameterList, Path, PathSegment, PatternId, PatternKind,
+    ReturnType, TypeId, TypeKind,
+};
+
+// Grupy klauzul nagłówka, w kolejności, w jakiej muszą wystąpić.
+const NO_GROUP : u8 = 0;
+const GUARDS : u8 = 1;
+const CONTRACTS : u8 = 2;
+const WHERE : u8 = 3;
+
+fn group_name(group : u8) -> str = match group {
+    1 => "`if` guards",
+    2 => "`requires`/`ensures`",
+    _ => "`where`",
+};
+
+// Modyfikatory przed `fn`: `pure`, `inline`, `async`, `extern`, `const`.
+// `const` jest modyfikatorem tylko przed `fn` (inaczej zaczyna stałą: `const X : i32 = 1;`).
+public fn parse_function_modifiers(mut p : Parser) -> FunctionModifiers {
+    let mut modifiers : FunctionModifiers = FunctionModifiers::none();
+    while true {
+        match parser::kind(p) {
+            TokenKind::Keyword(Keyword::Pure) => { modifiers.is_pure = true; }
+            TokenKind::Keyword(Keyword::Inline) => { modifiers.is_inline = true; }
+            TokenKind::Keyword(Keyword::Async) => { modifiers.is_async = true; }
+            TokenKind::Keyword(Keyword::Extern) => { modifiers.is_extern = true; }
+            TokenKind::Keyword(Keyword::Const) => {
+                if not const_is_modifier(p) {
+                    return modifiers;
+                }
+                modifiers.is_const = true;
+            }
+            _ => return modifiers,
+        }
+        parser::bump(p);
+    }
+    modifiers
+}
+
+fn const_is_modifier(p : Parser) -> bool {
+    match parser::nth_kind(p, 1) {
+        TokenKind::Keyword(Keyword::Fn) | TokenKind::Keyword(Keyword::Pure) | TokenKind::Keyword(Keyword::Inline)
+        | TokenKind::Keyword(Keyword::Async) | TokenKind::Keyword(Keyword::Extern) => true,
+        _ => false,
+    }
+}
+
+public fn parse_function(mut p : Parser, modifiers : FunctionModifiers) -> Function ! Reported {
+    parser::expect_keyword(p, Keyword::Fn)?;
+    let name : Ident = parser::expect_ident(p, "a function name")?;
+    let generics : [GenericParam] = types::parse_generic_params(p)?;
+
+    if parser::at(p, TokenKind::Pipe) {
+        let clauses : [FunctionClause] = parse_function_clauses(p, name)?;
+        return Function { modifiers, name, generics, form: FunctionForm::Clauses(clauses) };
+    }
+    let definition : FunctionDefinition = parse_function_definition(p, name)?;
+    Function { modifiers, name, generics, form: FunctionForm::Single(definition) }
+}
+
+fn parse_function_definition(mut p : Parser, name : Ident) -> FunctionDefinition ! Reported {
+    let mut parameter_lists : [ParameterList] = [];
+    let mut variadic : bool = false;
+    while parser::at(p, TokenKind::LParen) {
+        let open : usize = parser::bump(p).start;
+        let mut parameters : [Param] = [];
+        // `...` musi być ostatnie
+        while not parser::at(p, TokenKind::RParen) and not parser::at_eof(p) {
+            if parser::eat(p, TokenKind::Ellipsis) {
+                variadic = true;
+                break;
+            }
+            parameters.push(parse_parameter(p)?);
+            if not parser::eat(p, TokenKind::Comma) {
+                break;
+            }
+        }
+        parser::expect_closing(p, TokenKind::RParen, open)?;
+        parameter_lists.push(ParameterList { parameters });
+    }
+    if parameter_lists.len() == 0 {
+        fail parser::unexpected(p, "`(` with the parameters");
+    }
+
+    let header : [HeaderClause] = parse_header_clauses(p)?;
+    let returns : ReturnType = parse_return_type(p, name);
+    let body : FunctionBody = parse_function_body(p)?;
+    FunctionDefinition { parameter_lists, variadic, header, returns, body }
+}
+
+// `nazwa : Typ [= domyślna]` albo `self`.
+fn parse_parameter(mut p : Parser) -> Param ! Reported {
+    let start : usize = parser::start(p);
+    let mode : ParamMode = parse_parameter_mode(p);
+
+    if parser::at_keyword(p, Keyword::SelfValue) {
+        let at : usize = parser::bump(p).start;
+        let pattern : PatternId = binding(p, "self", at);
+        let mut ty : TypeId? = none;
+        if parser::eat(p, TokenKind::Colon) {
+            ty = some(types::parse_type(p)?);
+        }
+        return Param { pattern, mode, ty, default: none, start, end: parser::previous_end(p) };
+    }
+
+    let name : Ident = parser::expect_ident(p, "a parameter name")?;
+    let mut ty : TypeId? = none;
+    if parser::eat(p, TokenKind::Colon) {
+        ty = some(types::parse_type(p)?);
+    } else {
+        // Błąd zgłaszamy, ale czytamy dalej — reszta funkcji może być poprawna.
+        let at : Span = ident_span(p, name);
+        parser::report(
+            p,
+            parser::error("E0103", at)
+                .label(f"parameter `{name.name}` has no type")
+                .suggestion("declare its type:", f"{name.name} : Type"),
+        );
+    }
+    let mut default : ExprId? = none;
+    if parser::eat(p, TokenKind::Eq) {
+        default = some(expressions::parse_expr(p)?);
+    }
+
+    let pattern : PatternId = binding(p, name.name, name.start);
+    Param { pattern, mode, ty, default, start, end: parser::previous_end(p) }
+}
+
+// `mut` albo `own` przed nazwą parametru. `own` nie jest słowem kluczowym: znaczy coś
+// tylko tutaj, przed nazwą (więc `own` może dalej być zwykłą nazwą zmiennej).
+fn parse_parameter_mode(mut p : Parser) -> ParamMode {
+    if parser::eat_keyword(p, Keyword::Mut) {
+        return ParamMode::Mut;
+    }
+    if parser::kind(p) == TokenKind::Ident("own") {
+        let name_follows : bool = match parser::nth_kind(p, 1) {
+            TokenKind::Ident(_) | TokenKind::Keyword(Keyword::SelfValue) => true,
+            _ => false,
+        };
+        if name_follows {
+            parser::bump(p);
+            return ParamMode::Own;
+        }
+    }
+    ParamMode::Borrow
+}
+
+// Wzorzec „nazwa” dla parametru.
+fn binding(mut p : Parser, name : str, at : usize) -> PatternId {
+    let end : usize = at + name.len();
+    p.ast.add_pattern(PatternKind::Binding(Ident { name, start: at }, false), at, end)
+}
+
+// ---------- klauzule nagłówka ----------
+
+fn parse_header_clauses(mut p : Parser) -> [HeaderClause] ! Reported {
+    let mut clauses : [HeaderClause] = [];
+    // Najpóźniejsza grupa, jaka dotąd wystąpiła, i gdzie.
+    let mut latest : u8 = NO_GROUP;
+    let mut latest_span : Span = diagnostic::span(p.file, 0, 0);
+
+    while true {
+        let begin : usize = parser::start(p);
+        let mut group : u8 = NO_GROUP;
+        match parser::kind(p) {
+            TokenKind::Keyword(Keyword::If) => {
+                group = GUARDS;
+                parse_guards(p, clauses)?;
+            }
+            TokenKind::Keyword(Keyword::Requires) | TokenKind::Keyword(Keyword::Ensures) => {
+                group = CONTRACTS;
+                clauses.push(parse_contract(p)?);
+            }
+            TokenKind::Keyword(Keyword::Where) => {
+                group = WHERE;
+                clauses.push(parse_where(p)?);
+            }
+            _ => break,
+        }
+
+        let span : Span = parser::span_since(p, begin);
+        if group < latest {
+            let previous : str = group_name(latest);
+            parser::report(
+                p,
+                parser::error("E0104", span)
+                    .label(f"{group_name(group)} must come before {previous}")
+                    .secondary(latest_span, f"{previous} here")
+                    .note("the order is: `if` guards, then `requires`/`ensures`, then `where`, then `-> Type`"),
+            );
+        } elif group > latest {
+            latest = group;
+            latest_span = span;
+        }
+    }
+    clauses
+}
+
+// `if (warunek) { ... } else if (warunek) { ... }` — bez końcowego `else`.
+fn parse_guards(mut p : Parser, mut clauses : [HeaderClause]) -> unit ! Reported {
+    clauses.push(parse_guard(p)?);
+    while parser::at_keyword(p, Keyword::Else) and parser::nth_kind(p, 1) == TokenKind::Keyword(Keyword::If) {
+        parser::bump(p); // `else`
+        clauses.push(parse_guard(p)?);
+    }
+
+    if parser::at_keyword(p, Keyword::Else) {
+        let at : Span = parser::current_span(p);
+        fail parser::report(
+            p,
+            parser::error("E0100", at)
+                .label("guards cannot end with a plain `else`")
+                .help("the function body runs when no guard matches; move that code into the body"),
+        );
+    }
+}
+
+fn parse_guard(mut p : Parser) -> HeaderClause ! Reported {
+    parser::expect_keyword(p, Keyword::If)?;
+    let condition : ExprId = expressions::parse_condition(p)?;
+    let body : BlockId = statements::parse_block(p)?;
+    HeaderClause::Guard(condition, body)
+}
+
+// `requires (warunek)` albo `ensures (|wynik| warunek)`.
+fn parse_contract(mut p : Parser) -> HeaderClause ! Reported {
+    if parser::eat_keyword(p, Keyword::Requires) {
+        return HeaderClause::Requires(expressions::parse_condition(p)?);
+    }
+    parser::expect_keyword(p, Keyword::Ensures)?;
+    HeaderClause::Ensures(expressions::parse_condition(p)?)
+}
+
+// `where x : T = wartość [else { ... }]` albo `where T : Ord + Eq`.
+// Rozróżniamy po tym, czy po typie stoi `=`.
+fn parse_where(mut p : Parser) -> HeaderClause ! Reported {
+    parser::expect_keyword(p, Keyword::Where)?;
+    let name : Ident = parser::expect_ident(p, "a name after `where`")?;
+    parser::expect(p, TokenKind::Colon)?;
+    let ty : TypeId = types::parse_type(p)?;
+
+    if parser::eat(p, TokenKind::Eq) {
+        let value : ExprId = expressions::parse_condition(p)?;
+        let mut otherwise : BlockId? = none;
+        if parser::eat_keyword(p, Keyword::Else) {
+            otherwise = some(statements::parse_block(p)?);
+        }
+        return HeaderClause::WhereValue(name, ty, value, otherwise);
+    }
+
+    let mut bounds : [Path] = [];
+    bounds.push(type_into_bound(p, ty)?);
+    while parser::eat(p, TokenKind::Plus) {
+        bounds.push(types::parse_type_path(p)?);
+    }
+    HeaderClause::WhereBound(name, bounds)
+}
+
+// Typ przed `+`/końcem w `where T : Ord` musi być nazwą traitu.
+fn type_into_bound(mut p : Parser, ty : TypeId) -> Path ! Reported {
+    match p.ast.types[ty].kind {
+        TypeKind::Path(path) => return path.clone(),
+        _ => {}
+    }
+    let at : Span = diagnostic::span(p.file, p.ast.types[ty].start, p.ast.types[ty].end);
+    fail parser::report(
+        p,
+        parser::error("E0100", at)
+            .label("expected a trait name, like `Ord`")
+            .help("a value binding needs `= value`: `where x : i32 = 1`"),
+    )
+}
+
+// ---------- typ zwracany i ciało ----------
+
+// `-> Typ [! TypBłędu]` (zamiast `->` można pisać `=>`). Gdy brakuje strzałki, zgłasza błąd
+// i przyjmuje `unit`, żeby dalej sprawdzić ciało funkcji.
+fn parse_return_type(mut p : Parser, function : Ident) -> ReturnType {
+    if parser::eat_arrow(p) {
+        let mut parsed : bool = true;
+        let ty : TypeId = types::parse_type(p) catch {
+            parsed = false;
+            0
+        };
+        if parsed {
+            let mut error : TypeId? = none;
+            if parser::eat(p, TokenKind::Bang) {
+                let mut error_parsed : bool = true;
+                let error_type : TypeId = types::parse_type(p) catch {
+                    error_parsed = false;
+                    0
+                };
+                if error_parsed {
+                    error = some(error_type);
+                }
+            }
+            return ReturnType { ty, error };
+        }
+    } else {
+        let missing_at : Span = parser::after_previous(p);
+        let name_span : Span = ident_span(p, function);
+        parser::report(
+            p,
+            parser::error("E0102", missing_at)
+                .label("expected `-> Type` here")
+                .secondary(name_span, f"function `{function.name}` has no return type")
+                .suggestion("if it returns nothing, write:", "-> unit"),
+        );
+    }
+    let at : usize = parser::previous_end(p);
+    ReturnType { ty: unit_type(p, at), error: none }
+}
+
+// Typ `unit` wstawiany, gdy w kodzie go brakuje (po zgłoszeniu błędu).
+fn unit_type(mut p : Parser, at : usize) -> TypeId {
+    let name : Ident = Ident { name: "unit", start: at };
+    let path : Path = Path { segments: [PathSegment { name, generics: [] }], start: at, end: at };
+    p.ast.add_type(TypeKind::Path(path), at, at)
+}
+
+// `{ ... }`, `= wyrażenie;` albo `;`.
+fn parse_function_body(mut p : Parser) -> FunctionBody ! Reported {
+    match parser::kind(p) {
+        TokenKind::LBrace => FunctionBody::Block(statements::parse_block(p)?),
+        TokenKind::Eq => {
+            parser::bump(p);
+            let value : ExprId = expressions::parse_expr(p)?;
+            parser::expect_semicolon(p)?;
+            FunctionBody::Expr(value)
+        }
+        TokenKind::Semicolon => {
+            parser::bump(p);
+            FunctionBody::Nothing
+        }
+        _ => fail parser::unexpected(p, "the function body: `{`, `=` or `;`"),
+    }
+}
+
+// ---------- funkcje wieloklauzulowe ----------
+
+fn parse_function_clauses(mut p : Parser, name : Ident) -> [FunctionClause] ! Reported {
+    let mut clauses : [FunctionClause] = [];
+    while parser::at(p, TokenKind::Pipe) {
+        let clause_start : usize = parser::bump(p).start;
+        let open : usize = parser::expect(p, TokenKind::LParen)?;
+        let saved : bool = p.struct_literals;
+        p.struct_literals = true;
+        let mut parameters : [Param] = [];
+        while not parser::at(p, TokenKind::RParen) and not parser::at_eof(p) {
+            parameters.push(parse_clause_parameter(p)?);
+            if not parser::eat(p, TokenKind::Comma) {
+                break;
+            }
+        }
+        parser::expect_closing(p, TokenKind::RParen, open)?;
+        p.struct_literals = saved;
+
+        let returns : ReturnType = parse_return_type(p, name);
+        let body : FunctionBody = match parser::kind(p) {
+            TokenKind::Eq | TokenKind::LBrace => parse_function_body(p)?,
+            _ => fail parser::unexpected(p, "`=` or `{` with the clause body"),
+        };
+        clauses.push(FunctionClause { parameters, returns, body, start: clause_start, end: parser::previous_end(p) });
+    }
+    clauses
+}
+
+// Parametr klauzuli: dowolny wzorzec, opcjonalnie z typem (`0`, `n : u64`).
+fn parse_clause_parameter(mut p : Parser) -> Param ! Reported {
+    let start : usize = parser::start(p);
+    let pattern : PatternId = patterns::parse_single_pattern(p)?;
+    let mut ty : TypeId? = none;
+    if parser::eat(p, TokenKind::Colon) {
+        ty = some(types::parse_type(p)?);
+    }
+    Param { pattern, mode: ParamMode::Borrow, ty, default: none, start, end: parser::previous_end(p) }
+}
+
+// Miejsce nazwy w kodzie.
+fn ident_span(p : Parser, name : Ident) -> Span = diagnostic::span(p.file, name.start, name.start + name.name.len());

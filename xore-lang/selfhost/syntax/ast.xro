@@ -1,0 +1,581 @@
+// Drzewo składni (AST): wynik parsera. Odpowiednik crates/xore_ast.
+//
+// Różnica względem Rust: węzły nie trzymają swoich dzieci bezpośrednio. Wszystkie wyrażenia,
+// wzorce, typy i bloki leżą w listach obiektu `Ast`, a rodzic zapamiętuje numer dziecka
+// (`ExprId`, `PatternId`...). Dzięki temu typy nie są rekurencyjne, a numer kopiuje się za darmo:
+//
+//     1 + 2   →   exprs[0] = Int(1), exprs[1] = Int(2), exprs[2] = Binary(Add, 0, 1)
+//
+// Tekst (nazwy, napisy, liczby zmiennoprzecinkowe) to kawałki tekstu pliku, jak w tokenach.
+// Napisy trzymają tekst z kodu, jeszcze z sekwencjami ucieczki (rozwija je `escapes::Unescaper`).
+//
+// Położenia (`start`, `end`) to bajty w pliku.
+
+public type ExprId = usize;
+public type PatternId = usize;
+public type TypeId = usize;
+public type BlockId = usize;
+
+public struct Ast {
+    public exprs    : [Expr],
+    public patterns : [Pattern],
+    public types    : [Type],
+    public blocks   : [Block],
+}
+
+impl Ast {
+    public fn new() -> Self = Self { exprs: [], patterns: [], types: [], blocks: [] };
+
+    public fn add_expr(mut self, own kind : ExprKind, start : usize, end : usize) -> ExprId {
+        self.exprs.push(Expr { kind, start, end });
+        self.exprs.len() - 1
+    }
+
+    public fn add_pattern(mut self, own kind : PatternKind, start : usize, end : usize) -> PatternId {
+        self.patterns.push(Pattern { kind, start, end });
+        self.patterns.len() - 1
+    }
+
+    public fn add_type(mut self, own kind : TypeKind, start : usize, end : usize) -> TypeId {
+        self.types.push(Type { kind, start, end });
+        self.types.len() - 1
+    }
+
+    public fn add_block(mut self, own block : Block) -> BlockId {
+        self.blocks.push(block);
+        self.blocks.len() - 1
+    }
+}
+
+// Nazwa razem z miejscem w kodzie.
+public struct Ident {
+    public name  : str,
+    public start : usize,
+}
+
+// Ścieżka `a::b::c`. Każdy segment może mieć argumenty generyczne: `Map<str, i32>`.
+public struct Path {
+    public segments : [PathSegment],
+    public start    : usize,
+    public end      : usize,
+}
+
+public struct PathSegment {
+    public name     : Ident,
+    public generics : [TypeId],
+}
+
+// ---------- plik i jego elementy ----------
+
+public struct Module {
+    public items : [Item],
+}
+
+public struct Item {
+    public kind   : ItemKind,
+    // `public` przed elementem (domyślnie wszystko jest prywatne)
+    public is_public : bool,
+    public start  : usize,
+    public end    : usize,
+}
+
+public enum ItemKind {
+    Use(Use),
+    // `#included <"plik.xrh">;` albo `#included { ... };`
+    Include([IncludeTarget]),
+    Function(Function),
+    Struct(Struct),
+    Enum(Enum),
+    Trait(Trait),
+    Impl(Impl),
+    TypeAlias(TypeAlias),
+    Const(Const),
+    // Instrukcja poza funkcją (np. `let` na poziomie pliku).
+    Statement(Stmt),
+}
+
+// `use crate::models::User;` (`library == false`) albo `use import json;` (`library == true`)
+public struct Use {
+    public library : bool,
+    public tree    : UseTree,
+}
+
+// `models::User`, `utils::{math, strings}`, `config as cfg`
+public struct UseTree {
+    public prefix : [Ident],
+    public kind   : UseTreeKind,
+    public start  : usize,
+    public end    : usize,
+}
+
+public enum UseTreeKind {
+    // Pojedynczy element, opcjonalnie pod inną nazwą (`as`).
+    Single(Ident?),
+    // `{ a, b::c, d as e }`
+    Group([UseTree]),
+}
+
+public enum IncludeTarget {
+    // Ścieżka do pliku w cudzysłowie (tekst z kodu): `"math.xrh"`.
+    File(str),
+    // Ścieżka modułu: `math::vector`.
+    Module(Path),
+}
+
+// ---------- funkcje ----------
+
+public struct Function {
+    public modifiers : FunctionModifiers,
+    public name      : Ident,
+    public generics  : [GenericParam],
+    public form      : FunctionForm,
+}
+
+// Modyfikatory przed `fn`, np. `pure fn`, `const fn`, `extern fn`.
+public struct FunctionModifiers {
+    public is_pure   : bool,
+    public is_const  : bool,
+    public is_inline : bool,
+    public is_async  : bool,
+    public is_extern : bool,
+}
+
+impl FunctionModifiers {
+    public fn none() -> Self = Self { is_pure: false, is_const: false, is_inline: false, is_async: false, is_extern: false };
+
+    public fn any(self) -> bool = self.is_pure or self.is_const or self.is_inline or self.is_async or self.is_extern;
+}
+
+public enum FunctionForm {
+    // Zwykła funkcja: `fn nazwa(parametry) [klauzule] -> Typ { ciało }`.
+    Single(FunctionDefinition),
+    // Funkcja wieloklauzulowa: `fn fib | (0) -> u64 = 0; | (n : u64) -> u64 = ...;`
+    Clauses([FunctionClause]),
+}
+
+public struct FunctionDefinition {
+    // Listy parametrów. Zwykle jedna; więcej przy curryingu: `fn mul(a : i32)(b : i32)`.
+    public parameter_lists : [ParameterList],
+    // `...` na końcu parametrów (tylko `extern fn`, np. `printf`).
+    public variadic        : bool,
+    // Klauzule między parametrami a `->`: guardy, kontrakty, `where`.
+    public header          : [HeaderClause],
+    public returns         : ReturnType,
+    public body            : FunctionBody,
+}
+
+public struct ParameterList {
+    public parameters : [Param],
+}
+
+// Jedna klauzula funkcji wieloklauzulowej: `| (wzorce) -> Typ = wartość;`
+public struct FunctionClause {
+    public parameters : [Param],
+    public returns    : ReturnType,
+    public body       : FunctionBody,
+    // od `|` do końca ciała
+    public start      : usize,
+    public end        : usize,
+}
+
+// Parametr funkcji albo domknięcia.
+public struct Param {
+    // Zwykle nazwa; w funkcjach wieloklauzulowych dowolny wzorzec, np. `0`.
+    public pattern : PatternId,
+    public mode    : ParamMode,
+    public ty      : TypeId?,
+    // Wartość domyślna: `greeting : str = "Hej"`.
+    public default : ExprId?,
+    public start   : usize,
+    public end     : usize,
+}
+
+// Kto jest właścicielem przekazanej wartości.
+public enum ParamMode {
+    // `x : T` — funkcja pożycza wartość tylko do odczytu
+    Borrow,
+    // `mut x : T` — funkcja pożycza miejsce wywołującego i może je zmienić
+    Mut,
+    // `own x : T` — funkcja przejmuje wartość
+    Own,
+}
+
+// `-> Typ` albo `-> Typ ! TypBłędu`.
+public struct ReturnType {
+    public ty    : TypeId,
+    public error : TypeId?,
+}
+
+public enum FunctionBody {
+    // `{ ... }`
+    Block(BlockId),
+    // `= wyrażenie;`
+    Expr(ExprId),
+    // `;` — tylko deklaracja (`extern fn`, metoda w traicie, nagłówek `.xrh`).
+    Nothing,
+}
+
+// Klauzula nagłówka funkcji. Kolejność w kodzie: guardy → kontrakty → `where`.
+public enum HeaderClause {
+    // `if (warunek) { ... }` — wczesne wyjście przed ciałem.
+    Guard(ExprId, BlockId),
+    // `requires (warunek)`
+    Requires(ExprId),
+    // `ensures (|wynik| warunek)`
+    Ensures(ExprId),
+    // `where nazwa : Typ = wartość [else { ... }]`
+    WhereValue(Ident, TypeId, ExprId, BlockId?),
+    // `where T : Ord + Eq`
+    WhereBound(Ident, [Path]),
+}
+
+// `T` albo `T : Ord` w `<...>`.
+public struct GenericParam {
+    public name   : Ident,
+    public bounds : [Path],
+}
+
+// ---------- typy danych ----------
+
+public struct Struct {
+    public name     : Ident,
+    public generics : [GenericParam],
+    public fields   : [Field],
+}
+
+public struct Field {
+    public is_public : bool,
+    public name   : Ident,
+    public ty     : TypeId,
+}
+
+public struct Enum {
+    public name     : Ident,
+    public generics : [GenericParam],
+    public variants : [Variant],
+}
+
+public struct Variant {
+    public name  : Ident,
+    public kind  : VariantKind,
+    public start : usize,
+    public end   : usize,
+}
+
+public enum VariantKind {
+    // `Empty`
+    Unit,
+    // `Rect(f64, f64)`
+    Tuple([TypeId]),
+    // `Move { x : i32, y : i32 }`
+    Struct([Field]),
+}
+
+public struct Trait {
+    public name     : Ident,
+    public generics : [GenericParam],
+    public items    : [Item],
+}
+
+// `impl Typ { ... }` albo `impl Trait for Typ { ... }`
+public struct Impl {
+    public generics   : [GenericParam],
+    public trait_path : Path?,
+    public self_type  : TypeId,
+    public items      : [Item],
+}
+
+// `type Id = u64;`
+public struct TypeAlias {
+    public name     : Ident,
+    public generics : [GenericParam],
+    public ty       : TypeId,
+}
+
+// `const MAX_SIZE : usize = 1024;`
+public struct Const {
+    public name  : Ident,
+    public ty    : TypeId?,
+    public value : ExprId,
+}
+
+// ---------- typy ----------
+
+public struct Type {
+    public kind  : TypeKind,
+    public start : usize,
+    public end   : usize,
+}
+
+public enum TypeKind {
+    // `i32`, `str`, `Map<str, i32>`, `crate::models::User`, `Self`
+    Path(Path),
+    // `[T; N]` albo `[T]` (bez rozmiaru)
+    Array(TypeId, ExprId?),
+    // `(A, B, C)`
+    Tuple([TypeId]),
+    // `fn(A, B) -> C`
+    Function([TypeId], TypeId),
+    // `T?`
+    Optional(TypeId),
+}
+
+// ---------- wzorce ----------
+
+public struct Pattern {
+    public kind  : PatternKind,
+    public start : usize,
+    public end   : usize,
+}
+
+public enum PatternKind {
+    // `_`
+    Wildcard,
+    // `x`, `mut x` (`true`), `self`
+    Binding(Ident, bool),
+    // `0`, `-1`, `"tekst"`, `'c'`, `true`
+    Literal(ExprId),
+    // `1..=9` (`true`), `0..10` (`false`)
+    Range(ExprId, ExprId, bool),
+    // `(a, b)`
+    Tuple([PatternId]),
+    // `Shape::Circle(r)`, `some(x)`
+    TupleStruct(Path, [PatternId]),
+    // `Point { x: px, y, .. }` (`true` gdy jest `..`)
+    Struct(Path, [FieldPattern], bool),
+    // `Shape::Empty`
+    Path(Path),
+    // `0 | 1 | 2`
+    Or([PatternId]),
+}
+
+// Pole we wzorcu struktury: `x: px` albo skrót `x` (bez wzorca).
+public struct FieldPattern {
+    public name    : Ident,
+    public pattern : PatternId?,
+}
+
+// ---------- bloki i instrukcje ----------
+
+// Blok `{ instrukcje; wartość }`. Ostatnie wyrażenie bez `;` (`tail`) jest wartością bloku.
+public struct Block {
+    public statements : [Stmt],
+    public tail       : ExprId?,
+    public start      : usize,
+    public end        : usize,
+}
+
+// Instrukcja i jej położenie (od pierwszego tokenu do `;`; dla `if`/`match`... bez `;`).
+public struct Stmt {
+    public kind  : StmtKind,
+    public start : usize,
+    public end   : usize,
+}
+
+public enum StmtKind {
+    Let(Let),
+    Const(Const),
+    // `x = 1;`, `counter += 1;`
+    Assign(ExprId, AssignOp, ExprId),
+    // Wyrażenie użyte jako instrukcja, np. `print(x);` albo `if ... { }`.
+    Expr(ExprId),
+}
+
+// `let [mut] wzorzec [: Typ] = wartość;`
+public struct Let {
+    public mutable : bool,
+    public pattern : PatternId,
+    public ty      : TypeId?,
+    public value   : ExprId,
+}
+
+public enum AssignOp {
+    Assign, Add, Subtract, Multiply, Divide, Remainder,
+    BitAnd, BitOr, BitXor, ShiftLeft, ShiftRight,
+}
+
+public fn assign_symbol(op : AssignOp) -> str = match op {
+    AssignOp::Assign => "=",
+    AssignOp::Add => "+=",
+    AssignOp::Subtract => "-=",
+    AssignOp::Multiply => "*=",
+    AssignOp::Divide => "/=",
+    AssignOp::Remainder => "%=",
+    AssignOp::BitAnd => "&=",
+    AssignOp::BitOr => "|=",
+    AssignOp::BitXor => "^=",
+    AssignOp::ShiftLeft => "<<=",
+    AssignOp::ShiftRight => ">>=",
+};
+
+// ---------- wyrażenia ----------
+
+public struct Expr {
+    public kind  : ExprKind,
+    public start : usize,
+    public end   : usize,
+}
+
+public enum ExprKind {
+    // ----- literały -----
+    Int(u128),
+    // tekst liczby z kodu, np. `1_000.5`
+    Float(str),
+    // tekst napisu z kodu (z sekwencjami ucieczki)
+    Str(str),
+    // `f"Witaj, {name}!"`
+    Format([FormatPart]),
+    Char(char),
+    Bool(bool),
+    // `()`
+    Unit,
+
+    // ----- nazwy i złożone wartości -----
+    // `x`, `json::parse`, `Shape::Circle`, `max_of<i32>`
+    Path(Path),
+    // `(1, "dwa", 3.0)`
+    Tuple([ExprId]),
+    // `[1, 2, 3]`
+    Array([ExprId]),
+    // `[0; 8]`: wartość i liczba
+    ArrayRepeat(ExprId, ExprId),
+    // `{ "a": 1, "b": 2 }`
+    Map([MapEntry]),
+    // `Point { x: 1.0, y }` albo `Point { x: 5.0, ..p }`
+    StructLiteral(Path, [FieldInit], ExprId?),
+    // `{ ... }`
+    Block(BlockId),
+
+    // ----- operatory -----
+    Unary(UnaryOp, ExprId),
+    Binary(BinaryOp, ExprId, ExprId),
+    // `a..b` (`false`) albo `a..=b` (`true`)
+    Range(ExprId, ExprId, bool),
+    // `x as f64`
+    Cast(ExprId, TypeId),
+
+    // ----- wywołania i dostęp -----
+    // `f(a, b)`, także z nazwanymi argumentami: `load(path, mode: Strict)`
+    Call(ExprId, [Argument]),
+    // `x.to_str()`, `"1".parse<i32>()`, `maybe?.abs()`
+    MethodCall(MethodCall),
+    // `p.x`, `maybe?.x` (`true` dla `?.`)
+    Field(ExprId, Ident, bool),
+    // `tup.0`
+    TupleField(ExprId, u32),
+    // `arr[0]`, `arr[1..4]`
+    Index(ExprId, ExprId),
+    // `wynik?`
+    Try(ExprId),
+    // `await zadanie`
+    Await(ExprId),
+
+    // ----- sterowanie -----
+    // `if a { } elif b { } else { }`
+    If([IfBranch], BlockId?),
+    Match(ExprId, [MatchArm]),
+    For(PatternId, ExprId, BlockId),
+    While(ExprId, BlockId),
+    // `|n : i32| -> i32 { n * 2 }`, `|n| n + 1`
+    Closure([Param], TypeId?, ExprId),
+    Return(ExprId?),
+    // `fail "komunikat"`
+    Fail(ExprId),
+    Break,
+    Continue,
+}
+
+public struct MethodCall {
+    public receiver  : ExprId,
+    public method    : Ident,
+    public generics  : [TypeId],
+    public arguments : [Argument],
+    // `?.` zamiast `.`
+    public optional  : bool,
+}
+
+// Kawałek napisu `f"..."`.
+public enum FormatPart {
+    // Zwykły tekst z kodu (jeszcze z sekwencjami ucieczki).
+    Text(str),
+    // Wartość z `{...}`.
+    Value(ExprId),
+}
+
+public enum UnaryOp {
+    // `-x`
+    Negate,
+    // `not x`
+    Not,
+    // `~x`
+    BitNot,
+}
+
+public enum BinaryOp {
+    Add, Subtract, Multiply, Divide, Remainder,
+    // `**`
+    Power,
+    Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual,
+    And, Or,
+    BitAnd, BitOr, BitXor, ShiftLeft, ShiftRight,
+    // `??` — wartość domyślna dla `none`
+    Coalesce,
+    // `|>`
+    Pipe,
+    // `catch` — wartość zastępcza przy błędzie
+    Catch,
+}
+
+public fn binary_symbol(op : BinaryOp) -> str = match op {
+    BinaryOp::Add => "+",
+    BinaryOp::Subtract => "-",
+    BinaryOp::Multiply => "*",
+    BinaryOp::Divide => "/",
+    BinaryOp::Remainder => "%",
+    BinaryOp::Power => "**",
+    BinaryOp::Equal => "==",
+    BinaryOp::NotEqual => "!=",
+    BinaryOp::Less => "<",
+    BinaryOp::LessEqual => "<=",
+    BinaryOp::Greater => ">",
+    BinaryOp::GreaterEqual => ">=",
+    BinaryOp::And => "and",
+    BinaryOp::Or => "or",
+    BinaryOp::BitAnd => "&",
+    BinaryOp::BitOr => "|",
+    BinaryOp::BitXor => "^",
+    BinaryOp::ShiftLeft => "<<",
+    BinaryOp::ShiftRight => ">>",
+    BinaryOp::Coalesce => "??",
+    BinaryOp::Pipe => "|>",
+    BinaryOp::Catch => "catch",
+};
+
+// Argument wywołania; `name` jest ustawione dla nazwanych argumentów (`mode: Strict`).
+public struct Argument {
+    public name  : Ident?,
+    public value : ExprId,
+}
+
+public struct MapEntry {
+    public key   : ExprId,
+    public value : ExprId,
+}
+
+// Pole w literale struktury: `x: 1.0` albo skrót `x` (bez wartości).
+public struct FieldInit {
+    public name  : Ident,
+    public value : ExprId?,
+}
+
+public struct IfBranch {
+    public condition : ExprId,
+    public body      : BlockId,
+}
+
+// `wzorzec if warunek => wartość`
+public struct MatchArm {
+    public pattern : PatternId,
+    public guard   : ExprId?,
+    public body    : ExprId,
+}

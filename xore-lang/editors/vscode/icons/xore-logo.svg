@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- ikona rozszerzenia: te same barwy co jądro z kernel/ -->
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1d2b53"/>
+      <stop offset="1" stop-color="#7e2553"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="url(#background)"/>
+  <g stroke="#ffa300" stroke-width="17" stroke-linecap="round">
+    <line x1="34" y1="34" x2="94" y2="94"/>
+    <line x1="94" y1="34" x2="34" y2="94"/>
+  </g>
+  <circle cx="64" cy="64" r="19" fill="#ff4f7b" stroke="#10141f" stroke-width="4"/>
+  <circle cx="64" cy="64" r="7.5" fill="#fff1e8"/>
+</svg>

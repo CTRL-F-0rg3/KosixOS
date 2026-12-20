@@ -1,0 +1,402 @@
+// Kompilator xore napisany w xore (selfhost): od leksera po plik wykonywalny.
+//
+// Użycie:
+//     xore build selfhost/main.xore
+//     selfhost/build/main build <main.xore> [opcje] — program, `.elf`, `.bin`..., jak `xore build`
+//     selfhost/build/main run <main.xore> [opcje] [-- argumenty] — buduje i uruchamia, jak `xore run`
+//     selfhost/build/main tokens <pliki...>   — tokeny w formacie `xore tokens`
+//     selfhost/build/main ast <pliki...>      — drzewo składni w formacie `xore ast`
+//     selfhost/build/main check <pliki...>    — tylko błędy, jak `xore check`
+//     selfhost/build/main modules <main.xore> — moduły wczytane przez loader, jak `xore modules`
+//     selfhost/build/main analyze <main.xore> — loader i analiza; błędy jak `xore build`
+//
+// Kompilator w Rust (crates/) zostaje: buduje ten program i służy do porównań wyników.
+// Polecenia piszą to samo (znak w znak) co odpowiadające im polecenia `xore`.
+
+use import std::env;
+use import std::fs;
+use import std::io;
+use crate::diagnostics::diagnostic::Diagnostic;
+use crate::diagnostics::render;
+use crate::diagnostics::render::Renderer;
+use crate::diagnostics::source;
+use crate::diagnostics::source::{LineCol, SourceFile};
+use crate::lexer::dump;
+use crate::lexer::lexer;
+use crate::lexer::lexer::Lexer;
+use crate::lexer::token::Token;
+use crate::loader::loader;
+use crate::loader::loader::{Loader, LoadOptions, ModuleKind, Origin};
+use crate::parser::items;
+use crate::parser::parser;
+use crate::parser::parser::Parser;
+use crate::syntax::ast::Module;
+use crate::syntax::printer;
+use crate::sema::analyzer;
+use crate::sema::analyzer::{Analyzer, AnalyzeOptions};
+use crate::sema::collect;
+use crate::codegen::llvm;
+use crate::codegen::types;
+use crate::codegen::gen;
+use crate::driver::build;
+use crate::driver::link;
+use crate::driver::options;
+use crate::driver::options::{BuildOptions, Emit};
+use crate::text::format;
+use crate::text::path;
+use crate::text::position;
+use crate::text::position::LineTracker;
+use crate::text::os_error;
+use crate::text::stderr;
+
+fn main() -> i32 {
+    if env::arg_count() < 2 {
+        print_usage();
+        return 1;
+    }
+    let command : str = env::arg(1);
+    let mut paths : [str] = [];
+    for index in 2..env::arg_count() {
+        paths.push(env::arg(index));
+    }
+    match command {
+        "tokens" => print_tokens(paths),
+        "ast" => print_ast(paths),
+        "check" => check(paths),
+        "modules" => print_modules(paths),
+        "analyze" => analyze(paths),
+        "build" => build_command(paths),
+        "run" => run_command(paths),
+        _ => {
+            stderr::write_str(f"error: unknown command `{command}`\n");
+            print_usage();
+            1
+        }
+    }
+}
+
+fn print_usage() -> unit {
+    print("usage:");
+    print("  main build <main.xore> [options]   build a program (see `main build --help`)");
+    print("  main run <main.xore> [options]     build and run a program");
+    print("  main tokens <files...>   print the tokens of each file");
+    print("  main ast <files...>      print the syntax tree of each file");
+    print("  main check <files...>    check the syntax of each file");
+    print("  main modules <main.xore> print the modules a program loads");
+    print("  main analyze <main.xore> load and analyze a program, print its errors");
+}
+
+// ---------- polecenia ----------
+
+// `tokens`: tokeny każdego pliku, po jednym w linii; błędy leksera po tokenach pliku.
+fn print_tokens(paths : [str]) -> i32 {
+    let files : [SourceFile] = load_sources(paths) ?? return 1;
+    let renderer : Renderer = Renderer { colors: render::should_use_colors() };
+    let mut failed : bool = false;
+
+    for file_id in 0..files.len() {
+        let file : SourceFile = files[file_id].clone();
+        let mut file_lexer : Lexer = Lexer::new(file_id, file.text);
+        let tokens : [Token] = lexer::tokenize(file_lexer);
+        let mut lines : LineTracker = LineTracker::new(file.text);
+        for token in tokens {
+            let at : source::LineCol = source_position(lines, token.start);
+            format::write_right_aligned(at.line as u64, 5);
+            io::write_char(':');
+            format::write_left_aligned(at.col as u64, 4);
+            io::write_char(' ');
+            dump::write_token(token.kind, file.text[token.start..token.end]);
+            io::write_char('\n');
+        }
+        for error in file_lexer.errors {
+            render::render(renderer, files, error);
+            failed = true;
+        }
+    }
+    if failed { 1 } else { 0 }
+}
+
+// `ast`: drzewo składni każdego pliku; błędy leksera i parsera po drzewie pliku.
+fn print_ast(paths : [str]) -> i32 {
+    let files : [SourceFile] = load_sources(paths) ?? return 1;
+    let renderer : Renderer = Renderer { colors: render::should_use_colors() };
+    let mut failed : bool = false;
+
+    for file_id in 0..files.len() {
+        let mut file_lexer : Lexer = Lexer::new(file_id, files[file_id].text);
+        let tokens : [Token] = lexer::tokenize(file_lexer);
+        let mut file_parser : Parser = parser::new(file_id, files[file_id].text, tokens);
+        let module : Module = items::parse_module(file_parser);
+        printer::write_module(file_parser.ast, module);
+        for error in file_lexer.errors {
+            render::render(renderer, files, error);
+            failed = true;
+        }
+        for error in file_parser.errors {
+            render::render(renderer, files, error);
+            failed = true;
+        }
+    }
+    if failed { 1 } else { 0 }
+}
+
+// `check`: błędy leksera; jeśli ich nie ma, także błędy parsera.
+// (Po błędzie leksera, np. niezamkniętym napisie, parser zgłaszałby tylko skutki uboczne.)
+fn check(paths : [str]) -> i32 {
+    let files : [SourceFile] = load_sources(paths) ?? return 1;
+    let renderer : Renderer = Renderer { colors: render::should_use_colors() };
+    let mut errors : [Diagnostic] = [];
+
+    for file_id in 0..files.len() {
+        let mut file_lexer : Lexer = Lexer::new(file_id, files[file_id].text);
+        let tokens : [Token] = lexer::tokenize(file_lexer);
+        if file_lexer.errors.len() > 0 {
+            for error in file_lexer.errors {
+                errors.push(error.clone());
+            }
+            continue;
+        }
+        let mut file_parser : Parser = parser::new(file_id, files[file_id].text, tokens);
+        items::parse_module(file_parser);
+        for error in file_parser.errors {
+            errors.push(error.clone());
+        }
+    }
+
+    for error in errors {
+        render::render(renderer, files, error);
+    }
+    if errors.len() > 0 {
+        render::render_summary(renderer, errors.len(), target_name(paths));
+        return 1;
+    }
+    print(f"    Checked {files.len()} file(s)");
+    0
+}
+
+// `modules`: loader tak jak w `xore build` (program dla systemu, z `std`), a potem lista tego,
+// co wczytał (format opisany przy `print_modules` w crates/xore/src/main.rs).
+fn print_modules(args : [str]) -> i32 {
+    if args.len() != 1 {
+        stderr::write_str("usage: xore modules <main.xore>\n");
+        return 1;
+    }
+    let input : str = args[0];
+    let name : str = path::file_stem(input);
+    let options : LoadOptions = LoadOptions {
+        crate_name: name,
+        library_paths: build::library_paths(input),
+        implicit_modules: [["std", "io"], ["std", "rt"], ["std", "fmt"]],
+    };
+    let program : Loader = loader::load(input, options) ?? return 1;
+
+    for directory in program.options.library_paths {
+        print(f"library {directory}");
+    }
+    for module in program.modules {
+        let kind : str = match module.kind {
+            ModuleKind::Source => "source",
+            ModuleKind::Header => "header",
+        };
+        let origin : str = match module.origin {
+            Origin::Crate => "crate",
+            Origin::Library(library) => f"library:{library}",
+        };
+        print(f"module {loader::module_name(module.path)} {kind} {origin} {program.files[module.file].name}");
+    }
+    for index in 0..program.includes_from.len() {
+        let from : str = loader::module_name(program.modules[program.includes_from[index]].path);
+        let to : str = loader::module_name(program.modules[program.includes_to[index]].path);
+        print(f"include {from} -> {to}");
+    }
+    for bitcode in program.prebuilt_bitcode {
+        print(f"bitcode {bitcode}");
+    }
+    for argument in program.link_arguments {
+        print(f"link {argument}");
+    }
+
+    if program.errors.len() == 0 {
+        return 0;
+    }
+    let renderer : Renderer = Renderer { colors: render::should_use_colors() };
+    for error in program.errors {
+        render::render(renderer, program.files, error);
+    }
+    render::render_summary(renderer, program.errors.len(), name);
+    1
+}
+
+// `analyze`: wczytanie i analiza programu (jak pierwsze dwa kroki `xore build` dla `exe`).
+// Wypisuje te same błędy co `xore build`; bez błędów nic nie pisze.
+fn analyze(args : [str]) -> i32 {
+    if args.len() != 1 {
+        stderr::write_str("usage: main analyze <main.xore>\n");
+        return 1;
+    }
+    let input : str = args[0];
+    let name : str = path::file_stem(input);
+    let options : LoadOptions = LoadOptions {
+        crate_name: name,
+        library_paths: build::library_paths(input),
+        implicit_modules: [["std", "io"], ["std", "rt"], ["std", "fmt"]],
+    };
+    let program : Loader = loader::load(input, options) ?? return 1;
+    let renderer : Renderer = Renderer { colors: render::should_use_colors() };
+    if program.errors.len() > 0 {
+        for error in program.errors {
+            render::render(renderer, program.files, error);
+        }
+        render::render_summary(renderer, program.errors.len(), name);
+        return 1;
+    }
+
+    let mut a : Analyzer = analyzer::new(AnalyzeOptions { require_main: true, std_available: true });
+    collect::run(a, program);
+    if a.errors.len() == 0 {
+        return 0;
+    }
+    for error in a.errors {
+        render::render(renderer, program.files, error);
+    }
+    render::render_summary(renderer, a.errors.len(), name);
+    1
+}
+
+// `build`: cały kompilator, jak `xore build`.
+fn build_command(args : [str]) -> i32 {
+    let options : BuildOptions = parse_build_options(args) ?? return 1;
+    match build::build(options) {
+        some(_) => 0,
+        none => 1,
+    }
+}
+
+// `run`: buduje program (`exe`) i uruchamia go z argumentami po `--`, jak `xore run`.
+fn run_command(args : [str]) -> i32 {
+    let mut options : BuildOptions = parse_build_options(args) ?? return 1;
+    options.emit = [Emit::Exe];
+    let built : build::Built = build::build(options) ?? return 1;
+    let executable : str = built.executable ?? return 1;
+
+    build::status("Running", executable);
+    let mut command : str = link::shell_quote(executable);
+    for argument in options.program_arguments {
+        command = f"{command} {link::shell_quote(argument)}";
+    }
+    // Najpierw nasze `Compiling`/`Running`, potem wyjście programu.
+    fflush(0);
+    let status : i32 = system(command);
+    if status < 0 {
+        stderr::write_str(f"cannot run {executable}\n");
+        return 1;
+    }
+    // Jak w powłoce: kod wyjścia w bitach 8..15, numer sygnału w bitach 0..6.
+    let signal : i32 = status & 127;
+    if signal != 0 {
+        stderr::write_str(f"the program was killed by a signal (signal: {signal})\n");
+        return 1;
+    }
+    (status >> 8) & 255
+}
+
+extern fn system(command : str) -> i32;
+// `fflush(NULL)` opróżnia bufory wszystkich strumieni.
+extern fn fflush(stream : usize) -> i32;
+
+fn parse_build_options(args : [str]) -> BuildOptions? {
+    for arg in args {
+        if arg == "--help" or arg == "-h" {
+            io::write_str(options::BUILD_HELP);
+            return none;
+        }
+    }
+    let mut error : str = "";
+    let parsed : BuildOptions = options::parse(args, error) ?? {
+        stderr::write_str(f"error: {error}\n\n");
+        stderr::write_str(options::BUILD_HELP);
+        return none;
+    };
+    some(parsed)
+}
+
+// ---------- pomocnicze ----------
+
+// Wczytuje pliki źródłowe i nagłówki (`.xrb` to już skompilowany kod — nie ma czego sprawdzać).
+fn load_sources(paths : [str]) -> [SourceFile]? {
+    if paths.len() == 0 {
+        stderr::write_str("no input files\n");
+        return none;
+    }
+    let mut files : [SourceFile] = [];
+    for path in paths {
+        let extension : str = file_extension(path);
+        if extension == "xrb" {
+            stderr::write_str(f"{path}: .xrb is compiled bitcode, skipping\n");
+            continue;
+        }
+        if extension != "xro" and extension != "xore" and extension != "xrh" {
+            stderr::write_str(f"{path}: unknown file type (expected .xro, .xore, .xrh or .xrb)\n");
+            return none;
+        }
+        let mut read_failed : bool = false;
+        let text : str = fs::read_file(path) catch {
+            read_failed = true;
+            ""
+        };
+        if read_failed {
+            let reason : str = os_error::last();
+            stderr::write_str(f"cannot read {path}: {reason}\n");
+            return none;
+        }
+        files.push(source::new(path, text));
+    }
+    some(files)
+}
+
+// Rozszerzenie pliku bez kropki (`"main.xore"` → `"xore"`); pusty napis, gdy go nie ma.
+fn file_extension(path : str) -> str {
+    let name : str = file_name(path);
+    let mut index : usize = name.len();
+    while index > 0 {
+        index -= 1;
+        if name[index] == '.' as u8 {
+            if index == 0 {
+                return ""; // `.ukryty` to nazwa, nie rozszerzenie
+            }
+            return name[index + 1..name.len()];
+        }
+    }
+    ""
+}
+
+// Ostatni człon ścieżki (`"src/main.xore"` → `"main.xore"`).
+fn file_name(path : str) -> str {
+    let mut index : usize = path.len();
+    while index > 0 {
+        if path[index - 1] == '/' as u8 {
+            return path[index..path.len()];
+        }
+        index -= 1;
+    }
+    path
+}
+
+// Nazwa do podsumowania "could not compile `...`": nazwa pierwszego pliku bez rozszerzenia.
+fn target_name(paths : [str]) -> str {
+    if paths.len() == 0 {
+        return "program";
+    }
+    let name : str = file_name(paths[0]);
+    let extension : str = file_extension(paths[0]);
+    if extension.len() == 0 {
+        return name;
+    }
+    name[0..name.len() - extension.len() - 1]
+}
+
+// Linia i kolumna tokenu (tokeny idą po kolei, więc wystarczy przesuwać się do przodu).
+fn source_position(mut lines : LineTracker, offset : usize) -> source::LineCol {
+    let at : position::LineCol = lines.advance_to(offset);
+    source::LineCol { line: at.line, col: at.col }
+}

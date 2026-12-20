@@ -1,0 +1,149 @@
+// Wzorce: `_`, `x`, `0`, `1..=9`, `(a, b)`, `Shape::Circle(r)`, `Point { x, .. }`, `a | b`.
+// Odpowiednik crates/xore_parser/src/patterns.rs.
+
+use crate::lexer::token::{Keyword, TokenKind};
+use crate::parser::expressions;
+use crate::parser::parser;
+use crate::parser::parser::{Parser, Reported};
+use crate::parser::types;
+use crate::syntax::ast::{ExprId, ExprKind, FieldPattern, Ident, Path, PatternId, PatternKind, UnaryOp};
+
+// Wzorzec z alternatywami `a | b` (w ramionach `match`).
+public fn parse_pattern(mut p : Parser) -> PatternId ! Reported {
+    let begin : usize = parser::start(p);
+    let first : PatternId = parse_single_pattern(p)?;
+    if not parser::at(p, TokenKind::Pipe) {
+        return first;
+    }
+    let mut alternatives : [PatternId] = [first];
+    while parser::eat(p, TokenKind::Pipe) {
+        alternatives.push(parse_single_pattern(p)?);
+    }
+    add_pattern(p, PatternKind::Or(alternatives), begin)
+}
+
+// Wzorzec bez `|` — w parametrach, `let` i `for`, gdzie `|` znaczy co innego.
+public fn parse_single_pattern(mut p : Parser) -> PatternId ! Reported {
+    let begin : usize = parser::start(p);
+
+    match parser::kind(p) {
+        TokenKind::Underscore => {
+            parser::bump(p);
+            add_pattern(p, PatternKind::Wildcard, begin)
+        }
+        TokenKind::Int(_) | TokenKind::Float(_) | TokenKind::Str(_) | TokenKind::Char(_) | TokenKind::Minus
+        | TokenKind::Keyword(Keyword::True) | TokenKind::Keyword(Keyword::False) => parse_literal_or_range_pattern(p)?,
+        TokenKind::LParen => {
+            let open : usize = parser::bump(p).start;
+            let elements : [PatternId] = parse_pattern_list(p, TokenKind::RParen, open)?;
+            // `(x)` to po prostu `x`
+            if elements.len() == 1 {
+                return elements[0];
+            }
+            add_pattern(p, PatternKind::Tuple(elements), begin)
+        }
+        TokenKind::Keyword(Keyword::Mut) => {
+            parser::bump(p);
+            let name : Ident = parser::expect_ident(p, "a variable name after `mut`")?;
+            add_pattern(p, PatternKind::Binding(name, true), begin)
+        }
+        _ => {
+            if not types::at_path_start(p) {
+                fail parser::unexpected(p, "a pattern");
+            }
+            parse_path_pattern(p)?
+        }
+    }
+}
+
+// Wzorce oddzielone przecinkami aż do `close` (otwierający nawias jest już pobrany).
+fn parse_pattern_list(mut p : Parser, close : TokenKind, open : usize) -> [PatternId] ! Reported {
+    let saved : bool = p.struct_literals;
+    p.struct_literals = true;
+    let mut patterns : [PatternId] = [];
+    while not parser::at(p, close) and not parser::at_eof(p) {
+        patterns.push(parse_pattern(p)?);
+        if not parser::eat(p, TokenKind::Comma) {
+            break;
+        }
+    }
+    parser::expect_closing(p, close, open)?;
+    p.struct_literals = saved;
+    patterns
+}
+
+// `0`, `-1`, `"a"`, `'c'`, `true`, a także zakresy `1..=9`.
+fn parse_literal_or_range_pattern(mut p : Parser) -> PatternId ! Reported {
+    let begin : usize = parser::start(p);
+    let first : ExprId = parse_pattern_literal(p)?;
+    let inclusive : bool = match parser::kind(p) {
+        TokenKind::DotDotEq => true,
+        TokenKind::DotDot => false,
+        _ => return add_pattern(p, PatternKind::Literal(first), begin),
+    };
+    parser::bump(p);
+    let last : ExprId = parse_pattern_literal(p)?;
+    add_pattern(p, PatternKind::Range(first, last, inclusive), begin)
+}
+
+// Pojedynczy literał we wzorcu, opcjonalnie z minusem.
+fn parse_pattern_literal(mut p : Parser) -> ExprId ! Reported {
+    let begin : usize = parser::start(p);
+    if parser::eat(p, TokenKind::Minus) {
+        let number : ExprId = expressions::parse_literal(p)?;
+        let end : usize = parser::previous_end(p);
+        return p.ast.add_expr(ExprKind::Unary(UnaryOp::Negate, number), begin, end);
+    }
+    expressions::parse_literal(p)?
+}
+
+// Wzorce zaczynające się od nazwy: `x`, `self`, `Shape::Empty`, `some(x)`, `Point { x, .. }`.
+fn parse_path_pattern(mut p : Parser) -> PatternId ! Reported {
+    let begin : usize = parser::start(p);
+    let path : Path = types::parse_simple_path(p)?;
+
+    if parser::at(p, TokenKind::LParen) {
+        let open : usize = parser::bump(p).start;
+        let fields : [PatternId] = parse_pattern_list(p, TokenKind::RParen, open)?;
+        return add_pattern(p, PatternKind::TupleStruct(path, fields), begin);
+    }
+    if parser::at(p, TokenKind::LBrace) {
+        return parse_struct_pattern(p, path, begin)?;
+    }
+    // Pojedyncza nazwa zawsze tworzy nową zmienną.
+    if path.segments.len() == 1 {
+        let name : Ident = path.segments[0].name;
+        return add_pattern(p, PatternKind::Binding(name, false), begin);
+    }
+    add_pattern(p, PatternKind::Path(path), begin)
+}
+
+// `Point { x: px, y, .. }`
+fn parse_struct_pattern(mut p : Parser, own path : Path, begin : usize) -> PatternId ! Reported {
+    let open : usize = parser::expect(p, TokenKind::LBrace)?;
+    let mut fields : [FieldPattern] = [];
+    let mut has_rest : bool = false;
+
+    while not parser::at(p, TokenKind::RBrace) and not parser::at_eof(p) {
+        if parser::eat(p, TokenKind::DotDot) {
+            has_rest = true; // `..` musi być ostatnie
+            break;
+        }
+        let name : Ident = parser::expect_ident(p, "a field name")?;
+        let mut pattern : PatternId? = none;
+        if parser::eat(p, TokenKind::Colon) {
+            pattern = some(parse_pattern(p)?);
+        }
+        fields.push(FieldPattern { name, pattern });
+        if not parser::eat(p, TokenKind::Comma) {
+            break;
+        }
+    }
+    parser::expect_closing(p, TokenKind::RBrace, open)?;
+    add_pattern(p, PatternKind::Struct(path, fields, has_rest), begin)
+}
+
+fn add_pattern(mut p : Parser, own kind : PatternKind, begin : usize) -> PatternId {
+    let end : usize = parser::previous_end(p);
+    p.ast.add_pattern(kind, begin, end)
+}

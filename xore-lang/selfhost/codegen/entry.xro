@@ -1,0 +1,314 @@
+// Punkt wejścia programu — kod, który system (albo sprzęt) uruchamia jako pierwszy.
+// Odpowiednik crates/xore_codegen/src/entry.rs.
+//
+// Program dla systemu (`--emit exe`):
+//     int main(argc, argv) { zapamiętaj argumenty; wywołaj app.main; zamień wynik na kod wyjścia }
+//
+// Program bez systemu (`--emit elf` / `bin`), bez biblioteki C:
+//     _start:      (asembler) wyrównaj stos, wywołaj xore.start, zakończ proces syscallem exit
+//     xore.start:  jak main wyżej
+//     memcpy ...:  funkcje, których LLVM może użyć do kopiowania pamięci
+
+use crate::codegen::gen;
+use crate::codegen::gen::Gen;
+use crate::codegen::llvm;
+use crate::codegen::llvm::Llvm;
+use crate::codegen::target;
+use crate::codegen::target::{Architecture, Target};
+use crate::codegen::types;
+use crate::codegen::types::{FALLIBLE_ERROR, FALLIBLE_IS_ERROR, FALLIBLE_VALUE};
+use crate::sema::analyzer::Analyzer;
+use crate::sema::hir::{Entry, EntryReturn, FunctionId};
+
+// Funkcja wywoływana przez `_start` w programach bez systemu.
+public const FREESTANDING_START : str = "xore.start";
+
+// Funkcja zapamiętująca `argc` i `argv` (wywoływana na początku `main`).
+const SAVE_ARGUMENTS : str = "xore.save_arguments";
+
+// Symbole, które muszą zostać widoczne po połączeniu modułów (reszta staje się wewnętrzna).
+public fn is_exported_symbol(name : str) -> bool = match name {
+    "main" => true,
+    "_start" => true,
+    "xore.start" => true,
+    "memcpy" => true,
+    "memmove" => true,
+    "memset" => true,
+    "memcmp" => true,
+    _ => false,
+};
+
+// `int main(argc, argv)` dla programu uruchamianego przez system i funkcje, przez które
+// `std::env` czyta argumenty programu. Wynik: moduł punktu wejścia i moduł runtime.
+// Przy błędzie: `none` i opis w `error`.
+public fn hosted(mut g : Gen, a : Analyzer, context : usize, entry : Entry, mut error : str) -> [Llvm]? {
+    gen::start_module(g, llvm::new(context, "xore.entry"), true);
+    generate_start_function(g, a, entry, "main");
+    let runtime : Llvm = target::parse_ir(context, "xore.runtime", RUNTIME_FUNCTIONS, error) ?? return none;
+    some([g.l, runtime])
+}
+
+// `_start` i pomocnicze funkcje pamięci dla programu bez systemu.
+public fn freestanding(mut g : Gen, a : Analyzer, context : usize, entry : Entry, machine : Target, mut error : str) -> [Llvm]? {
+    gen::start_module(g, llvm::new(context, "xore.entry"), false);
+    generate_start_function(g, a, entry, FREESTANDING_START);
+    let assembly : str = start_assembly(machine, error) ?? return none;
+    llvm::set_module_asm(g.l, assembly);
+    let memory : Llvm = target::parse_ir(context, "xore.memory", MEMORY_FUNCTIONS, error) ?? return none;
+    some([g.l, memory])
+}
+
+// Wywołuje `main` programu i zamienia jego wynik na kod wyjścia (`i32`).
+fn generate_start_function(mut g : Gen, a : Analyzer, entry : Entry, name : str) -> unit {
+    let main_value : usize = gen::function_value(g, a, entry.function);
+    let main_type : usize = types::function(g.types, g.l, a, a.functions[entry.function]);
+
+    let i32_type : usize = llvm::int_type(g.l, 32);
+    let mut parameters : [usize] = [];
+    if g.hosted {
+        parameters = [i32_type, llvm::pointer_type(g.l)];
+    }
+    let function : usize = llvm::add_function(g.l, name, llvm::function_type(i32_type, parameters, false));
+    llvm::position_at_end(g.l, llvm::append_block(g.l, function, "entry"));
+
+    // W systemie zapamiętujemy argumenty programu (`argc`, `argv`) dla `std::env`.
+    if g.hosted {
+        let save_type : usize = llvm::function_type(llvm::void_type(g.l), parameters, false);
+        let save : usize = llvm::add_function(g.l, SAVE_ARGUMENTS, save_type);
+        llvm::call(g.l, save_type, save, [llvm::parameter(function, 0), llvm::parameter(function, 1)]);
+    }
+    let result : usize = llvm::call(g.l, main_type, main_value, []);
+
+    if not entry.fallible {
+        llvm::ret(g.l, exit_code(g, entry, result));
+        return;
+    }
+
+    let ok_block : usize = llvm::append_block(g.l, function, "ok");
+    let error_block : usize = llvm::append_block(g.l, function, "error");
+    let is_error : usize = llvm::extract_value(g.l, result, FALLIBLE_IS_ERROR);
+    llvm::conditional_branch(g.l, is_error, error_block, ok_block);
+
+    llvm::position_at_end(g.l, ok_block);
+    let value : usize = llvm::extract_value(g.l, result, FALLIBLE_VALUE);
+    llvm::ret(g.l, exit_code(g, entry, value));
+
+    // Błąd z `main`: z `std` wypisujemy go (`std::rt::main_failed`), bez `std` — kod 1.
+    llvm::position_at_end(g.l, error_block);
+    let main_failed : FunctionId? = if g.hosted { a.lang.main_failed } else { none };
+    match main_failed {
+        some(handler_id) => {
+            let error : usize = llvm::extract_value(g.l, result, FALLIBLE_ERROR);
+            let handler : usize = gen::function_value(g, a, handler_id);
+            let handler_type : usize = types::function(g.types, g.l, a, a.functions[handler_id]);
+            let code : usize = llvm::call(g.l, handler_type, handler, [error]);
+            llvm::ret(g.l, code);
+        }
+        none => llvm::ret(g.l, llvm::const_int(i32_type, 1)),
+    }
+}
+
+// `main -> unit` kończy się kodem 0, `main -> i32` — swoim wynikiem.
+fn exit_code(g : Gen, entry : Entry, value : usize) -> usize = match entry.returns {
+    EntryReturn::Unit => llvm::const_int(llvm::int_type(g.l, 32), 0),
+    EntryReturn::ExitCode => value,
+};
+
+// `_start` w asemblerze. Na Linuksie kończy proces wywołaniem systemowym `exit`,
+// bez systemu zatrzymuje procesor w pętli.
+fn start_assembly(machine : Target, mut error : str) -> str? {
+    let linux : bool = target::is_linux(machine);
+    let call_and_exit : str = match target::architecture(machine) {
+        Architecture::X86_64 => if linux { X86_64_LINUX } else { X86_64_BARE },
+        Architecture::AArch64 => if linux { AARCH64_LINUX } else { AARCH64_BARE },
+        Architecture::RiscV64 => if linux { RISCV64_LINUX } else { RISCV64_BARE },
+        Architecture::Other => {
+            error = f"`.elf`/`.bin` output is not supported for `{machine.triple}` yet";
+            return none;
+        }
+    };
+    some(f"    .text\n    .globl _start\n    .type _start, @function\n_start:{call_and_exit}\n")
+}
+
+const X86_64_LINUX : str = "
+    xorl %ebp, %ebp
+    andq $-16, %rsp
+    callq xore.start
+    movl %eax, %edi
+    movl $60, %eax
+    syscall
+    hlt";
+
+const X86_64_BARE : str = "
+    xorl %ebp, %ebp
+    andq $-16, %rsp
+    callq xore.start
+1:  hlt
+    jmp 1b";
+
+const AARCH64_LINUX : str = "
+    mov x29, #0
+    mov x30, #0
+    bl xore.start
+    mov x8, #93
+    svc #0";
+
+const AARCH64_BARE : str = "
+    bl xore.start
+1:  wfi
+    b 1b";
+
+const RISCV64_LINUX : str = "
+    call xore.start
+    li a7, 93
+    ecall";
+
+const RISCV64_BARE : str = "
+    call xore.start
+1:  wfi
+    j 1b";
+
+// Pomocnicze funkcje biblioteki `std` w czystym IR (program dla systemu).
+//
+// Argumenty programu — `std::env` deklaruje je jako
+// `extern fn xore_argument_count() -> usize` i `extern fn xore_argument(index : usize) -> str`.
+//
+// Wskaźniki z C — xore trzyma je jako `usize` (np. `FILE*` w `std::fs`):
+// `xore_c_string(text, length) -> usize` kopiuje napis do nowej pamięci i dopisuje bajt zero,
+// `xore_pointer_text(pointer) -> str` traktuje wskaźnik jako tekst zakończony zerem.
+const RUNTIME_FUNCTIONS : str = "
+declare ptr @malloc(i64)
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+
+define i64 @xore_c_string(ptr %text, i64 %length) {
+entry:
+  %size = add i64 %length, 1
+  %copy = call ptr @malloc(i64 %size)
+  call void @llvm.memcpy.p0.p0.i64(ptr %copy, ptr %text, i64 %length, i1 false)
+  %end = getelementptr i8, ptr %copy, i64 %length
+  store i8 0, ptr %end
+  %address = ptrtoint ptr %copy to i64
+  ret i64 %address
+}
+
+define ptr @xore_pointer_text(i64 %address) {
+entry:
+  %pointer = inttoptr i64 %address to ptr
+  ret ptr %pointer
+}
+
+@xore.argc = internal global i32 0
+@xore.argv = internal global ptr null
+
+define void @xore.save_arguments(i32 %count, ptr %values) {
+entry:
+  store i32 %count, ptr @xore.argc
+  store ptr %values, ptr @xore.argv
+  ret void
+}
+
+define i64 @xore_argument_count() {
+entry:
+  %count = load i32, ptr @xore.argc
+  %wide = sext i32 %count to i64
+  ret i64 %wide
+}
+
+define ptr @xore_argument(i64 %index) {
+entry:
+  %values = load ptr, ptr @xore.argv
+  %slot = getelementptr ptr, ptr %values, i64 %index
+  %value = load ptr, ptr %slot
+  ret ptr %value
+}
+";
+
+// Funkcje kopiowania pamięci w czystym IR. LLVM zakłada, że istnieją, i wywołuje je np. przy
+// kopiowaniu dużych struktur; bez biblioteki C musimy je dostarczyć sami.
+// `"no-builtins"` nie pozwala optymalizatorowi zamienić tych pętli z powrotem na wywołanie `memcpy`.
+const MEMORY_FUNCTIONS : str = "
+define weak ptr @memcpy(ptr %destination, ptr %source, i64 %count) #0 {
+entry:
+  br label %check
+check:
+  %i = phi i64 [ 0, %entry ], [ %next, %copy ]
+  %done = icmp eq i64 %i, %count
+  br i1 %done, label %end, label %copy
+copy:
+  %from = getelementptr i8, ptr %source, i64 %i
+  %to = getelementptr i8, ptr %destination, i64 %i
+  %byte = load i8, ptr %from
+  store i8 %byte, ptr %to
+  %next = add i64 %i, 1
+  br label %check
+end:
+  ret ptr %destination
+}
+
+define weak ptr @memmove(ptr %destination, ptr %source, i64 %count) #0 {
+entry:
+  %forward = icmp ult ptr %destination, %source
+  br i1 %forward, label %copy_forward, label %backward_check
+copy_forward:
+  %unused = call ptr @memcpy(ptr %destination, ptr %source, i64 %count)
+  ret ptr %destination
+backward_check:
+  %i = phi i64 [ %count, %entry ], [ %previous, %backward ]
+  %done = icmp eq i64 %i, 0
+  br i1 %done, label %end, label %backward
+backward:
+  %previous = sub i64 %i, 1
+  %from = getelementptr i8, ptr %source, i64 %previous
+  %to = getelementptr i8, ptr %destination, i64 %previous
+  %byte = load i8, ptr %from
+  store i8 %byte, ptr %to
+  br label %backward_check
+end:
+  ret ptr %destination
+}
+
+define weak ptr @memset(ptr %destination, i32 %value, i64 %count) #0 {
+entry:
+  %byte = trunc i32 %value to i8
+  br label %check
+check:
+  %i = phi i64 [ 0, %entry ], [ %next, %fill ]
+  %done = icmp eq i64 %i, %count
+  br i1 %done, label %end, label %fill
+fill:
+  %to = getelementptr i8, ptr %destination, i64 %i
+  store i8 %byte, ptr %to
+  %next = add i64 %i, 1
+  br label %check
+end:
+  ret ptr %destination
+}
+
+define weak i32 @memcmp(ptr %left, ptr %right, i64 %count) #0 {
+entry:
+  br label %check
+check:
+  %i = phi i64 [ 0, %entry ], [ %next, %same ]
+  %done = icmp eq i64 %i, %count
+  br i1 %done, label %equal, label %compare
+compare:
+  %left_byte_pointer = getelementptr i8, ptr %left, i64 %i
+  %right_byte_pointer = getelementptr i8, ptr %right, i64 %i
+  %left_byte = load i8, ptr %left_byte_pointer
+  %right_byte = load i8, ptr %right_byte_pointer
+  %differs = icmp ne i8 %left_byte, %right_byte
+  br i1 %differs, label %different, label %same
+same:
+  %next = add i64 %i, 1
+  br label %check
+different:
+  %a = zext i8 %left_byte to i32
+  %b = zext i8 %right_byte to i32
+  %difference = sub i32 %a, %b
+  ret i32 %difference
+equal:
+  ret i32 0
+}
+
+attributes #0 = { nobuiltin \"no-builtins\" }
+";

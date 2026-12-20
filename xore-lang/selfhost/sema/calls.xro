@@ -1,0 +1,854 @@
+// Wywołania funkcji i metod, wbudowany `print`, warianty enumów, struktury, pola i tablice.
+// Odpowiednik crates/xore_sema/src/check/call.rs.
+
+use crate::diagnostics::diagnostic::{Diagnostic, Span};
+use crate::loader::loader::Loader;
+use crate::sema::analyzer;
+use crate::sema::analyzer::{Analyzer, Binding, NameTable};
+use crate::sema::check;
+use crate::sema::check::{Checker, add, error_at, error_expr, expr_span, ident_span, span_of, type_of};
+use crate::sema::expressions;
+use crate::sema::hir;
+use crate::sema::hir::{Block, BlockId, ExprId, ExprKind, FunctionId, LocalId, Ownership, Stmt};
+use crate::sema::types;
+use crate::sema::types::{TypeKind, TypeId};
+use crate::syntax::ast;
+use crate::syntax::ast::{Ast, Ident, ParamMode};
+
+// ---------- wywołania ----------
+
+public fn check_call(mut c : Checker, mut a : Analyzer, program : Loader, tree : Ast, callee : ast::ExprId, arguments : [ast::Argument], expected : TypeId?, at : Span) -> ExprId {
+    let callee_at : Span = expr_span(c, tree, callee);
+    let path : ast::Path = match tree.exprs[callee].kind {
+        ast::ExprKind::Path(path) => path.clone(),
+        _ => return expressions::unsupported_expr(a, callee_at, "calls of computed values (closures)"),
+    };
+
+    match expressions::single_name(path) {
+        some(name) => {
+            match check::lookup_local(c, name.name) {
+                some(_) => return expressions::unsupported_expr(a, callee_at, "closures and function values"),
+                none => {}
+            }
+            let shadowed : bool = match analyzer::lookup_in_module(a, c.module, name.name) {
+                some(_) => true,
+                none => false,
+            };
+            if name.name == "print" and not shadowed {
+                return check_print(c, a, program, tree, arguments, at);
+            }
+            if name.name == "some" and not shadowed {
+                return expressions::check_some(c, a, program, tree, arguments, expected, at);
+            }
+            let is_module : bool = match analyzer::module_named(a, name.name) {
+                some(_) => true,
+                none => false,
+            };
+            if not shadowed and not is_module {
+                expressions::report_unknown_value(c, a, name);
+                return error_expr(a, at);
+            }
+        }
+        none => {}
+    }
+
+    let text : str = analyzer::path_text(tree, path);
+    match analyzer::resolve_path(a, expressions::path_idents(path), c.module) {
+        some(Binding::Function(id)) => call_function(c, a, program, tree, id, none, arguments, at),
+        some(Binding::Variant(id, variant)) => check_variant(c, a, program, tree, id, variant, some(arguments.clone()), at),
+        some(Binding::Struct(_)) => {
+            analyzer::report(
+                a,
+                error_at("E0300", callee_at)
+                    .label(f"`{text}` is a struct, not a function")
+                    .suggestion("create it with:", f"{text} \{ field: value \}"),
+            );
+            error_expr(a, at)
+        }
+        some(_) => {
+            analyzer::report(a, error_at("E0300", callee_at).label(f"`{text}` is not a function"));
+            error_expr(a, at)
+        }
+        none => error_expr(a, at),
+    }
+}
+
+// Wywołanie funkcji `id`. `receiver` to wartość przed kropką w `x.metoda(...)` (pierwszy argument).
+public fn call_function(mut c : Checker, mut a : Analyzer, program : Loader, tree : Ast, id : FunctionId, receiver : ExprId?, arguments : [ast::Argument], at : Span) -> ExprId {
+    let parameters : [TypeId] = a.functions[id].parameters.clone();
+    let name : str = a.functions[id].name;
+    let is_variadic : bool = a.functions[id].is_variadic;
+    let is_pure : bool = a.functions[id].is_pure;
+    let names : [str] = a.function_info[id].parameter_names.clone();
+    let defaults : [ast::ExprId?] = a.function_info[id].defaults.clone();
+    let callee_module : usize = a.function_info[id].module;
+
+    check_purity(c, a, name, is_pure, at);
+
+    // Każdy parametr dostaje dokładnie jedną wartość: z receivera, pozycyjnie, po nazwie albo domyślną.
+    let mut slots : [ExprId?] = [];
+    for _ in 0..parameters.len() {
+        slots.push(none);
+    }
+    let mut extra : [ExprId] = []; // dodatkowe argumenty funkcji z `...`
+    let mut next_position : usize = 0;
+    match receiver {
+        some(value) => {
+            slots[0] = some(value);
+            next_position = 1;
+        }
+        none => {}
+    }
+
+    for argument in arguments {
+        match argument.name {
+            some(argument_name) => {
+                let mut position : usize? = none;
+                for index in 0..names.len() {
+                    if names[index] == argument_name.name {
+                        position = some(index);
+                        break;
+                    }
+                }
+                let argument_at : Span = ident_span(c, argument_name);
+                let index : usize = position ?? {
+                    let mut error : Diagnostic = error_at("E0411", argument_at)
+                        .label(f"`{name}` has no parameter `{argument_name.name}`");
+                    match analyzer::most_similar(argument_name.name, names) {
+                        some(similar) => { error = error.suggestion("did you mean", similar); }
+                        none => {}
+                    }
+                    analyzer::report(a, error);
+                    continue;
+                };
+                let taken : bool = match slots[index] {
+                    some(_) => true,
+                    none => false,
+                };
+                if taken {
+                    analyzer::report(a, error_at("E0411", argument_at).label(f"parameter `{argument_name.name}` already has a value"));
+                    continue;
+                }
+                slots[index] = some(check::check_expected(c, a, program, tree, argument.value, parameters[index]));
+            }
+            none => {
+                while next_position < slots.len() and is_filled(slots[next_position]) {
+                    next_position += 1;
+                }
+                if next_position < slots.len() {
+                    slots[next_position] = some(check::check_expected(c, a, program, tree, argument.value, parameters[next_position]));
+                    next_position += 1;
+                } elif is_variadic {
+                    extra.push(check_variadic_argument(c, a, program, tree, argument.value));
+                } else {
+                    analyzer::report(
+                        a,
+                        error_at("E0306", expr_span(c, tree, argument.value))
+                            .label(f"`{name}` takes {parameters.len()} argument(s), this one is extra"),
+                    );
+                }
+            }
+        }
+    }
+
+    // Brakujące argumenty: wartość domyślna albo błąd.
+    let mut values : [ExprId] = [];
+    for position in 0..slots.len() {
+        match slots[position] {
+            some(value) => values.push(value),
+            none => {
+                match defaults[position] {
+                    some(default) => {
+                        // Wartość domyślną sprawdzamy w module funkcji, bez zmiennych wywołującego.
+                        let mut checker : Checker = check::new_checker(a, callee_module, none);
+                        values.push(check::check_expected(checker, a, program, program.modules[callee_module].ast, default, parameters[position]));
+                    }
+                    none => {
+                        analyzer::report(a, error_at("E0306", at).label(f"missing argument for parameter `{names[position]}` of `{name}`"));
+                        values.push(error_expr(a, at));
+                    }
+                }
+            }
+        }
+    }
+    let modes : [ParamMode] = a.functions[id].modes.clone();
+    check_mut_arguments(c, a, values, modes, names);
+    for value in extra {
+        values.push(value);
+    }
+
+    let ty : TypeId = call_type(a, id);
+    add(a, ExprKind::Call(id, values), ty, at)
+}
+
+fn is_filled(slot : ExprId?) -> bool = match slot {
+    some(_) => true,
+    none => false,
+};
+
+// Typ wyniku wywołania: `T` albo `T ! E`.
+public fn call_type(mut a : Analyzer, id : FunctionId) -> TypeId {
+    let returns : TypeId = a.functions[id].returns;
+    match a.functions[id].error {
+        some(error) => types::fallible(a.types, returns, error),
+        none => returns,
+    }
+}
+
+// Argument parametru `mut` musi być miejscem, które wolno zmieniać: zmienną `mut`
+// (albo jej polem czy elementem). Ta sama zmienna nie może trafić do wywołania drugi raz,
+// bo funkcja widziałaby ją jednocześnie jako zmienianą i jako inną wartość.
+fn check_mut_arguments(c : Checker, mut a : Analyzer, values : [ExprId], modes : [ParamMode], names : [str]) -> unit {
+    for position in 0..values.len() {
+        let value : ExprId = values[position];
+        if position >= modes.len() or modes[position] != ParamMode::Mut or type_of(a, value) == types::ERROR {
+            continue;
+        }
+        let value_at : Span = span_of(a, value);
+        let root : LocalId = place_root(a, value) ?? {
+            analyzer::report(
+                a,
+                error_at("E0412", value_at)
+                    .label(f"`mut {names[position]}` needs a variable, not a temporary value")
+                    .help("store the value in a `let mut` variable first and pass that variable"),
+            );
+            continue;
+        };
+        let local_name : str = c.locals[root].name;
+        if not c.locals[root].mutable {
+            analyzer::report(
+                a,
+                error_at("E0412", value_at)
+                    .label(f"`{local_name}` is not `mut`, so it cannot be passed to `mut {names[position]}`")
+                    .suggestion("declare it as mutable:", f"let mut {local_name} : ..."),
+            );
+            continue;
+        }
+        for other_position in 0..values.len() {
+            if other_position == position {
+                continue;
+            }
+            let other_root : LocalId? = place_root(a, values[other_position]);
+            let same : bool = match other_root {
+                some(other) => other == root,
+                none => false,
+            };
+            if same {
+                let other_at : Span = span_of(a, values[other_position]);
+                analyzer::report(
+                    a,
+                    error_at("E0412", other_at)
+                        .label(f"`{local_name}` is used here too")
+                        .secondary(value_at, f"while `mut {names[position]}` may change it here"),
+                );
+                break;
+            }
+        }
+    }
+}
+
+// Argument przekazywany przez `...` (np. do `printf`): typ bierze się z samej wartości.
+fn check_variadic_argument(mut c : Checker, mut a : Analyzer, program : Loader, tree : Ast, value : ast::ExprId) -> ExprId {
+    let checked : ExprId = expressions::check_expr(c, a, program, tree, value, none);
+    let ty : TypeId = type_of(a, checked);
+    let allowed : bool = types::is_numeric(a.types, ty) or ty == types::BOOL or ty == types::CHAR or ty == types::STR or ty == types::ERROR;
+    if not allowed {
+        let name : str = analyzer::type_name(a, ty);
+        let at : Span = span_of(a, checked);
+        analyzer::report(
+            a,
+            error_at("E0303", at)
+                .label(f"`{name}` cannot be passed through `...`")
+                .note("only numbers, `bool`, `char` and `str` can be passed to C functions"),
+        );
+    }
+    checked
+}
+
+// Funkcja `pure` może wywoływać tylko funkcje `pure`.
+fn check_purity(c : Checker, mut a : Analyzer, callee : str, callee_is_pure : bool, at : Span) -> unit {
+    let current : FunctionId = c.function ?? return;
+    if a.functions[current].is_pure and not callee_is_pure {
+        let caller_name : str = a.functions[current].name;
+        let caller_at : Span = a.functions[current].span;
+        analyzer::report(
+            a,
+            error_at("E0406", at)
+                .label(f"`{callee}` is not `pure`")
+                .secondary(caller_at, f"`{caller_name}` is declared `pure` here"),
+        );
+    }
+}
+
+// ---------- print ----------
+
+// `print(wartość)` — wypisuje wartość i znak nowej linii. Zamienia się na wywołanie
+// odpowiedniej funkcji z `std::io` (np. `print_int`).
+fn check_print(mut c : Checker, mut a : Analyzer, program : Loader, tree : Ast, arguments : [ast::Argument], at : Span) -> ExprId {
+    if not a.options.std_available {
+        analyzer::report(
+            a,
+            error_at("E0410", at)
+                .label("`print` needs `std`, which is not available for `.elf`/`.bin`")
+                .help("build a normal executable with `--emit exe`, or return the value from `main`"),
+        );
+        return error_expr(a, at);
+    }
+    if arguments.len() != 1 {
+        analyzer::report(a, error_at("E0306", at).label("`print` takes exactly one value"));
+        return error_expr(a, at);
+    }
+
+    check_purity(c, a, "print", false, at);
+    let value : ExprId = expressions::check_expr(c, a, program, tree, arguments[0].value, none);
+    let ty : TypeId = type_of(a, value);
+    let value_at : Span = span_of(a, value);
+    let mut function : str = "";
+    let mut wanted : TypeId = types::ERROR;
+    match a.types.kinds[ty] {
+        TypeKind::Str => {
+            function = "print_str";
+            wanted = types::STR;
+        }
+        TypeKind::Int(_, signed) => {
+            if signed {
+                function = "print_int";
+                wanted = types::I64;
+            } else {
+                function = "print_uint";
+                wanted = types::U64;
+            }
+        }
+        TypeKind::Float(_) => {
+            function = "print_float";
+            wanted = types::F64;
+        }
+        TypeKind::Bool => {
+            function = "print_bool";
+            wanted = types::BOOL;
+        }
+        TypeKind::Char => {
+            function = "print_char";
+            wanted = types::CHAR;
+        }
+        TypeKind::Error => return error_expr(a, at),
+        _ => {
+            let name : str = analyzer::type_name(a, ty);
+            analyzer::report(
+                a,
+                error_at("E0303", value_at)
+                    .label(f"cannot print `{name}`")
+                    .note("`print` supports numbers, `bool`, `char` and `str`"),
+            );
+            return error_expr(a, at);
+        }
+    }
+
+    let mut found : Binding? = none;
+    match analyzer::module_by_path(a, ["std", "io"]) {
+        some(module) => { found = analyzer::item_of_module(a, module, function); }
+        none => {}
+    }
+    let id : FunctionId = match found {
+        some(Binding::Function(id)) => id,
+        _ => {
+            analyzer::report(a, error_at("E0410", at).label(f"`std::io::{function}` is missing"));
+            return error_expr(a, at);
+        }
+    };
+
+    let mut argument : ExprId = value;
+    if ty != wanted {
+        argument = add(a, ExprKind::Cast(value), wanted, value_at);
+    }
+    add(a, ExprKind::Call(id, [argument]), types::UNIT, at)
+}
+
+// ---------- warianty enumów ----------
+
+// `Shape::Circle(2.0)` albo `Shape::Empty` (`arguments == none` — bez nawiasów).
+public fn check_variant(mut c : Checker, mut a : Analyzer, program : Loader, tree : Ast, id : usize, variant : usize, given : [ast::Argument]?, at : Span) -> ExprId {
+    let enum_name : str = a.enums[id].name;
+    let variant_name : str = a.enums[id].variants[variant].name;
+    let field_types : [TypeId] = a.enums[id].variants[variant].fields.clone();
+    let arguments : [ast::Argument] = match given {
+        some(list) => list.clone(),
+        none => [],
+    };
+
+    if arguments.len() != field_types.len() {
+        let mut expected : str = f"`{enum_name}::{variant_name}` holds {field_types.len()} values";
+        if field_types.len() == 0 {
+            expected = f"`{enum_name}::{variant_name}` holds no values; write it without parentheses";
+        } elif field_types.len() == 1 {
+            expected = f"`{enum_name}::{variant_name}` holds 1 value";
+        }
+        analyzer::report(a, error_at("E0306", at).label(f"{arguments.len()} given").note(expected));
+        return error_expr(a, at);
+    }
+    let mut fields : [ExprId] = [];
+    for index in 0..arguments.len() {
+        match arguments[index].name {
+            some(name) => {
+                analyzer::report(a, error_at("E0411", ident_span(c, name)).label("enum variants take values by position"));
+            }
+            none => {}
+        }
+        fields.push(check::check_expected(c, a, program, tree, arguments[index].value, field_types[index]));
+    }
+    let ty : TypeId = types::enum_type(a.types, id);
+    add(a, ExprKind::Variant(id, variant, fields), ty, at)
+}
+
+// ---------- metody i pola ----------
+
+public fn check_method_call(mut c : Checker, mut a : Analyzer, program : Loader, tree : Ast, receiver : ast::ExprId, method : Ident, arguments : [ast::Argument], at : Span) -> ExprId {
+    let checked : ExprId = expressions::check_expr(c, a, program, tree, receiver, none);
+    let ty : TypeId = type_of(a, checked);
+    let method_at : Span = ident_span(c, method);
+
+    if ty == types::STR and method.name == "len" and arguments.len() == 0 {
+        return add(a, ExprKind::StrLen(checked), types::USIZE, at);
+    }
+    match a.types.kinds[ty] {
+        TypeKind::Array(_, length) => {
+            if method.name == "len" and arguments.len() == 0 {
+                return add(a, ExprKind::Int(length as u128), types::USIZE, at);
+            }
+        }
+        TypeKind::List(element) => return check_list_method(c, a, program, tree, checked, element, method, arguments, at),
+        _ => {}
+    }
+
+    // `.clone()` jest wbudowane dla każdego typu, chyba że typ ma własną metodę `clone`.
+    let methods : NameTable? = analyzer::methods_of(a, ty);
+    let has_own_clone : bool = match methods {
+        some(table) => is_binding(analyzer::lookup(table, "clone")),
+        none => false,
+    };
+    if method.name == "clone" and arguments.len() == 0 and not has_own_clone {
+        return add(a, ExprKind::Clone(checked), ty, at);
+    }
+
+    match a.types.kinds[ty] {
+        TypeKind::Struct(_) => {}
+        TypeKind::Enum(_) => {}
+        TypeKind::Error => return error_expr(a, at),
+        _ => {
+            let name : str = analyzer::type_name(a, ty);
+            analyzer::report(a, error_at("E0308", method_at).label(f"`{name}` has no method `{method.name}`"));
+            return error_expr(a, at);
+        }
+    }
+
+    let table : NameTable = methods ?? NameTable::new();
+    let function : FunctionId = match analyzer::lookup(table, method.name) {
+        some(Binding::Function(function)) => function,
+        _ => {
+            let type_text : str = analyzer::type_name(a, ty);
+            let mut error : Diagnostic = error_at("E0308", method_at).label(f"`{type_text}` has no method `{method.name}`");
+            match analyzer::most_similar(method.name, table.names) {
+                some(similar) => { error = error.suggestion("did you mean", similar); }
+                none => {}
+            }
+            analyzer::report(a, error);
+            return error_expr(a, at);
+        }
+    };
+    if not a.function_info[function].takes_self {
+        let type_text : str = analyzer::type_name(a, ty);
+        analyzer::report(
+            a,
+            error_at("E0308", method_at)
+                .label(f"`{method.name}` does not take `self`")
+                .suggestion("call it on the type:", f"{type_text}::{method.name}(...)"),
+        );
+        return error_expr(a, at);
+    }
+    call_function(c, a, program, tree, function, some(checked), arguments, at)
+}
+
+fn is_binding(binding : Binding?) -> bool = match binding {
+    some(_) => true,
+    none => false,
+};
+
+// Metody listy `[T]`: `len()`, `push(x)`, `pop()`, `clone()`.
+fn check_list_method(mut c : Checker, mut a : Analyzer, program : Loader, tree : Ast, list : ExprId, element : TypeId, method : Ident, arguments : [ast::Argument], at : Span) -> ExprId {
+    let expected_arguments : usize = if method.name == "push" { 1 } else { 0 };
+    let known : bool = method.name == "len" or method.name == "push" or method.name == "pop" or method.name == "clone";
+    if not known {
+        analyzer::report(
+            a,
+            error_at("E0308", ident_span(c, method))
+                .label(f"lists have no method `{method.name}`")
+                .note("list methods: `len()`, `push(x)`, `pop()`, `clone()`"),
+        );
+        return error_expr(a, at);
+    }
+    if arguments.len() != expected_arguments {
+        analyzer::report(a, error_at("E0306", at).label(f"`{method.name}` takes {expected_arguments} argument(s), found {arguments.len()}"));
+        return error_expr(a, at);
+    }
+
+    let list_type : TypeId = type_of(a, list);
+    if method.name == "len" {
+        return add(a, ExprKind::ListLen(list), types::USIZE, at);
+    }
+    if method.name == "clone" {
+        return add(a, ExprKind::Clone(list), list_type, at);
+    }
+    if method.name == "push" {
+        require_mutable_place(c, a, list, "push");
+        let value : ExprId = check::check_expected(c, a, program, tree, arguments[0].value, element);
+        return add(a, ExprKind::ListPush(list, value), types::UNIT, at);
+    }
+    require_mutable_place(c, a, list, "pop");
+    let ty : TypeId = types::optional(a.types, element);
+    add(a, ExprKind::ListPop(list), ty, at)
+}
+
+// `lista.push(x)` zmienia listę, więc lista musi być zmienną `mut` (albo jej polem...).
+fn require_mutable_place(c : Checker, mut a : Analyzer, value : ExprId, method : str) -> unit {
+    if type_of(a, value) == types::ERROR {
+        return;
+    }
+    let at : Span = span_of(a, value);
+    let root : LocalId = place_root(a, value) ?? {
+        analyzer::report(
+            a,
+            error_at("E0412", at)
+                .label(f"`{method}` changes the list, but this is a temporary value")
+                .help("store the list in a `let mut` variable first"),
+        );
+        return;
+    };
+    if not c.locals[root].mutable {
+        let name : str = c.locals[root].name;
+        analyzer::report(
+            a,
+            error_at("E0412", at)
+                .label(f"`{method}` changes `{name}`, but it is not `mut`")
+                .suggestion("declare it as mutable:", f"let mut {name} : ..."),
+        );
+    }
+}
+
+public fn check_field(mut c : Checker, mut a : Analyzer, program : Loader, tree : Ast, object : ast::ExprId, field : Ident, at : Span) -> ExprId {
+    let checked : ExprId = expressions::check_expr(c, a, program, tree, object, none);
+    let ty : TypeId = type_of(a, checked);
+    match a.types.kinds[ty] {
+        TypeKind::Struct(id) => {
+            let found : FieldIndex = field_index(c, a, id, field) ?? return error_expr(a, at);
+            add(a, ExprKind::Field(checked, found.index), found.ty, at)
+        }
+        TypeKind::Error => error_expr(a, at),
+        _ => {
+            let name : str = analyzer::type_name(a, ty);
+            analyzer::report(a, error_at("E0307", ident_span(c, field)).label(f"`{name}` has no fields"));
+            error_expr(a, at)
+        }
+    }
+}
+
+public struct FieldIndex {
+    public index : usize,
+    public ty    : TypeId,
+}
+
+// Indeks i typ pola; zgłasza błąd, gdy pola nie ma albo jest prywatne.
+public fn field_index(c : Checker, mut a : Analyzer, id : usize, field : Ident) -> FieldIndex? {
+    let at : Span = ident_span(c, field);
+    let mut found : usize? = none;
+    let mut names : [str] = [];
+    for index in 0..a.structs[id].fields.len() {
+        names.push(a.structs[id].fields[index].name);
+        if a.structs[id].fields[index].name == field.name {
+            match found {
+                none => { found = some(index); }
+                some(_) => {}
+            }
+        }
+    }
+    let index : usize = found ?? {
+        let struct_name : str = a.structs[id].name;
+        let mut error : Diagnostic = error_at("E0307", at).label(f"`{struct_name}` has no field `{field.name}`");
+        match analyzer::most_similar(field.name, names) {
+            some(similar) => { error = error.suggestion("did you mean", similar); }
+            none => {}
+        }
+        let mut available : str = "";
+        for position in 0..names.len() {
+            if position > 0 {
+                available = f"{available}, ";
+            }
+            available = f"{available}{names[position]}";
+        }
+        error = error.note(f"available fields: {available}");
+        analyzer::report(a, error);
+        return none;
+    };
+
+    let mut is_public : bool = false;
+    if index < a.struct_info[id].ast.fields.len() {
+        is_public = a.struct_info[id].ast.fields[index].is_public;
+    }
+    if a.struct_info[id].module != c.module and not is_public {
+        let struct_name : str = a.structs[id].name;
+        analyzer::report(
+            a,
+            error_at("E0205", at)
+                .label(f"field `{field.name}` of `{struct_name}` is private")
+                .help("mark the field `public` in the struct definition"),
+        );
+    }
+    some(FieldIndex { index, ty: a.structs[id].fields[index].ty })
+}
+
+// ---------- struktury ----------
+
+public fn check_struct_literal(mut c : Checker, mut a : Analyzer, program : Loader, tree : Ast, path : ast::Path, fields : [ast::FieldInit], base : ast::ExprId?, at : Span) -> ExprId {
+    let mut found : usize? = none;
+    let is_self : bool = match expressions::single_name(path) {
+        some(name) => name.name == "Self",
+        none => false,
+    };
+    if is_self {
+        match c.self_type {
+            some(ty) => {
+                match a.types.kinds[ty] {
+                    TypeKind::Struct(id) => { found = some(id); }
+                    _ => {}
+                }
+            }
+            none => {}
+        }
+    } else {
+        let text : str = analyzer::path_text(tree, path);
+        match analyzer::resolve_path(a, expressions::path_idents(path), c.module) {
+            some(Binding::Struct(id)) => { found = some(id); }
+            some(_) => {
+                let path_at : Span = check::span(c, path.start, path.end);
+                analyzer::report(a, error_at("E0300", path_at).label(f"`{text}` is not a struct"));
+            }
+            none => {}
+        }
+    }
+    let id : usize = found ?? return error_expr(a, at);
+
+    let field_count : usize = a.structs[id].fields.len();
+    let mut values : [ExprId?] = [];
+    for _ in 0..field_count {
+        values.push(none);
+    }
+    for field in fields {
+        let target : FieldIndex = field_index(c, a, id, field.name) ?? continue;
+        if is_filled(values[target.index]) {
+            analyzer::report(a, error_at("E0204", ident_span(c, field.name)).label(f"field `{field.name.name}` is given twice"));
+            continue;
+        }
+        match field.value {
+            some(value) => { values[target.index] = some(check::check_expected(c, a, program, tree, value, target.ty)); }
+            none => {
+                // Skrót `Point { x }` znaczy `Point { x: x }`.
+                values[target.index] = some(check_shorthand(c, a, program, tree, field.name, target.ty));
+            }
+        }
+    }
+
+    let struct_type : TypeId = types::struct_type(a.types, id);
+
+    // `..base` — brakujące pola kopiujemy z innej wartości (obliczonej raz).
+    match base {
+        some(base_expr) => {
+            let base_value : ExprId = check::check_expected(c, a, program, tree, base_expr, struct_type);
+            // Pola bazy są przenoszone do nowej struktury po kolei, więc sama baza nie jest zwalniana.
+            let temporary : LocalId = check::declare_with_ownership(c, a, "_base", struct_type, false, Ownership::Temporary);
+            let mut all : [ExprId] = [];
+            for index in 0..field_count {
+                match values[index] {
+                    some(value) => all.push(value),
+                    none => {
+                        let field_type : TypeId = a.structs[id].fields[index].ty;
+                        let object : ExprId = add(a, ExprKind::Local(temporary), struct_type, at);
+                        all.push(add(a, ExprKind::Field(object, index), field_type, at));
+                    }
+                }
+            }
+            let literal : ExprId = add(a, ExprKind::Struct(id, all), struct_type, at);
+            let block : BlockId = hir::add_block(a.hir, Block {
+                statements: [Stmt::Let(temporary, base_value)],
+                tail: some(literal),
+                ty: struct_type,
+                drops: [],
+            });
+            return add(a, ExprKind::Block(block), struct_type, at);
+        }
+        none => {}
+    }
+
+    let mut missing : str = "";
+    let mut values_given : [ExprId] = [];
+    for index in 0..field_count {
+        match values[index] {
+            some(value) => values_given.push(value),
+            none => {
+                if missing.len() > 0 {
+                    missing = f"{missing}, ";
+                }
+                missing = f"{missing}`{a.structs[id].fields[index].name}`";
+            }
+        }
+    }
+    if missing.len() > 0 {
+        analyzer::report(
+            a,
+            error_at("E0309", at)
+                .label(f"missing {missing}")
+                .help("give every field a value, or copy the rest with `..other`"),
+        );
+        return error_expr(a, at);
+    }
+    add(a, ExprKind::Struct(id, values_given), struct_type, at)
+}
+
+// `Point { x }` — wartość pola to nazwa `x` (zwykle zmienna), jak ścieżka z jednym członem.
+fn check_shorthand(mut c : Checker, mut a : Analyzer, program : Loader, tree : Ast, name : Ident, ty : TypeId) -> ExprId {
+    let at : Span = ident_span(c, name);
+    let end : usize = name.start + name.name.len();
+    let path : ast::Path = ast::Path { segments: [ast::PathSegment { name, generics: [] }], start: name.start, end };
+    let value : ExprId = expressions::check_path(c, a, program, tree, path, some(ty), at);
+    check::require_type(a, value, ty)
+}
+
+// ---------- tablice ----------
+
+public fn check_array(mut c : Checker, mut a : Analyzer, program : Loader, tree : Ast, elements : [ast::ExprId], expected : TypeId?, at : Span) -> ExprId {
+    // Gdy otoczenie oczekuje listy (`let l : [i32] = [1, 2]`), te same nawiasy tworzą listę.
+    match expected {
+        some(ty) => {
+            match a.types.kinds[ty] {
+                TypeKind::List(element) => {
+                    let mut values : [ExprId] = [];
+                    for value in elements {
+                        values.push(check::check_expected(c, a, program, tree, value, element));
+                    }
+                    return add(a, ExprKind::List(values), ty, at);
+                }
+                _ => {}
+            }
+        }
+        none => {}
+    }
+    let mut element_type : TypeId? = none;
+    match expected {
+        some(ty) => {
+            match a.types.kinds[ty] {
+                TypeKind::Array(element, _) => { element_type = some(element); }
+                _ => {}
+            }
+        }
+        none => {}
+    }
+    let mut values : [ExprId] = [];
+    for element in elements {
+        match element_type {
+            some(ty) => values.push(check::check_expected(c, a, program, tree, element, ty)),
+            none => {
+                let value : ExprId = expressions::check_expr(c, a, program, tree, element, none);
+                element_type = some(type_of(a, value));
+                values.push(value);
+            }
+        }
+    }
+    let element : TypeId = element_type ?? {
+        analyzer::report(
+            a,
+            error_at("E0300", at)
+                .label("the type of an empty array is unknown")
+                .help("write the type: `let a : [i32; 0] = [];`"),
+        );
+        return error_expr(a, at);
+    };
+    let ty : TypeId = types::array(a.types, element, values.len() as u64);
+    add(a, ExprKind::Array(values), ty, at)
+}
+
+public fn check_array_repeat(mut c : Checker, mut a : Analyzer, program : Loader, tree : Ast, value : ast::ExprId, count : ast::ExprId, expected : TypeId?, at : Span) -> ExprId {
+    let length : u128 = match tree.exprs[count].kind {
+        ast::ExprKind::Int(length) => length,
+        _ => return expressions::unsupported_expr(a, expr_span(c, tree, count), "array lengths other than integer literals"),
+    };
+    let mut element : TypeId? = none;
+    match expected {
+        some(ty) => {
+            match a.types.kinds[ty] {
+                TypeKind::Array(inner, _) => { element = some(inner); }
+                _ => {}
+            }
+        }
+        none => {}
+    }
+    let checked : ExprId = match element {
+        some(inner) => check::check_expected(c, a, program, tree, value, inner),
+        none => expressions::check_expr(c, a, program, tree, value, none),
+    };
+    let value_type : TypeId = type_of(a, checked);
+    let ty : TypeId = types::array(a.types, value_type, length as u64);
+    add(a, ExprKind::ArrayRepeat(checked, length as u64), ty, at)
+}
+
+public fn check_index(mut c : Checker, mut a : Analyzer, program : Loader, tree : Ast, object : ast::ExprId, index : ast::ExprId, at : Span) -> ExprId {
+    let array : ExprId = expressions::check_expr(c, a, program, tree, object, none);
+    match tree.exprs[index].kind {
+        ast::ExprKind::Range(start, end, inclusive) => {
+            return check_slice(c, a, program, tree, array, start, end, inclusive, expr_span(c, tree, index), at);
+        }
+        _ => {}
+    }
+    let checked_index : ExprId = expressions::check_expr(c, a, program, tree, index, some(types::USIZE));
+    let index_type : TypeId = type_of(a, checked_index);
+    if not types::is_int(a.types, index_type) and index_type != types::ERROR {
+        let name : str = analyzer::type_name(a, index_type);
+        let index_at : Span = span_of(a, checked_index);
+        analyzer::report(a, error_at("E0300", index_at).label(f"expected an integer index, found `{name}`"));
+    }
+    let array_type : TypeId = type_of(a, array);
+    match types::element_of(a.types, array_type) {
+        some(element) => return add(a, ExprKind::Index(array, checked_index), element, at),
+        none => {}
+    }
+    if array_type == types::STR {
+        return add(a, ExprKind::StrByte(array, checked_index), types::U8, at);
+    }
+    if array_type == types::ERROR {
+        return error_expr(a, at);
+    }
+    let name : str = analyzer::type_name(a, array_type);
+    let array_at : Span = span_of(a, array);
+    analyzer::report(a, error_at("E0303", array_at).label(f"`{name}` cannot be indexed"));
+    error_expr(a, at)
+}
+
+// `napis[start..end]`.
+fn check_slice(mut c : Checker, mut a : Analyzer, program : Loader, tree : Ast, text : ExprId, start : ast::ExprId, end : ast::ExprId, inclusive : bool, range_at : Span, at : Span) -> ExprId {
+    let text_type : TypeId = type_of(a, text);
+    if text_type != types::STR {
+        if text_type != types::ERROR {
+            let name : str = analyzer::type_name(a, text_type);
+            analyzer::report(a, error_at("E0409", range_at).label(f"slices of `{name}` are not supported yet; only `str` can be sliced"));
+        }
+        return error_expr(a, at);
+    }
+    let checked_start : ExprId = check::check_expected(c, a, program, tree, start, types::USIZE);
+    let checked_end : ExprId = check::check_expected(c, a, program, tree, end, types::USIZE);
+    add(a, ExprKind::StrSlice(text, checked_start, checked_end, inclusive), types::STR, at)
+}
+
+// Zmienna, w której leży miejsce `x`, `x.pole` albo `x[i]` (dla innych wyrażeń `none`).
+public fn place_root(a : Analyzer, expr : ExprId) -> LocalId? = match a.hir.exprs[expr].kind {
+    ExprKind::Local(local) => some(local),
+    ExprKind::Field(object, _) => place_root(a, object),
+    ExprKind::Index(array, _) => place_root(a, array),
+    _ => none,
+};

@@ -1,0 +1,44 @@
+// Pierwszy program w xore.
+use import core::math;
+
+struct Point {
+    x : f64,
+    y : f64,
+}
+
+impl Point {
+    public fn length(self) -> f64 = math::sqrt(self.x * self.x + self.y * self.y);
+}
+
+fn fib
+    | (0)       -> u64 = 0;
+    | (1)       -> u64 = 1;
+    | (n : u64) -> u64 = fib(n - 1) + fib(n - 2);
+
+fn divide(a : f64, b : f64) -> f64 ! str {
+    if b == 0.0 { fail "division by zero"; }
+    a / b
+}
+
+fn main() -> unit ! str {
+    print("Witaj w xore!");
+    print(0.1 + 0.2);
+    print(math::sqrt(2.0));
+    print(math::PI);
+
+    let p : Point = Point { x: 3.0, y: 4.0 };
+    print(p.length());
+
+    for i in 0..10 {
+        print(fib(i as u64));
+    }
+
+    let ok : f64 = divide(10.0, 4.0)?;
+    print(ok);
+    let fallback : f64 = divide(1.0, 0.0) catch -1.0;
+    print(fallback);
+    print('ż');
+    print(2 ** 10);
+    divide(1.0, 0.0)?;
+    print("not reached");
+}

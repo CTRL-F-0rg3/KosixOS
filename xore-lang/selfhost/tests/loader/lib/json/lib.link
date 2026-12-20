@@ -1,0 +1,4 @@
+# biblioteka C, z której korzysta json
+-lm
+
+   -lc   

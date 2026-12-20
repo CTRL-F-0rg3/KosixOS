@@ -1,0 +1,2 @@
+public fn area(c : Circle) -> f64;
+public fn perimeter(c : Circle) -> f64;

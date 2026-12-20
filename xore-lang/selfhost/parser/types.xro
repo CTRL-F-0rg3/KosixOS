@@ -1,0 +1,182 @@
+// Typy (`i32`, `[T; 3]`, `(A, B)`, `fn(A) -> B`, `T?`), ścieżki i parametry generyczne.
+// Odpowiednik crates/xore_parser/src/types.rs.
+
+use crate::lexer::token::{Keyword, TokenKind};
+use crate::parser::expressions;
+use crate::parser::parser;
+use crate::parser::parser::{Parser, Reported};
+use crate::syntax::ast::{ExprId, GenericParam, Ident, Path, PathSegment, TypeId, TypeKind};
+
+public fn parse_type(mut p : Parser) -> TypeId ! Reported {
+    let begin : usize = parser::start(p);
+
+    let mut ty : TypeId = match parser::kind(p) {
+        TokenKind::LBracket => parse_array_type(p)?,
+        TokenKind::LParen => {
+            let open : usize = parser::bump(p).start;
+            let elements : [TypeId] = parse_type_list(p, TokenKind::RParen, open)?;
+            // `(T)` to po prostu `T` w nawiasie, a nie krotka.
+            if elements.len() == 1 {
+                elements[0]
+            } else {
+                add_type(p, TypeKind::Tuple(elements), begin)
+            }
+        }
+        TokenKind::Keyword(Keyword::Fn) => {
+            parser::bump(p);
+            let open : usize = parser::expect(p, TokenKind::LParen)?;
+            let parameters : [TypeId] = parse_type_list(p, TokenKind::RParen, open)?;
+            parser::expect_arrow(p)?;
+            let returns : TypeId = parse_type(p)?;
+            add_type(p, TypeKind::Function(parameters, returns), begin)
+        }
+        _ => {
+            if not at_path_start(p) {
+                fail parser::unexpected(p, "a type");
+            }
+            let path : Path = parse_type_path(p)?;
+            add_type(p, TypeKind::Path(path), begin)
+        }
+    };
+
+    // `T?` — typ opcjonalny (można zagnieżdżać: `T??`).
+    while parser::eat(p, TokenKind::Question) {
+        ty = add_type(p, TypeKind::Optional(ty), begin);
+    }
+    ty
+}
+
+// Typy oddzielone przecinkami aż do `close` (otwierający nawias jest już pobrany).
+fn parse_type_list(mut p : Parser, close : TokenKind, open : usize) -> [TypeId] ! Reported {
+    let saved : bool = p.struct_literals;
+    p.struct_literals = true;
+    let mut types : [TypeId] = [];
+    while not parser::at(p, close) and not parser::at_eof(p) {
+        types.push(parse_type(p)?);
+        if not parser::eat(p, TokenKind::Comma) {
+            break;
+        }
+    }
+    parser::expect_closing(p, close, open)?;
+    p.struct_literals = saved;
+    types
+}
+
+// `[T; N]` albo `[T]`.
+fn parse_array_type(mut p : Parser) -> TypeId ! Reported {
+    let open : usize = parser::expect(p, TokenKind::LBracket)?;
+    let element : TypeId = parse_type(p)?;
+    let mut size : ExprId? = none;
+    if parser::eat(p, TokenKind::Semicolon) {
+        size = some(expressions::parse_expr(p)?);
+    }
+    parser::expect_closing(p, TokenKind::RBracket, open)?;
+    add_type(p, TypeKind::Array(element, size), open)
+}
+
+fn add_type(mut p : Parser, own kind : TypeKind, begin : usize) -> TypeId {
+    let end : usize = parser::previous_end(p);
+    p.ast.add_type(kind, begin, end)
+}
+
+// Ścieżka typu: `Map<str, i32>`, `crate::models::User`, `Self`.
+public fn parse_type_path(mut p : Parser) -> Path ! Reported {
+    let begin : usize = parser::start(p);
+    let mut segments : [PathSegment] = [];
+    while true {
+        let name : Ident = parse_path_segment_name(p)?;
+        let mut generics : [TypeId] = [];
+        if parser::at(p, TokenKind::Lt) {
+            generics = parse_generic_arguments(p)?;
+        }
+        segments.push(PathSegment { name, generics });
+        if not parser::eat(p, TokenKind::ColonColon) {
+            break;
+        }
+    }
+    let end : usize = parser::previous_end(p);
+    Path { segments, start: begin, end }
+}
+
+// Ścieżka bez generyków, np. `Shape::Circle` we wzorcach albo `Ord` w ograniczeniach.
+public fn parse_simple_path(mut p : Parser) -> Path ! Reported {
+    let begin : usize = parser::start(p);
+    let mut segments : [PathSegment] = [];
+    while true {
+        let name : Ident = parse_path_segment_name(p)?;
+        segments.push(PathSegment { name, generics: [] });
+        if not parser::eat(p, TokenKind::ColonColon) {
+            break;
+        }
+    }
+    let end : usize = parser::previous_end(p);
+    Path { segments, start: begin, end }
+}
+
+// Czy bieżący token może zaczynać ścieżkę?
+public fn at_path_start(p : Parser) -> bool {
+    match parser::kind(p) {
+        TokenKind::Ident(_) => true,
+        TokenKind::Keyword(Keyword::SelfType) | TokenKind::Keyword(Keyword::SelfValue) | TokenKind::Keyword(Keyword::Crate) => true,
+        _ => false,
+    }
+}
+
+// Jeden segment ścieżki: nazwa albo `Self`, `self`, `crate`.
+public fn parse_path_segment_name(mut p : Parser) -> Ident ! Reported {
+    let name : str = match parser::kind(p) {
+        TokenKind::Ident(name) => name,
+        TokenKind::Keyword(Keyword::SelfType) => "Self",
+        TokenKind::Keyword(Keyword::SelfValue) => "self",
+        TokenKind::Keyword(Keyword::Crate) => "crate",
+        _ => fail parser::unexpected(p, "a name"),
+    };
+    let at : usize = parser::bump(p).start;
+    Ident { name, start: at }
+}
+
+// Argumenty generyczne: `<str, i32>`.
+public fn parse_generic_arguments(mut p : Parser) -> [TypeId] ! Reported {
+    let open : usize = parser::expect(p, TokenKind::Lt)?;
+    let mut arguments : [TypeId] = [];
+    while not parser::at_closing_angle(p) and not parser::at_eof(p) {
+        arguments.push(parse_type(p)?);
+        if not parser::eat(p, TokenKind::Comma) {
+            break;
+        }
+    }
+    parser::expect_closing_angle(p, open)?;
+    arguments
+}
+
+// Parametry generyczne w deklaracji: `<T>`, `<A, B : Ord>`. Bez `<` zwraca pustą listę.
+public fn parse_generic_params(mut p : Parser) -> [GenericParam] ! Reported {
+    let mut params : [GenericParam] = [];
+    if not parser::at(p, TokenKind::Lt) {
+        return params;
+    }
+    let open : usize = parser::bump(p).start;
+    while not parser::at_closing_angle(p) and not parser::at_eof(p) {
+        let name : Ident = parser::expect_ident(p, "a generic parameter name")?;
+        let mut bounds : [Path] = [];
+        if parser::eat(p, TokenKind::Colon) {
+            bounds = parse_bounds(p)?;
+        }
+        params.push(GenericParam { name, bounds });
+        if not parser::eat(p, TokenKind::Comma) {
+            break;
+        }
+    }
+    parser::expect_closing_angle(p, open)?;
+    params
+}
+
+// Ograniczenia typu: `Ord + Eq`.
+public fn parse_bounds(mut p : Parser) -> [Path] ! Reported {
+    let mut bounds : [Path] = [];
+    bounds.push(parse_type_path(p)?);
+    while parser::eat(p, TokenKind::Plus) {
+        bounds.push(parse_type_path(p)?);
+    }
+    bounds
+}

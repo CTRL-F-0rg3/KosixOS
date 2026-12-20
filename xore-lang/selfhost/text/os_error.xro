@@ -1,0 +1,26 @@
+// Opis ostatniego błędu systemu (`errno`) tak, jak pokazuje go Rust (`std::io::Error`):
+//     "No such file or directory (os error 2)"
+// Trzeba go odczytać zaraz po funkcji, która się nie udała — kolejne wywołania C mogą go zmienić.
+
+extern fn __errno_location() -> usize;
+extern fn strerror(code : i32) -> str;
+extern fn xore_pointer_text(pointer : usize) -> str;
+
+public fn last() -> str {
+    let code : i32 = errno();
+    let message : str = strerror(code);
+    f"{message} (os error {code})"
+}
+
+// `errno` to `int` w pamięci wątku. xore nie ma wskaźników: bajt pod adresem `p` to pierwszy
+// znak napisu zaczynającego się w `p` (pusty napis — bajt zero). Liczba jest little-endian.
+fn errno() -> i32 {
+    let address : usize = __errno_location();
+    let mut value : u32 = 0;
+    for index in 0..4 as usize {
+        let text : str = xore_pointer_text(address + index);
+        let byte : u32 = if text.len() == 0 { 0 } else { text[0] as u32 };
+        value = value | (byte << (8 * index as u32));
+    }
+    value as i32
+}

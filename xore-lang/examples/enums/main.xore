@@ -1,0 +1,71 @@
+// Enumy: warianty z danymi, dopasowanie, metody.
+
+enum Shape {
+    Circle(f64),
+    Rect(f64, f64),
+    Empty,
+}
+
+impl Shape {
+    public fn area(self) -> f64 {
+        match self {
+            Shape::Circle(r) => 3.14159 * r * r,
+            Shape::Rect(w, h) => w * h,
+            Shape::Empty => 0.0,
+        }
+    }
+}
+
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+struct Pixel {
+    color : Color,
+    shape : Shape,
+}
+
+fn describe(c : Color) -> str = match c {
+    Color::Red => "red",
+    Color::Green => "green",
+    Color::Blue => "blue",
+};
+
+enum Token {
+    Number(i64),
+    Plus,
+    Minus,
+    End,
+}
+
+fn evaluate(tokens : [Token; 6]) -> i64 {
+    let mut total : i64 = 0;
+    let mut sign : i64 = 1;
+    for token in tokens {
+        match token {
+            Token::Number(0) => print("zero!"),
+            Token::Number(n) => { total += sign * n; }
+            Token::Plus => { sign = 1; }
+            Token::Minus => { sign = -1; }
+            Token::End => break,
+        }
+    }
+    total
+}
+
+fn main() -> unit {
+    print(Shape::Circle(1.0).area());
+    print(Shape::Rect(2.0, 3.5).area());
+    print(Shape::Empty.area());
+
+    let pixel : Pixel = Pixel { color: Color::Green, shape: Shape::Rect(1.0, 1.0) };
+    print(describe(pixel.color));
+    print(pixel.color == Color::Green);
+    print(pixel.color != Color::Blue);
+    print(pixel.shape.area());
+
+    let program : [Token; 6] = [Token::Number(40), Token::Plus, Token::Number(5), Token::Minus, Token::Number(3), Token::End];
+    print(evaluate(program));
+}

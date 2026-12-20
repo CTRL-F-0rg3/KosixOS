@@ -1,0 +1,8 @@
+[package]
+name = "xore_ast"
+description = "Drzewo składni (AST)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+xore_span.workspace = true

@@ -1,0 +1,38 @@
+// Błędy typów: niezgodne typy, operatory, rzutowania, literały, adnotacje.
+
+struct Pair { left : i32, right : i32 }
+
+fn add(a : i32, b : i32) -> i32 = a + b;
+
+fn wrong_return() -> bool = 5;
+
+fn main() -> unit {
+    let a : i32 = "text";
+    let b : u8 = 300;
+    let c : i8 = -129;
+    let d : bool = 1 + true;
+    let e : f64 = 1.5 + 2;
+    let f : str = "a" - "b";
+    let g : char = 'x' as str;
+    let h : i32 = 2.5;
+    let i : u64 = -1;
+    let j : bool = not 5;
+    let k : i32 = -true;
+    let l : i32 = if true { 1 } else { "two" };
+    let m : [i32; 2] = [1, 2, 3];
+    let n : Pair = Pair { left: 1, right: true };
+    let o : i32 = n.middle;
+    let p : i32 = add(1, 2, 3);
+    let q : i32 = add(1);
+    let r : i32 = n.left.len();
+    let s : Pair = Pair { left: 1 };
+    if 5 { print("x"); }
+    while "yes" {}
+    let t : [str] = [1, 2];
+    let u : i32? = "maybe";
+    let v : i32 = u ?? "zero";
+    let w : u32 = 1 << 40;
+    let x : i32 = 10 / 0.5;
+    let y : f32 = 1.0 as f32 + 2.0 as f64;
+    let z : bool = [1, 2] == [1, 2];
+}

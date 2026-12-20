@@ -1,0 +1,121 @@
+// Ścieżki plików jako napisy, z tymi samymi zasadami co `std::path::Path` w Rust
+// (żeby loader dawał te same ścieżki co kompilator w Rust, także w komunikatach o błędach).
+//
+//     join("src", "main.xro")        → "src/main.xro"
+//     join("", "main.xro")           → "main.xro"
+//     join("src", "/abs/x.xro")      → "/abs/x.xro"
+//     parent("src/main.xro")         → "src"
+//     parent("main.xro")             → ""
+//     file_stem("src/main.xro")      → "main"
+//     with_extension("src/main", "xro") → "src/main.xro"
+
+// Dokleja `relative` do `base`. Ścieżka bezwzględna zastępuje `base`, jak w Rust.
+public fn join(base : str, relative : str) -> str {
+    if relative.len() > 0 and relative[0] == '/' as u8 {
+        return relative;
+    }
+    if base.len() == 0 {
+        return relative;
+    }
+    if base[base.len() - 1] == '/' as u8 {
+        return f"{base}{relative}";
+    }
+    f"{base}/{relative}"
+}
+
+// Doklejanie kolejnych członów: `["utils", "math"]` → `"utils/math"`.
+public fn join_all(base : str, parts : [str]) -> str {
+    let mut result : str = base;
+    for part in parts {
+        result = join(result, part);
+    }
+    result
+}
+
+// Katalog, w którym leży plik: wszystko przed ostatnim `/`.
+// `"/plik"` → `"/"`, `"plik"` → `""`.
+public fn parent(path : str) -> str {
+    let end : usize = without_trailing_slashes(path);
+    let mut index : usize = end;
+    while index > 0 {
+        if path[index - 1] == '/' as u8 {
+            // Kilka `/` z rzędu to jeden separator.
+            let mut cut : usize = index - 1;
+            while cut > 0 and path[cut - 1] == '/' as u8 {
+                cut -= 1;
+            }
+            if cut == 0 {
+                return "/";
+            }
+            return path[0..cut];
+        }
+        index -= 1;
+    }
+    ""
+}
+
+// Ostatni człon ścieżki: `"src/main.xro"` → `"main.xro"`.
+public fn file_name(path : str) -> str {
+    let end : usize = without_trailing_slashes(path);
+    let mut index : usize = end;
+    while index > 0 {
+        if path[index - 1] == '/' as u8 {
+            return path[index..end];
+        }
+        index -= 1;
+    }
+    path[0..end]
+}
+
+// Nazwa pliku bez rozszerzenia: `"lib/math.xrh"` → `"math"`, `".ukryty"` → `".ukryty"`.
+public fn file_stem(path : str) -> str {
+    let name : str = file_name(path);
+    let dot : usize = extension_dot(name);
+    if dot == 0 {
+        return name;
+    }
+    name[0..dot]
+}
+
+// Rozszerzenie bez kropki (`"main.xore"` → `"xore"`); pusty napis, gdy go nie ma.
+public fn extension(path : str) -> str {
+    let name : str = file_name(path);
+    let dot : usize = extension_dot(name);
+    if dot == 0 {
+        return "";
+    }
+    name[dot + 1..name.len()]
+}
+
+// Zamienia (albo dopisuje) rozszerzenie ostatniego członu.
+public fn with_extension(path : str, new_extension : str) -> str {
+    let name : str = file_name(path);
+    let stem : str = file_stem(path);
+    let directory_part : str = path[0..path.len() - name.len()];
+    f"{directory_part}{stem}.{new_extension}"
+}
+
+// Gdzie w nazwie pliku jest kropka rozszerzenia; 0, gdy rozszerzenia nie ma.
+// Kropka na początku (`.ukryty`) i nazwa `..` nie oznaczają rozszerzenia.
+fn extension_dot(name : str) -> usize {
+    if name == ".." {
+        return 0;
+    }
+    let mut index : usize = name.len();
+    while index > 1 {
+        index -= 1;
+        if name[index] == '.' as u8 {
+            return index;
+        }
+    }
+    0
+}
+
+// Długość ścieżki bez końcowych `/` (ale `"/"` zostaje sobą).
+fn without_trailing_slashes(path : str) -> usize {
+    let mut end : usize = path.len();
+    while end > 1 and path[end - 1] == '/' as u8 {
+        end -= 1;
+    }
+    end
+}

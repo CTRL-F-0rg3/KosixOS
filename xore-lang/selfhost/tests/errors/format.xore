@@ -1,0 +1,5 @@
+fn main() -> unit {
+    let s : str = f"a {x} b {} c {y + } d } e";
+    let t : str = f"open {x";
+    let u : str = f"\{literal\} {a.b(1)}";
+}

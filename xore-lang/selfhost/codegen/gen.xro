@@ -1,0 +1,549 @@
+// Stan generatora kodu i generowanie jednej funkcji. Odpowiednik crates/xore_codegen/src/module.rs
+// i crates/xore_codegen/src/function.rs.
+//
+// W Rust są dwa obiekty: `ModuleGen` (moduł LLVM, napisy) i `FunctionGen` (bieżąca funkcja).
+// Tutaj to jeden `Gen`: część „modułowa” zmienia się przy przejściu do następnego modułu,
+// część „funkcyjna” — przy każdej funkcji.
+//
+// Każda funkcja ma ten sam układ bloków:
+//
+//     entry:    alloca dla wszystkich zmiennych, zapis parametrów
+//     body:     kod funkcji ...
+//     success:  wynik poprawny — sprawdzenie `ensures`, zapis wyniku
+//     exit:     ret
+//
+// `return x` zapisuje `x` i skacze do `success`; `fail e` zapisuje błąd i skacze prosto do `exit`.
+//
+// Zmienne-właściciele wartości z listami mają flagę "ma wartość" (`i1`): ustawia ją `let`
+// i przypisanie, kasuje przeniesienie (`Move`). Przy wyjściu z bloku (także przez `return`,
+// `?`, `break`...) wartości z ustawioną flagą są zwalniane.
+//
+// Generowanie wyrażenia zwraca `usize?`: `none` znaczy, że wykonanie nigdy nie dochodzi do końca
+// wyrażenia (`return`, `break`, `fail`...), więc dalszy, martwy kod nie powstaje.
+//
+// Instrukcje LLVM powstają w tej samej kolejności i z tymi samymi nazwami co w kompilatorze
+// w Rust — dzięki temu oba kompilatory dają identyczny IR.
+
+use crate::codegen::control;
+use crate::codegen::expressions;
+use crate::codegen::glue;
+use crate::codegen::llvm;
+use crate::codegen::llvm::Llvm;
+use crate::codegen::types;
+use crate::codegen::types::{FALLIBLE_ERROR, FALLIBLE_IS_ERROR, FALLIBLE_VALUE, OPTIONAL_PRESENT, OPTIONAL_VALUE, Types};
+use crate::sema::analyzer::Analyzer;
+use crate::sema::hir::{Body, BlockId, ExprId, FunctionId, LocalId, ModuleId, Ownership, Stmt};
+use crate::sema::types::{TypeKind, TypeId};
+use crate::syntax::ast::ParamMode;
+
+// Otwarta pętla: dokąd skaczą `continue` i `break` i ile bloków / wartości tymczasowych
+// było otwartych przed nią (te w środku `break`/`continue` zwalniają).
+public struct Loop {
+    public continue_to       : usize,
+    public break_to          : usize,
+    public scope_depth       : usize,
+    public temporaries_depth : usize,
+}
+
+public struct Gen {
+    // ---- moduł ----
+    public l       : Llvm,
+    public types   : Types,
+    // Program dla systemu (panika przez `std::rt::panic`) czy bez (`llvm.trap`).
+    public hosted  : bool,
+    // Napisy już umieszczone w module — każdy tekst zapisujemy raz.
+    strings_text   : [str],
+    strings_value  : [usize],
+
+    // ---- bieżąca funkcja ----
+    public function    : FunctionId,
+    public value       : usize,
+    // Adresy zmiennych lokalnych (`alloca`) i ich typy, według `LocalId`.
+    public locals      : [usize],
+    public local_types : [TypeId],
+    // Otwarte pętle, od najbardziej zewnętrznej.
+    public loops       : [Loop],
+    // Flaga "ma wartość" dla zmiennych, które trzeba zwalniać.
+    drop_flags         : [usize?],
+    // Otwarte bloki i ich zmienne do zwolnienia, od najbardziej zewnętrznego.
+    scopes             : [[LocalId]],
+    // Wartości tymczasowe z listami bieżącej instrukcji: adres i typ.
+    temporary_slots    : [usize],
+    temporary_types    : [TypeId],
+    // Miejsce na poprawny wynik (przed sprawdzeniem `ensures`).
+    success_value      : usize,
+    success_block      : usize,
+    // Miejsce na ostateczny wynik funkcji (brak dla `void`).
+    result             : usize?,
+    exit_block         : usize,
+}
+
+public fn new(l : Llvm, own types : Types, hosted : bool) -> Gen = Gen {
+    l,
+    types,
+    hosted,
+    strings_text: [],
+    strings_value: [],
+    function: 0,
+    value: 0,
+    locals: [],
+    local_types: [],
+    loops: [],
+    drop_flags: [],
+    scopes: [],
+    temporary_slots: [],
+    temporary_types: [],
+    success_value: 0,
+    success_block: 0,
+    result: none,
+    exit_block: 0,
+};
+
+// Zaczyna nowy moduł LLVM (typy programu zostają — należą do całego kontekstu).
+public fn start_module(mut g : Gen, l : Llvm, hosted : bool) -> unit {
+    g.l = l;
+    g.hosted = hosted;
+    g.strings_text = [];
+    g.strings_value = [];
+}
+
+// Typ LLVM dla typu xore.
+public fn ty(g : Gen, a : Analyzer, t : TypeId) -> usize = types::value(g.types, g.l, a, t);
+
+// ---------- moduł ----------
+
+// Generuje wszystkie funkcje z ciałem należące do modułu `module`.
+public fn generate_module(mut g : Gen, a : Analyzer, module : ModuleId) -> unit {
+    for id in 0..a.functions.len() {
+        if a.functions[id].module == module {
+            match a.functions[id].body {
+                some(body) => generate_function(g, a, id, body),
+                none => {}
+            }
+        }
+    }
+}
+
+// Funkcja o podanym id: zdefiniowana tutaj albo zadeklarowana (definicja jest w innym module).
+public fn function_value(g : Gen, a : Analyzer, id : FunctionId) -> usize {
+    let symbol : str = a.functions[id].symbol;
+    match llvm::get_function(g.l, symbol) {
+        some(existing) => return existing,
+        none => {}
+    }
+    let function_type : usize = types::function(g.types, g.l, a, a.functions[id]);
+    let value : usize = llvm::add_function(g.l, symbol, function_type);
+    if a.functions[id].is_inline {
+        llvm::add_function_attribute(g.l, value, "alwaysinline");
+    }
+    value
+}
+
+// Stała napisu `{ ptr, i64 }`. Bajty kończą się zerem (dodaje je `global_string`),
+// żeby napis działał też w funkcjach z C; zero nie wlicza się do długości.
+public fn string(mut g : Gen, text : str) -> usize {
+    for index in 0..g.strings_text.len() {
+        if g.strings_text[index] == text {
+            return g.strings_value[index];
+        }
+    }
+    let global : usize = llvm::global_string(g.l, text);
+    let length : usize = llvm::const_i64(g.l, text.len() as i64);
+    let value : usize = llvm::const_struct(g.l, [global, length]);
+    g.strings_text.push(text);
+    g.strings_value.push(value);
+    value
+}
+
+// ---------- funkcja ----------
+
+fn generate_function(mut g : Gen, a : Analyzer, id : FunctionId, body : Body) -> unit {
+    let value : usize = function_value(g, a, id);
+    let entry : usize = llvm::append_block(g.l, value, "entry");
+    llvm::position_at_end(g.l, entry);
+
+    let mut locals : [usize] = [];
+    let mut local_types : [TypeId] = [];
+    for local in body.locals {
+        let local_type : usize = ty(g, a, local.ty);
+        locals.push(llvm::alloca(g.l, local_type, local.name));
+        local_types.push(local.ty);
+    }
+    let returns_type : usize = ty(g, a, a.functions[id].returns);
+    let success_value : usize = llvm::alloca(g.l, returns_type, "result");
+    let return_type : usize = types::return_type(g.types, g.l, a, a.functions[id]);
+    let result : usize? = if llvm::is_void(return_type) { none } else { some(llvm::alloca(g.l, return_type, "return")) };
+
+    let success_block : usize = llvm::append_block(g.l, value, "success");
+    let exit_block : usize = llvm::append_block(g.l, value, "exit");
+
+    let mut drop_flags : [usize?] = [];
+    for local in body.locals {
+        let needs_flag : bool = local.ownership == Ownership::Owned and types::is_owned(g.types, local.ty);
+        if needs_flag {
+            let flag : usize = llvm::alloca(g.l, llvm::bool_type(g.l), f"{local.name}.alive");
+            llvm::store(g.l, llvm::const_bool(g.l, false), flag);
+            drop_flags.push(some(flag));
+        } else {
+            drop_flags.push(none);
+        }
+    }
+
+    g.function = id;
+    g.value = value;
+    g.locals = locals;
+    g.local_types = local_types;
+    g.loops = [];
+    g.drop_flags = drop_flags;
+    g.scopes = [];
+    g.temporary_slots = [];
+    g.temporary_types = [];
+    g.success_value = success_value;
+    g.success_block = success_block;
+    g.result = result;
+    g.exit_block = exit_block;
+    generate_body(g, a, body);
+}
+
+fn generate_body(mut g : Gen, a : Analyzer, body : Body) -> unit {
+    // Parametry kopiujemy do ich zmiennych. Parametr `mut` to adres zmiennej wywołującego,
+    // więc sam staje się adresem zmiennej (jej `alloca` zostaje nieużyta).
+    for index in 0..body.parameters.len() {
+        let local : LocalId = body.parameters[index];
+        let parameter : usize = llvm::parameter(g.value, index as u32);
+        if a.functions[g.function].modes[index] == ParamMode::Mut {
+            g.locals[local] = parameter;
+        } else {
+            let slot : usize = g.locals[local];
+            llvm::store(g.l, parameter, slot);
+            set_alive(g, local, true); // parametr `own` należy teraz do funkcji
+        }
+    }
+    let body_block : usize = new_block(g, "body");
+    llvm::branch(g.l, body_block);
+    llvm::position_at_end(g.l, body_block);
+
+    match block(g, a, body.block) {
+        some(value) => return_success(g, a, value),
+        none => {}
+    }
+
+    generate_success_block(g, a, body);
+    generate_exit_block(g, a);
+    close_open_blocks(g);
+}
+
+// `success`: sprawdza `ensures` i zapisuje wynik.
+fn generate_success_block(mut g : Gen, a : Analyzer, body : Body) -> unit {
+    llvm::position_at_end(g.l, g.success_block);
+    let returns_type : usize = ty(g, a, a.functions[g.function].returns);
+    let value : usize = llvm::load(g.l, returns_type, g.success_value);
+
+    match body.postcondition {
+        some(post) => {
+            llvm::store(g.l, value, g.locals[post.result]);
+            match expressions::expr(g, a, post.condition) {
+                some(condition) => {
+                    let name : str = a.functions[g.function].name;
+                    assert(g, a, condition, f"`ensures` of `{name}` failed");
+                }
+                none => {}
+            }
+        }
+        none => {}
+    }
+
+    match g.result {
+        some(result) => {
+            let stored : usize = match a.functions[g.function].error {
+                some(error) => fallible_value(g, a, value, error),
+                none => value,
+            };
+            llvm::store(g.l, stored, result);
+        }
+        none => {}
+    }
+    llvm::branch(g.l, g.exit_block);
+}
+
+fn generate_exit_block(g : Gen, a : Analyzer) -> unit {
+    llvm::position_at_end(g.l, g.exit_block);
+    match g.result {
+        some(result) => {
+            let return_type : usize = types::return_type(g.types, g.l, a, a.functions[g.function]);
+            let value : usize = llvm::load(g.l, return_type, result);
+            llvm::ret(g.l, value);
+        }
+        none => llvm::ret_void(g.l),
+    }
+}
+
+// Bloki bez instrukcji kończącej (np. po `return` w obu gałęziach `if`) są nieosiągalne.
+fn close_open_blocks(g : Gen) -> unit {
+    for block in llvm::blocks(g.value) {
+        if not llvm::has_terminator(block) {
+            llvm::position_at_end(g.l, block);
+            llvm::unreachable(g.l);
+        }
+    }
+}
+
+// ---------- wyjście z funkcji ----------
+
+// Poprawny wynik: `return x` albo ostatnie wyrażenie ciała.
+public fn return_success(mut g : Gen, a : Analyzer, value : usize) -> unit {
+    llvm::store(g.l, value, g.success_value);
+    drop_temporaries_from(g, a, 0);
+    drop_scopes_from(g, a, 0);
+    llvm::branch(g.l, g.success_block);
+}
+
+// `fail e` i `?`: funkcja kończy się błędem (bez sprawdzania `ensures`).
+public fn return_error(mut g : Gen, a : Analyzer, error : usize) -> unit {
+    let returns : TypeId = a.functions[g.function].returns;
+    let error_type : TypeId = a.functions[g.function].error ?? 0;
+    let fallible_type : usize = types::fallible(g.types, g.l, a, returns, error_type);
+    let mut result : usize = llvm::poison(fallible_type);
+    result = llvm::insert_value(g.l, result, llvm::const_bool(g.l, true), FALLIBLE_IS_ERROR);
+    result = llvm::insert_value(g.l, result, error, FALLIBLE_ERROR);
+    let slot : usize = g.result ?? 0;
+    llvm::store(g.l, result, slot);
+    drop_temporaries_from(g, a, 0);
+    drop_scopes_from(g, a, 0);
+    llvm::branch(g.l, g.exit_block);
+}
+
+// `{ false, value, poison }` — poprawny wynik funkcji z błędem.
+fn fallible_value(g : Gen, a : Analyzer, value : usize, error : TypeId) -> usize {
+    let fallible_type : usize = types::fallible(g.types, g.l, a, a.functions[g.function].returns, error);
+    let result : usize = llvm::insert_value(g.l, llvm::poison(fallible_type), llvm::const_bool(g.l, false), FALLIBLE_IS_ERROR);
+    llvm::insert_value(g.l, result, value, FALLIBLE_VALUE)
+}
+
+// ---------- bloki i instrukcje ----------
+
+public fn new_block(g : Gen, name : str) -> usize = llvm::append_block(g.l, g.value, name);
+
+// Zmienna tymczasowa w bloku `entry` (tam LLVM najlepiej optymalizuje `alloca`).
+public fn temporary(g : Gen, llvm_type : usize, name : str) -> usize {
+    let current : usize = llvm::current_block(g.l);
+    llvm::position_at_start(g.l, llvm::entry_block(g.value));
+    let slot : usize = llvm::alloca(g.l, llvm_type, name);
+    llvm::position_at_end(g.l, current);
+    slot
+}
+
+public fn block(mut g : Gen, a : Analyzer, id : BlockId) -> usize? {
+    g.scopes.push(a.hir.blocks[id].drops.clone());
+    let value : usize? = block_contents(g, a, id);
+    // Wartość bloku jest już policzona (i ewentualnie przeniesiona), więc można zwalniać.
+    match value {
+        some(_) => {
+            let innermost : usize = g.scopes.len() - 1;
+            drop_scopes_from(g, a, innermost);
+        }
+        none => {}
+    }
+    g.scopes.pop();
+    value
+}
+
+fn block_contents(mut g : Gen, a : Analyzer, id : BlockId) -> usize? {
+    for statement in a.hir.blocks[id].statements {
+        let depth : usize = g.temporary_slots.len();
+        let finished : bool = generate_statement(g, a, statement);
+        end_temporaries(g, a, depth, finished);
+        if not finished {
+            return none;
+        }
+    }
+    match a.hir.blocks[id].tail {
+        some(tail) => {
+            let depth : usize = g.temporary_slots.len();
+            let value : usize? = expressions::expr(g, a, tail);
+            end_temporaries(g, a, depth, is_some(value));
+            value
+        }
+        none => some(llvm::unit_value(g.l)),
+    }
+}
+
+public fn is_some(value : usize?) -> bool = match value {
+    some(_) => true,
+    none => false,
+};
+
+// ---------- wartości tymczasowe ----------
+
+// Miejsce na wartość tymczasową typu `t`, zwalnianą na końcu bieżącej instrukcji.
+// Leży w wyzerowanej pamięci, więc zwolnienie takiej, która nie powstała, nic nie robi.
+public fn owned_temporary(mut g : Gen, a : Analyzer, t : TypeId) -> usize {
+    let llvm_type : usize = ty(g, a, t);
+    let current : usize = llvm::current_block(g.l);
+    llvm::position_at_start(g.l, llvm::entry_block(g.value));
+    let slot : usize = llvm::alloca(g.l, llvm_type, "temporary");
+    llvm::zero_memory(g.l, slot, llvm::size_of(llvm_type));
+    llvm::position_at_end(g.l, current);
+    g.temporary_slots.push(slot);
+    g.temporary_types.push(t);
+    slot
+}
+
+public fn temporaries_depth(g : Gen) -> usize = g.temporary_slots.len();
+
+// Zwalnia wartości tymczasowe od `depth` (od najnowszej) i zeruje ich miejsca (instrukcja może
+// się wykonać jeszcze raz, np. w pętli, i nie każda droga tworzy każdą wartość).
+public fn drop_temporaries_from(mut g : Gen, a : Analyzer, depth : usize) -> unit {
+    let mut index : usize = g.temporary_slots.len();
+    while index > depth {
+        index -= 1;
+        let slot : usize = g.temporary_slots[index];
+        let t : TypeId = g.temporary_types[index];
+        glue::drop_value(g, a, t, slot);
+        let size : usize = llvm::size_of(ty(g, a, t));
+        llvm::zero_memory(g.l, slot, size);
+    }
+}
+
+// Koniec instrukcji: zwalnia jej wartości tymczasowe (jeśli kod tu dochodzi) i zapomina je.
+public fn end_temporaries(mut g : Gen, a : Analyzer, depth : usize, reachable : bool) -> unit {
+    if reachable {
+        drop_temporaries_from(g, a, depth);
+    }
+    while g.temporary_slots.len() > depth {
+        g.temporary_slots.pop();
+        g.temporary_types.pop();
+    }
+}
+
+// ---------- zwalnianie ----------
+
+// Liczba otwartych bloków (zapamiętywana przez pętle).
+public fn scope_depth(g : Gen) -> usize = g.scopes.len();
+
+// Zwalnia zmienne bloków od `depth` w górę (od najbardziej wewnętrznego), które mają wartość.
+// Same bloki zostają otwarte — używane przed skokiem (`return`, `break`...) i na końcu bloku.
+public fn drop_scopes_from(mut g : Gen, a : Analyzer, depth : usize) -> unit {
+    let mut pending : [LocalId] = [];
+    let mut scope : usize = g.scopes.len();
+    while scope > depth {
+        scope -= 1;
+        let mut index : usize = g.scopes[scope].len();
+        while index > 0 {
+            index -= 1;
+            pending.push(g.scopes[scope][index]);
+        }
+    }
+    for local in pending {
+        drop_local(g, a, local);
+    }
+}
+
+fn drop_local(mut g : Gen, a : Analyzer, local : LocalId) -> unit {
+    let flag : usize = g.drop_flags[local] ?? return;
+    let alive : usize = llvm::load(g.l, llvm::bool_type(g.l), flag);
+    let drop_block : usize = new_block(g, "drop");
+    let after_block : usize = new_block(g, "drop.end");
+    llvm::conditional_branch(g.l, alive, drop_block, after_block);
+    llvm::position_at_end(g.l, drop_block);
+    let t : TypeId = g.local_types[local];
+    let pointer : usize = g.locals[local];
+    glue::drop_value(g, a, t, pointer);
+    llvm::store(g.l, llvm::const_bool(g.l, false), flag);
+    llvm::branch(g.l, after_block);
+    llvm::position_at_end(g.l, after_block);
+}
+
+// Ustawia flagę "ma wartość" zmiennej (dla zmiennych bez flagi — nic).
+public fn set_alive(g : Gen, local : LocalId, alive : bool) -> unit {
+    match g.drop_flags[local] {
+        some(flag) => llvm::store(g.l, llvm::const_bool(g.l, alive), flag),
+        none => {}
+    }
+}
+
+// Czy zmienna ma flagę (jest właścicielem wartości, którą trzeba zwolnić)?
+public fn has_drop_flag(g : Gen, local : LocalId) -> bool = is_some(g.drop_flags[local]);
+
+// Przed nadpisaniem zmiennej-właściciela: zwalnia starą wartość, jeśli jeszcze ją ma.
+public fn drop_old_value(mut g : Gen, a : Analyzer, local : LocalId) -> unit = drop_local(g, a, local);
+
+// `true` — instrukcja kończy się normalnie (wykonanie idzie dalej).
+fn generate_statement(mut g : Gen, a : Analyzer, statement : Stmt) -> bool {
+    match statement {
+        Stmt::Let(local, value) => {
+            let slot : usize = g.locals[local];
+            if not expressions::store_expr(g, a, value, slot) {
+                return false;
+            }
+            set_alive(g, local, true);
+        }
+        Stmt::LetElse(local, value, otherwise) => {
+            let result : usize = expressions::expr(g, a, value) ?? return false;
+            // `T ! E`: błąd, gdy flaga jest ustawiona; `T?`: brak wartości, gdy flaga jest pusta.
+            let mut is_error : usize = 0;
+            let mut value_index : u32 = FALLIBLE_VALUE;
+            match a.types.kinds[a.hir.exprs[value].ty] {
+                TypeKind::Optional(_) => {
+                    let present : usize = llvm::extract_value(g.l, result, OPTIONAL_PRESENT);
+                    is_error = llvm::not_bits(g.l, present);
+                    value_index = OPTIONAL_VALUE;
+                }
+                _ => {
+                    is_error = llvm::extract_value(g.l, result, FALLIBLE_IS_ERROR);
+                }
+            }
+            let error_block : usize = new_block(g, "where.else");
+            let ok_block : usize = new_block(g, "where.ok");
+            llvm::conditional_branch(g.l, is_error, error_block, ok_block);
+
+            // `else` musi wyjść z funkcji (sprawdza to analiza), więc nie wraca do `ok`.
+            llvm::position_at_end(g.l, error_block);
+            if is_some(block(g, a, otherwise)) {
+                llvm::unreachable(g.l);
+            }
+
+            llvm::position_at_end(g.l, ok_block);
+            let unwrapped : usize = llvm::extract_value(g.l, result, value_index);
+            store_local(g, local, unwrapped);
+            set_alive(g, local, true);
+        }
+        Stmt::Expr(value) => {
+            if not is_some(expressions::expr(g, a, value)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+public fn store_local(g : Gen, local : LocalId, value : usize) -> unit = llvm::store(g.l, value, g.locals[local]);
+
+// ---------- sprawdzenia w czasie działania ----------
+
+// Gdy `condition` jest fałszem — panika z komunikatem.
+public fn assert(mut g : Gen, a : Analyzer, condition : usize, message : str) -> unit {
+    let ok_block : usize = new_block(g, "assert.ok");
+    let fail_block : usize = new_block(g, "assert.fail");
+    llvm::conditional_branch(g.l, condition, ok_block, fail_block);
+    llvm::position_at_end(g.l, fail_block);
+    panic(g, a, message);
+    llvm::position_at_end(g.l, ok_block);
+}
+
+// Błąd w czasie działania: `std::rt::panic` albo, bez systemu, zatrzymanie procesora.
+public fn panic(mut g : Gen, a : Analyzer, message : str) -> unit {
+    let handler : FunctionId? = if g.hosted { a.lang.panic } else { none };
+    match handler {
+        some(panic_function) => {
+            let text : usize = string(g, message);
+            let function : usize = function_value(g, a, panic_function);
+            let function_type : usize = types::function(g.types, g.l, a, a.functions[panic_function]);
+            llvm::call(g.l, function_type, function, [text]);
+        }
+        none => {
+            llvm::call_intrinsic(g.l, "llvm.trap", [], []);
+        }
+    }
+    llvm::unreachable(g.l);
+}

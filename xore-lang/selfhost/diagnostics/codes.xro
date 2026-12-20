@@ -1,0 +1,75 @@
+// Rejestr kodów błędów: kod → tytuł w nagłówku komunikatu (`error[E0101]: missing semicolon`).
+// Odpowiednik crates/xore_diagnostics/src/codes.rs (tytuły są te same; pełne wyjaśnienia
+// dla `xore explain` dodamy później).
+//
+// Przy dodawaniu kodu w Rust dopisz go też tutaj (test `selfhost_matches_rust_lexer_and_parser`
+// porównuje komunikaty o błędach).
+
+public fn title(code : str) -> str = match code {
+    // ----- lekser -----
+    "E0001" => "unknown character",
+    "E0002" => "unterminated string",
+    "E0003" => "unterminated character literal",
+    "E0004" => "invalid character literal",
+    "E0005" => "invalid escape sequence",
+    "E0006" => "invalid number literal",
+    "E0007" => "number literal too large",
+    "E0008" => "unterminated block comment",
+    "E0009" => "invalid directive",
+
+    // ----- parser -----
+    "E0100" => "unexpected token",
+    "E0101" => "missing semicolon",
+    "E0102" => "missing return type",
+    "E0103" => "missing parameter type",
+    "E0104" => "function header clauses out of order",
+    "E0105" => "unclosed delimiter",
+    "E0106" => "unknown directive",
+    "E0107" => "invalid format string",
+
+    // ----- moduły i nazwy -----
+    "E0200" => "module not found",
+    "E0201" => "library not found",
+    "E0202" => "header file not found",
+    "E0203" => "cannot find name",
+    "E0204" => "duplicate definition",
+    "E0205" => "item is private",
+
+    // ----- typy -----
+    "E0300" => "mismatched types",
+    "E0301" => "missing type annotation",
+    "E0302" => "unknown type",
+    "E0303" => "invalid operator for type",
+    "E0304" => "invalid cast",
+    "E0305" => "literal out of range",
+    "E0306" => "wrong number of arguments",
+    "E0307" => "no such field",
+    "E0308" => "no such method",
+    "E0309" => "missing struct fields",
+    "E0310" => "unhandled error",
+    "E0311" => "error used in a function that cannot fail",
+    "E0312" => "header does not match definition",
+
+    // ----- instrukcje i program -----
+    "E0400" => "assignment to immutable variable",
+    "E0401" => "invalid assignment target",
+    "E0402" => "`break` or `continue` outside a loop",
+    "E0403" => "statement outside a function",
+    "E0404" => "non-exhaustive match",
+    "E0405" => "`else` block does not leave the function",
+    "E0406" => "impure call in a pure function",
+    "E0407" => "missing `main` function",
+    "E0408" => "invalid `main` signature",
+    "E0409" => "feature not supported yet",
+    "E0410" => "`std` is not available",
+    "E0411" => "invalid argument name",
+    "E0412" => "invalid `mut` argument",
+    "E0413" => "use of a moved value",
+    "E0414" => "cannot move this value",
+    "E0415" => "value changed while borrowed",
+
+    // ----- budowanie i linkowanie -----
+    "E0500" => "linking failed",
+    "E0501" => "code generation failed",
+    _ => "unknown error",
+};

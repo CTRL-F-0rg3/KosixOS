@@ -1,0 +1,683 @@
+// Wspólny stan analizy: zakresy modułów, tablice funkcji, struktur i stałych,
+// oraz rozwiązywanie nazw (`a::b::c`) i typów. Odpowiednik crates/xore_sema/src/analyzer.rs.
+//
+// Wczytany program (`Loader`: drzewa składni wszystkich modułów) jest osobnym parametrem
+// funkcji i nigdy się nie zmienia. `Analyzer` zbiera wyniki: typy, definicje, HIR i błędy.
+// Dzięki temu można czytać drzewo i jednocześnie dopisywać błędy.
+
+use crate::diagnostics::diagnostic;
+use crate::diagnostics::diagnostic::{Diagnostic, Span};
+use crate::loader::loader::{Loader, ModuleKind, Origin};
+use crate::sema::hir;
+use crate::sema::hir::{EnumDef, ExprId, Function, FunctionId, Hir, ModuleId, StructDef};
+use crate::sema::types;
+use crate::sema::types::{TypeKind, TypeId, TypeTable};
+use crate::syntax::ast;
+use crate::syntax::ast::{Ast, Ident};
+use crate::text::utf8;
+
+public struct AnalyzeOptions {
+    // Program musi mieć `main` (wyłączone przy budowaniu biblioteki).
+    public require_main  : bool,
+    // Czy dostępna jest biblioteka `std` (nie ma jej w plikach `.elf`/`.bin` bez systemu).
+    public std_available : bool,
+}
+
+// Na co wskazuje nazwa na poziomie modułu.
+public enum Binding {
+    Function(FunctionId),
+    Struct(usize),
+    Enum(usize),
+    // Wariant enuma: `Shape::Circle` (numer enuma, numer wariantu).
+    Variant(usize, usize),
+    Const(usize),
+    Alias(usize),
+    Module(ModuleId),
+}
+
+// Nazwy i to, na co wskazują (zamiast `HashMap`; nowa wartość zastępuje starą).
+public struct NameTable {
+    public names    : [str],
+    public bindings : [Binding],
+}
+
+impl NameTable {
+    public fn new() -> Self = Self { names: [], bindings: [] };
+}
+
+public fn lookup(table : NameTable, name : str) -> Binding? {
+    for index in 0..table.names.len() {
+        if table.names[index] == name {
+            return some(table.bindings[index]);
+        }
+    }
+    none
+}
+
+public fn insert(mut table : NameTable, name : str, binding : Binding) -> unit {
+    for index in 0..table.names.len() {
+        if table.names[index] == name {
+            table.bindings[index] = binding;
+            return;
+        }
+    }
+    table.names.push(name);
+    table.bindings.push(binding);
+}
+
+public struct ModuleScope {
+    public path      : [str],
+    // Elementy zdefiniowane w tym module.
+    public items     : NameTable,
+    // Nazwy dodane przez `use` i `#included`.
+    public imports   : NameTable,
+    public is_crate  : bool,
+    public is_header : bool,
+    // Plik modułu (do miejsc w komunikatach o błędach).
+    public file      : usize,
+}
+
+public struct StructInfo {
+    public ast       : ast::Struct,
+    public module    : ModuleId,
+    public is_public : bool,
+    // Metody z bloków `impl` (wskazują `Binding::Function`).
+    public methods   : NameTable,
+}
+
+public struct EnumInfo {
+    public ast       : ast::Enum,
+    public module    : ModuleId,
+    public is_public : bool,
+    public methods   : NameTable,
+}
+
+public struct FunctionInfo {
+    public ast             : ast::Function,
+    public module          : ModuleId,
+    // Typ, w którego `impl` zdefiniowano metodę (struktura albo enum).
+    public self_type       : TypeId?,
+    // Nazwy parametrów (do argumentów nazwanych).
+    public parameter_names : [str],
+    // Wartości domyślne parametrów (wyrażenia w drzewie modułu funkcji).
+    public defaults        : [ExprId?],
+    // Czy pierwszy parametr to `self` (metoda wywoływana przez `x.metoda()`).
+    public takes_self      : bool,
+}
+
+public enum ConstState {
+    NotChecked,
+    Checking,
+    Done,
+}
+
+public struct ConstInfo {
+    public ast       : ast::Const,
+    public module    : ModuleId,
+    public is_public : bool,
+    public ty        : TypeId,
+    // Wartość w HIR.
+    public value     : hir::ExprId?,
+    public state     : ConstState,
+}
+
+public struct AliasInfo {
+    public ast       : ast::TypeAlias,
+    public module    : ModuleId,
+    public is_public : bool,
+    public resolved  : TypeId?,
+}
+
+public struct Analyzer {
+    public options : AnalyzeOptions,
+    public errors  : [Diagnostic],
+
+    public modules      : [ModuleScope],
+    // Moduł o danej ścieżce (plik źródłowy ma pierwszeństwo przed nagłówkiem).
+    public module_paths : [[str]],
+    public module_ids   : [ModuleId],
+
+    public types         : TypeTable,
+    public structs       : [StructDef],
+    public struct_info   : [StructInfo],
+    public enums         : [EnumDef],
+    public enum_info     : [EnumInfo],
+    public functions     : [Function],
+    public function_info : [FunctionInfo],
+    public consts        : [ConstInfo],
+    public aliases       : [AliasInfo],
+    public hir           : Hir,
+    // Zapamiętane `is_owned`: 0 — jeszcze nie liczone, 1 — nie, 2 — tak.
+    public owned_cache   : [u8],
+
+    public entry : hir::Entry?,
+    public lang  : hir::LangItems,
+}
+
+public fn new(options : AnalyzeOptions) -> Analyzer = Analyzer {
+    options,
+    errors: [],
+    modules: [],
+    module_paths: [],
+    module_ids: [],
+    types: TypeTable::new(),
+    structs: [],
+    struct_info: [],
+    enums: [],
+    enum_info: [],
+    functions: [],
+    function_info: [],
+    consts: [],
+    aliases: [],
+    hir: Hir::new(),
+    owned_cache: [],
+    entry: none,
+    lang: hir::LangItems { panic: none, main_failed: none },
+};
+
+public fn report(mut a : Analyzer, own error : Diagnostic) -> unit {
+    a.errors.push(error);
+}
+
+// Zgłasza „to jeszcze nie działa” dla konstrukcji, której generator kodu nie obsługuje.
+public fn unsupported(mut a : Analyzer, at : Span, what : str) -> unit {
+    report(
+        a,
+        diagnostic::error("E0409", at.file, at.start, at.end)
+            .label(f"{what} are not supported by the compiler yet")
+            .note("the parser understands the whole language, but code generation is still being built"),
+    );
+}
+
+// ---------- miejsca w kodzie ----------
+
+// Miejsce `start..end` w pliku modułu `module`.
+public fn span_in(a : Analyzer, module : ModuleId, start : usize, end : usize) -> Span {
+    diagnostic::span(a.modules[module].file, start, end)
+}
+
+// Miejsce nazwy (od jej początku, na długość nazwy).
+public fn ident_span(a : Analyzer, module : ModuleId, name : Ident) -> Span {
+    diagnostic::span(a.modules[module].file, name.start, name.start + name.name.len())
+}
+
+// Ścieżka jako tekst, np. `crate::models::User` albo `Map<str, i32>` (jak `Display` w Rust).
+public fn path_text(tree : Ast, path : ast::Path) -> str {
+    let mut text : str = "";
+    for index in 0..path.segments.len() {
+        if index > 0 {
+            text = f"{text}::";
+        }
+        text = f"{text}{path.segments[index].name.name}";
+        let generics : [ast::TypeId] = path.segments[index].generics.clone();
+        if generics.len() > 0 {
+            text = f"{text}<";
+            for position in 0..generics.len() {
+                if position > 0 {
+                    text = f"{text}, ";
+                }
+                text = f"{text}{type_text(tree, generics[position])}";
+            }
+            text = f"{text}>";
+        }
+    }
+    text
+}
+
+// Typ z drzewa jako tekst (do `path_text`).
+fn type_text(tree : Ast, ty : ast::TypeId) -> str = match tree.types[ty].kind {
+    ast::TypeKind::Path(path) => path_text(tree, path),
+    ast::TypeKind::Array(element, _) => f"[{type_text(tree, element)}]",
+    ast::TypeKind::Optional(value) => f"{type_text(tree, value)}?",
+    _ => "?",
+};
+
+// ---------- moduły ----------
+
+public fn add_module(mut a : Analyzer, program : Loader, index : usize) -> ModuleId {
+    let id : ModuleId = a.modules.len();
+    let is_crate : bool = match program.modules[index].origin {
+        Origin::Crate => true,
+        _ => false,
+    };
+    let is_header : bool = program.modules[index].kind == ModuleKind::Header;
+    let path : [str] = program.modules[index].path.clone();
+    a.modules.push(ModuleScope {
+        path: path.clone(),
+        items: NameTable::new(),
+        imports: NameTable::new(),
+        is_crate,
+        is_header,
+        file: program.modules[index].file,
+    });
+    // Plik źródłowy ma pierwszeństwo przed nagłówkiem o tej samej ścieżce.
+    let existing : ModuleId? = module_by_path(a, path);
+    match existing {
+        some(_) => {
+            if not is_header {
+                set_module_path(a, path, id);
+            }
+        }
+        none => set_module_path(a, path, id),
+    }
+    id
+}
+
+fn set_module_path(mut a : Analyzer, path : [str], id : ModuleId) -> unit {
+    for index in 0..a.module_paths.len() {
+        if a.module_paths[index] == path {
+            a.module_ids[index] = id;
+            return;
+        }
+    }
+    a.module_paths.push(path.clone());
+    a.module_ids.push(id);
+}
+
+public fn module_by_path(a : Analyzer, path : [str]) -> ModuleId? {
+    for index in 0..a.module_paths.len() {
+        if a.module_paths[index] == path {
+            return some(a.module_ids[index]);
+        }
+    }
+    none
+}
+
+// Moduł o ścieżce z jednego członu, np. `["std"]`.
+public fn module_named(a : Analyzer, name : str) -> ModuleId? = module_by_path(a, [name]);
+
+// Nazwa modułu do komunikatów, np. `app::models`.
+public fn module_name(a : Analyzer, module : ModuleId) -> str {
+    let mut text : str = "";
+    for index in 0..a.modules[module].path.len() {
+        if index > 0 {
+            text = f"{text}::";
+        }
+        text = f"{text}{a.modules[module].path[index]}";
+    }
+    text
+}
+
+// Szuka nazwy w module: najpierw jego elementy, potem importy.
+public fn lookup_in_module(a : Analyzer, module : ModuleId, name : str) -> Binding? {
+    match lookup(a.modules[module].items, name) {
+        some(binding) => return some(binding),
+        none => {}
+    }
+    lookup(a.modules[module].imports, name)
+}
+
+// Element zdefiniowany w module (bez importów).
+public fn item_of_module(a : Analyzer, module : ModuleId, name : str) -> Binding? = lookup(a.modules[module].items, name);
+
+// Podmoduł `parent::name`, jeśli istnieje.
+public fn child_module(a : Analyzer, parent : ModuleId, name : str) -> ModuleId? {
+    let mut path : [str] = a.modules[parent].path.clone();
+    path.push(name);
+    module_by_path(a, path)
+}
+
+// ---------- ścieżki ----------
+
+// Rozwiązuje ścieżkę `a::b::c` widzianą z modułu `from`. Zgłasza błąd, jeśli się nie da.
+public fn resolve_path(mut a : Analyzer, segments : [Ident], from : ModuleId) -> Binding? {
+    let first : Ident = segments[0].clone();
+    let mut current : Binding = Binding::Module(0);
+    if first.name == "crate" {
+        let root : str = a.modules[from].path[0];
+        current = Binding::Module(module_named(a, root) ?? return none);
+    } else {
+        match lookup_in_module(a, from, first.name) {
+            some(binding) => { current = binding; }
+            none => {
+                match module_named(a, first.name) {
+                    // Pełna ścieżka do biblioteki, np. `core::math::sqrt` bez `use`.
+                    some(module) => { current = Binding::Module(module); }
+                    none => {
+                        report_unknown_name(a, first, from);
+                        return none;
+                    }
+                }
+            }
+        }
+    }
+
+    for position in 1..segments.len() {
+        let segment : Ident = segments[position].clone();
+        let at : Span = ident_span(a, from, segment);
+        match current {
+            Binding::Module(module) => {
+                current = member_of_module(a, module, segment, from) ?? return none;
+            }
+            Binding::Struct(id) => {
+                match lookup(a.struct_info[id].methods, segment.name) {
+                    some(function) => { current = function; }
+                    none => {
+                        let name : str = a.structs[id].name;
+                        report(a, diagnostic::error("E0203", at.file, at.start, at.end).label(f"`{name}` has no function `{segment.name}`"));
+                        return none;
+                    }
+                }
+            }
+            Binding::Enum(id) => {
+                let mut variant : usize? = none;
+                for index in 0..a.enums[id].variants.len() {
+                    if a.enums[id].variants[index].name == segment.name {
+                        variant = some(index);
+                        break;
+                    }
+                }
+                match variant {
+                    some(index) => { current = Binding::Variant(id, index); }
+                    none => {
+                        match lookup(a.enum_info[id].methods, segment.name) {
+                            some(function) => { current = function; }
+                            none => {
+                                let name : str = a.enums[id].name;
+                                let mut names : [str] = [];
+                                for candidate in a.enums[id].variants {
+                                    names.push(candidate.name);
+                                }
+                                let mut error : Diagnostic = diagnostic::error("E0203", at.file, at.start, at.end)
+                                    .label(f"`{name}` has no variant or function `{segment.name}`");
+                                match most_similar(segment.name, names) {
+                                    some(similar) => {
+                                        error = error.suggestion("a variant with a similar name exists:", f"{name}::{similar}");
+                                    }
+                                    none => {}
+                                }
+                                report(a, error);
+                                return none;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {
+                report(a, diagnostic::error("E0203", at.file, at.start, at.end).label(f"`{first.name}` is not a module or a type"));
+                return none;
+            }
+        }
+    }
+    some(current)
+}
+
+// Element `name` modułu `module`, widziany z modułu `from` (sprawdza `public`).
+public fn member_of_module(mut a : Analyzer, module : ModuleId, name : Ident, from : ModuleId) -> Binding? {
+    let at : Span = ident_span(a, from, name);
+    match item_of_module(a, module, name.name) {
+        some(binding) => {
+            if module != from and not is_public(a, binding) {
+                let module_text : str = module_name(a, module);
+                report(
+                    a,
+                    diagnostic::error("E0205", at.file, at.start, at.end)
+                        .label(f"`{name.name}` is private to `{module_text}`")
+                        .help(f"mark it `public` in `{module_text}`"),
+                );
+            }
+            return some(binding);
+        }
+        none => {}
+    }
+    match child_module(a, module, name.name) {
+        some(child) => return some(Binding::Module(child)),
+        none => {}
+    }
+    let module_text : str = module_name(a, module);
+    report(a, diagnostic::error("E0203", at.file, at.start, at.end).label(f"cannot find `{name.name}` in `{module_text}`"));
+    none
+}
+
+public fn is_public(a : Analyzer, binding : Binding) -> bool = match binding {
+    Binding::Function(id) => a.functions[id].is_public,
+    Binding::Struct(id) => a.struct_info[id].is_public,
+    Binding::Enum(id) => a.enum_info[id].is_public,
+    Binding::Variant(id, _) => a.enum_info[id].is_public,
+    Binding::Const(id) => a.consts[id].is_public,
+    Binding::Alias(id) => a.aliases[id].is_public,
+    Binding::Module(_) => true,
+};
+
+// Błąd „nie ma takiej nazwy”, z podpowiedzią podobnej nazwy, jeśli jest.
+public fn report_unknown_name(mut a : Analyzer, name : Ident, module : ModuleId) -> unit {
+    let mut names : [str] = a.modules[module].items.names.clone();
+    for imported in a.modules[module].imports.names {
+        names.push(imported);
+    }
+    report_unknown_among(a, name, module, names);
+}
+
+public fn report_unknown_among(mut a : Analyzer, name : Ident, module : ModuleId, candidates : [str]) -> unit {
+    let at : Span = ident_span(a, module, name);
+    let mut error : Diagnostic = diagnostic::error("E0203", at.file, at.start, at.end)
+        .label(f"cannot find `{name.name}` in this scope");
+    match most_similar(name.name, candidates) {
+        some(similar) => {
+            error = error.suggestion("a name with a similar spelling exists:", similar);
+        }
+        none => {}
+    }
+    report(a, error);
+}
+
+// ---------- typy ----------
+
+// Zamienia typ z drzewa modułu `module` na typ analizy. `self_type` to typ z `impl` (dla `Self`).
+public fn resolve_type(mut a : Analyzer, program : Loader, ty : ast::TypeId, module : ModuleId, self_type : TypeId?) -> TypeId {
+    resolve_type_in(a, program, program.modules[module].ast, ty, module, self_type)
+}
+
+fn resolve_type_in(mut a : Analyzer, program : Loader, tree : Ast, ty : ast::TypeId, module : ModuleId, self_type : TypeId?) -> TypeId {
+    let start : usize = tree.types[ty].start;
+    let end : usize = tree.types[ty].end;
+    match tree.types[ty].kind {
+        ast::TypeKind::Path(path) => return resolve_type_path(a, program, tree, path, module, self_type),
+        ast::TypeKind::Array(element, size) => {
+            let element_type : TypeId = resolve_type(a, program, element, module, self_type);
+            match size {
+                some(size_expr) => {
+                    match tree.exprs[size_expr].kind {
+                        ast::ExprKind::Int(length) => return types::array(a.types, element_type, length as u64),
+                        _ => {}
+                    }
+                    let at : Span = span_in(a, module, tree.exprs[size_expr].start, tree.exprs[size_expr].end);
+                    report(a, diagnostic::error("E0409", at.file, at.start, at.end).label("array sizes must be integer literals for now"));
+                    return types::ERROR;
+                }
+                none => return types::list(a.types, element_type),
+            }
+        }
+        ast::TypeKind::Tuple(elements) => {
+            if elements.len() == 0 {
+                return types::UNIT;
+            }
+        }
+        ast::TypeKind::Function(_, _) => {
+            unsupported(a, span_in(a, module, start, end), "function types");
+            return types::ERROR;
+        }
+        ast::TypeKind::Optional(value) => {
+            let value_type : TypeId = resolve_type(a, program, value, module, self_type);
+            return types::optional(a.types, value_type);
+        }
+    }
+    unsupported(a, span_in(a, module, start, end), "tuples");
+    types::ERROR
+}
+
+fn resolve_type_path(mut a : Analyzer, program : Loader, tree : Ast, path : ast::Path, module : ModuleId, self_type : TypeId?) -> TypeId {
+    let at : Span = span_in(a, module, path.start, path.end);
+    for segment in path.segments {
+        if segment.generics.len() > 0 {
+            unsupported(a, at, "generic types");
+            return types::ERROR;
+        }
+    }
+
+    if path.segments.len() == 1 {
+        let name : str = path.segments[0].name.name;
+        if name == "Self" {
+            match self_type {
+                some(ty) => return ty,
+                none => {
+                    report(a, diagnostic::error("E0302", at.file, at.start, at.end).label("`Self` can only be used inside `impl`"));
+                    return types::ERROR;
+                }
+            }
+        }
+        match types::builtin(name) {
+            some(builtin) => return builtin,
+            none => {}
+        }
+    }
+
+    let mut segments : [Ident] = [];
+    for segment in path.segments {
+        segments.push(segment.name.clone());
+    }
+    let errors_before : usize = a.errors.len();
+    let text : str = path_text(tree, path);
+    match resolve_path(a, segments, module) {
+        some(Binding::Struct(id)) => return types::struct_type(a.types, id),
+        some(Binding::Enum(id)) => return types::enum_type(a.types, id),
+        some(Binding::Alias(id)) => return resolve_alias(a, program, id),
+        some(_) => {
+            report(a, diagnostic::error("E0302", at.file, at.start, at.end).label(f"`{text}` is not a type"));
+            return types::ERROR;
+        }
+        none => {}
+    }
+    // Zamieniamy ogólny błąd „nie ma nazwy” na bardziej konkretny „nieznany typ”.
+    while a.errors.len() > errors_before {
+        a.errors.pop();
+    }
+    let mut error : Diagnostic = diagnostic::error("E0302", at.file, at.start, at.end).label(f"unknown type `{text}`");
+    match most_similar(text, types::builtin_names()) {
+        some(similar) => {
+            error = error.suggestion("did you mean", similar);
+        }
+        none => {}
+    }
+    report(a, error);
+    types::ERROR
+}
+
+public fn resolve_alias(mut a : Analyzer, program : Loader, id : usize) -> TypeId {
+    match a.aliases[id].resolved {
+        some(resolved) => return resolved,
+        none => {}
+    }
+    // Tymczasowo `Error`, żeby alias odwołujący się do siebie nie zapętlił analizy.
+    a.aliases[id].resolved = some(types::ERROR);
+    let ty : ast::TypeId = a.aliases[id].ast.ty;
+    let module : ModuleId = a.aliases[id].module;
+    let resolved : TypeId = resolve_type(a, program, ty, module, none);
+    a.aliases[id].resolved = some(resolved);
+    resolved
+}
+
+// Nazwa typu do komunikatów, np. `i32`, `Point`, `[u8; 4]`.
+public fn type_name(a : Analyzer, ty : TypeId) -> str = types::type_name(a.types, a.structs, a.enums, ty);
+
+// Czy wartości typu mają właściciela (zawierają listę `[T]`)? Wynik jest zapamiętywany,
+// więc wołać dopiero po ustaleniu pól struktur i wariantów enumów.
+public fn is_owned(mut a : Analyzer, ty : TypeId) -> bool {
+    while a.owned_cache.len() < a.types.kinds.len() {
+        a.owned_cache.push(0);
+    }
+    if a.owned_cache[ty] == 0 {
+        let owned : bool = types::is_owned(a.types, a.structs, a.enums, ty);
+        a.owned_cache[ty] = if owned { 2 } else { 1 };
+    }
+    a.owned_cache[ty] == 2
+}
+
+public fn is_comparable(a : Analyzer, ty : TypeId) -> bool = types::is_comparable(a.types, a.structs, a.enums, ty);
+
+// Metody typu z bloków `impl` (struktury i enumy); `none` dla innych typów.
+public fn methods_of(a : Analyzer, ty : TypeId) -> NameTable? = match a.types.kinds[ty] {
+    TypeKind::Struct(id) => some(a.struct_info[id].methods.clone()),
+    TypeKind::Enum(id) => some(a.enum_info[id].methods.clone()),
+    _ => none,
+};
+
+// ---------- podobne nazwy ----------
+
+// Najbardziej podobna nazwa (odległość edycyjna ≤ 2), do podpowiedzi przy literówkach.
+// Przy remisie wygrywa nazwa wcześniejsza alfabetycznie (jak `min()` w Rust).
+public fn most_similar(name : str, candidates : [str]) -> str? {
+    let limit : usize = if name.len() / 2 + 1 < 2 { name.len() / 2 + 1 } else { 2 };
+    let mut best : str? = none;
+    let mut best_distance : usize = 0;
+    for candidate in candidates {
+        if candidate == name {
+            continue;
+        }
+        let distance : usize = edit_distance(name, candidate);
+        if distance > limit {
+            continue;
+        }
+        match best {
+            some(current) => {
+                if distance < best_distance or (distance == best_distance and text_less(candidate, current)) {
+                    best = some(candidate);
+                    best_distance = distance;
+                }
+            }
+            none => {
+                best = some(candidate);
+                best_distance = distance;
+            }
+        }
+    }
+    best
+}
+
+// Porządek napisów bajt po bajcie (jak `Ord` dla `str` w Rust).
+fn text_less(left : str, right : str) -> bool {
+    let mut index : usize = 0;
+    while index < left.len() and index < right.len() {
+        if left[index] != right[index] {
+            return left[index] < right[index];
+        }
+        index += 1;
+    }
+    left.len() < right.len()
+}
+
+// Odległość Levenshteina: ile pojedynczych zmian liter zamienia `a` w `b`.
+fn edit_distance(a : str, b : str) -> usize {
+    let first : [char] = chars_of(a);
+    let second : [char] = chars_of(b);
+    let mut previous : [usize] = [];
+    for index in 0..second.len() + 1 {
+        previous.push(index);
+    }
+    for i in 0..first.len() {
+        let mut current : [usize] = [i + 1];
+        for j in 0..second.len() {
+            let substitution : usize = previous[j] + if first[i] != second[j] { 1 } else { 0 };
+            let mut best : usize = substitution;
+            if previous[j + 1] + 1 < best {
+                best = previous[j + 1] + 1;
+            }
+            if current[j] + 1 < best {
+                best = current[j] + 1;
+            }
+            current.push(best);
+        }
+        previous = current;
+    }
+    previous[second.len()]
+}
+
+fn chars_of(text : str) -> [char] {
+    let mut result : [char] = [];
+    let mut position : usize = 0;
+    while position < text.len() {
+        result.push(utf8::char_at(text, position));
+        position += utf8::char_length(text[position]);
+    }
+    result
+}

@@ -1,0 +1,8 @@
+[package]
+name = "xore_diagnostics"
+description = "Kody błędów, komunikaty i ich wyświetlanie (także `xore explain`)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+xore_span.workspace = true

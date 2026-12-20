@@ -1,0 +1,108 @@
+// Rysowanie na ekranie od bootloadera: prostokąty, gradient i tekst czcionką 8x16.
+// Piksel ma 32 bity: 0x00RRGGBB.
+
+use import limine;
+use crate::font;
+
+public struct Screen {
+    public address : u64,
+    public width   : u64,
+    public height  : u64,
+    // Bajtów na wiersz (może być więcej niż width * 4).
+    public pitch   : u64,
+}
+
+public fn pixel(screen : Screen, x : u64, y : u64, color : u32) -> unit {
+    if x < screen.width and y < screen.height {
+        limine::write_u32(screen.address + y * screen.pitch + x * 4, color);
+    }
+}
+
+public fn fill_rect(screen : Screen, x : u64, y : u64, width : u64, height : u64, color : u32) -> unit {
+    for row in y..y + height {
+        for column in x..x + width {
+            pixel(screen, column, row, color);
+        }
+    }
+}
+
+// Ramka o grubości `thickness` pikseli.
+public fn frame(screen : Screen, x : u64, y : u64, width : u64, height : u64, thickness : u64, color : u32) -> unit {
+    fill_rect(screen, x, y, width, thickness, color);
+    fill_rect(screen, x, y + height - thickness, width, thickness, color);
+    fill_rect(screen, x, y, thickness, height, color);
+    fill_rect(screen, x + width - thickness, y, thickness, height, color);
+}
+
+// Pionowy gradient od koloru `top` (góra ekranu) do `bottom` (dół).
+public fn vertical_gradient(screen : Screen, top : u32, bottom : u32) -> unit {
+    for y in 0..screen.height {
+        let color : u32 = mix(top, bottom, y, screen.height);
+        for x in 0..screen.width {
+            pixel(screen, x, y, color);
+        }
+    }
+}
+
+// Kolor między `from` a `to`: `step` z `steps` kroków.
+public fn mix(from : u32, to : u32, step : u64, steps : u64) -> u32 {
+    let red : u32 = mix_channel(from >> 16, to >> 16, step, steps);
+    let green : u32 = mix_channel(from >> 8, to >> 8, step, steps);
+    let blue : u32 = mix_channel(from, to, step, steps);
+    (red << 16) | (green << 8) | blue
+}
+
+fn mix_channel(from : u32, to : u32, step : u64, steps : u64) -> u32 {
+    let a : u64 = (from & 0xff) as u64;
+    let b : u64 = (to & 0xff) as u64;
+    ((a * (steps - step) + b * step) / steps) as u32
+}
+
+// ---------- tekst ----------
+
+// Szerokość tekstu w pikselach przy powiększeniu `scale`.
+public fn text_width(text : str, scale : u64) -> u64 = text.len() as u64 * font::WIDTH * scale;
+
+public fn text_height(scale : u64) -> u64 = font::HEIGHT * scale;
+
+// Jeden znak; każdy piksel czcionki to kwadrat `scale` x `scale`.
+public fn draw_char(screen : Screen, x : u64, y : u64, character : u8, scale : u64, color : u32) -> unit {
+    if character < font::FIRST or character > font::LAST {
+        return;
+    }
+    let glyph : u64 = (character - font::FIRST) as u64 * font::HEIGHT;
+    for row in 0..font::HEIGHT {
+        let bits : u8 = font::GLYPHS[glyph + row];
+        for column in 0..font::WIDTH {
+            if (bits >> (7 - column) as u8) & 1 == 1 {
+                fill_rect(screen, x + column * scale, y + row * scale, scale, scale, color);
+            }
+        }
+    }
+}
+
+public fn draw_text(screen : Screen, x : u64, y : u64, text : str, scale : u64, color : u32) -> unit {
+    for index in 0..text.len() {
+        draw_char(screen, x + index as u64 * font::WIDTH * scale, y, text[index], scale, color);
+    }
+}
+
+// Tekst wyśrodkowany w poziomie.
+public fn draw_centered(screen : Screen, y : u64, text : str, scale : u64, color : u32) -> unit {
+    let width : u64 = text_width(text, scale);
+    let x : u64 = if width < screen.width { (screen.width - width) / 2 } else { 0 };
+    draw_text(screen, x, y, text, scale, color);
+}
+
+// Liczba dziesiętnie; zwraca `x` za ostatnią cyfrą.
+public fn draw_number(screen : Screen, x : u64, y : u64, value : u64, scale : u64, color : u32) -> u64 {
+    let mut next : u64 = x;
+    if value >= 10 {
+        next = draw_number(screen, x, y, value / 10, scale, color);
+    }
+    draw_char(screen, next, y, 48 + (value % 10) as u8, scale, color);
+    next + font::WIDTH * scale
+}
+
+// Liczba cyfr liczby (do wyśrodkowania).
+public fn digit_count(value : u64) -> u64 = if value >= 10 { 1 + digit_count(value / 10) } else { 1 };

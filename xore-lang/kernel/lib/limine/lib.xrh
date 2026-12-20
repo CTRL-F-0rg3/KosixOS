@@ -1,0 +1,27 @@
+// Biblioteka `limine`: to, czego jądro potrzebuje od bootloadera Limine i od procesora.
+// Funkcje są w C (limine.c), skompilowane do lib.xrb; tu są ich deklaracje dla xore.
+//
+//   use import limine;
+//   let address : u64 = limine::framebuffer_address();
+
+// Czy bootloader obsługuje wersję protokołu, o którą prosimy (3).
+public extern fn limine_supported() -> i32;
+
+// Pierwszy ekran (framebuffer); 0, gdy go nie ma.
+public extern fn framebuffer_address() -> u64;
+public extern fn framebuffer_width() -> u64;
+public extern fn framebuffer_height() -> u64;
+// Bajtów na wiersz pikseli.
+public extern fn framebuffer_pitch() -> u64;
+// Bitów na piksel (zwykle 32: 0x00RRGGBB).
+public extern fn framebuffer_bpp() -> u16;
+
+// Zapis 4 bajtów pod adres w pamięci (np. piksel ekranu).
+public extern fn write_u32(address : u64, value : u32) -> unit;
+
+// Port szeregowy COM1 (w QEMU: `-serial stdio`).
+public extern fn serial_init() -> unit;
+public extern fn serial_write(byte : u8) -> unit;
+
+// Zatrzymuje procesor na zawsze.
+public extern fn halt_forever() -> unit;

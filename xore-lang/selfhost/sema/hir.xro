@@ -1,0 +1,325 @@
+// HIR — typowane drzewo programu po analizie semantycznej. Odpowiednik
+// crates/xore_sema/src/hir.rs.
+//
+// W odróżnieniu od AST wszystko jest tu już rozstrzygnięte: każda nazwa wskazuje
+// konkretną zmienną (`LocalId`) albo funkcję (`FunctionId`), każde wyrażenie ma typ,
+// a wygodne konstrukcje są rozpisane na prostsze (np. `a |> f(b)` to `f(a, b)`,
+// guardy funkcji to zwykłe `if`). Generator kodu korzysta tylko z HIR.
+//
+// Tak jak AST, HIR to „arena”: wyrażenia, bloki, wzorce i miejsca całego programu leżą
+// w listach obiektu `Hir`, a węzły trzymają numery dzieci.
+
+use crate::diagnostics::diagnostic::Span;
+use crate::sema::types::{TypeId, TypeTable};
+use crate::syntax::ast::{BinaryOp, ParamMode, UnaryOp};
+
+public type FunctionId = usize;
+public type StructId = usize;
+public type EnumId = usize;
+public type LocalId = usize;
+public type ModuleId = usize;
+public type ExprId = usize;
+public type BlockId = usize;
+public type PatternId = usize;
+public type PlaceId = usize;
+
+// Cały program po analizie.
+public struct Program {
+    public modules   : [ModuleInfo],
+    public types     : TypeTable,
+    public structs   : [StructDef],
+    public enums     : [EnumDef],
+    public functions : [Function],
+    public hir       : Hir,
+    // Funkcja `main` (brak przy budowaniu biblioteki).
+    public entry     : Entry?,
+    // Funkcje biblioteki `std` potrzebne generatorowi kodu (brak bez `std`).
+    public lang      : LangItems,
+}
+
+public struct ModuleInfo {
+    // Np. `["app", "models"]`.
+    public path      : [str],
+    // Czy to kod projektu (a nie biblioteki).
+    public is_crate  : bool,
+    // Czy moduł ma tylko nagłówek (jego funkcje są zdefiniowane gdzie indziej).
+    public is_header : bool,
+}
+
+public struct StructDef {
+    public name   : str,
+    // Nazwa w LLVM, np. `app.Point`.
+    public symbol : str,
+    public fields : [FieldDef],
+}
+
+public struct FieldDef {
+    public name : str,
+    public ty   : TypeId,
+}
+
+public struct EnumDef {
+    public name     : str,
+    // Nazwa w LLVM, np. `app.Shape`.
+    public symbol   : str,
+    public variants : [VariantDef],
+}
+
+// Wariant enuma: `Circle(f64)` ma jedno pole, `Empty` — żadnego.
+public struct VariantDef {
+    public name   : str,
+    public fields : [TypeId],
+}
+
+public struct Function {
+    public name       : str,
+    // Nazwa symbolu w pliku obiektowym, np. `app.models.User.new`, a dla `extern fn` — nazwa z C.
+    public symbol     : str,
+    public module     : ModuleId,
+    public parameters : [TypeId],
+    // Tryb każdego parametru: zwykły (pożyczony do odczytu), `mut` albo `own`.
+    public modes      : [ParamMode],
+    public returns    : TypeId,
+    // Typ błędu dla funkcji `-> T ! E`.
+    public error      : TypeId?,
+    // Ciało; `none` dla `extern fn` i deklaracji z nagłówków.
+    public body       : Body?,
+    public is_extern   : bool,
+    public is_variadic : bool,
+    public is_inline   : bool,
+    public is_pure     : bool,
+    public is_public   : bool,
+    public span        : Span,
+}
+
+public struct Body {
+    // Wszystkie zmienne funkcji (parametry, `let`, zmienne pętli, dopasowań).
+    public locals     : [Local],
+    // Zmienne parametrów, w kolejności.
+    public parameters : [LocalId],
+    public block      : BlockId,
+    // `ensures (|wynik| warunek)` — sprawdzane przy każdym poprawnym wyjściu z funkcji
+    // (`ensures` to słowo kluczowe, więc pole nazywa się inaczej niż w Rust).
+    public postcondition : Ensures?,
+}
+
+public struct Local {
+    public name      : str,
+    public ty        : TypeId,
+    public mutable   : bool,
+    public ownership : Ownership,
+}
+
+// Czy zmienna jest właścicielem swojej wartości (ma znaczenie tylko dla typów z listą `[T]`).
+public enum Ownership {
+    // `let`, `where`, parametr `own`
+    Owned,
+    // zwykły parametr, zmienna pętli `for`, nazwa z wzorca w `match`
+    Borrowed,
+    // parametr `mut` — miejsce wywołującego; można je zmieniać, ale nie przenieść
+    MutBorrowed,
+    // zmienna pomocnicza kompilatora (np. `..base` w strukturze), z której pola są
+    // przenoszone po kolei; nie jest zwalniana
+    Temporary,
+}
+
+public struct Ensures {
+    // Zmienna, pod którą widoczny jest wynik funkcji.
+    public result    : LocalId,
+    public condition : ExprId,
+}
+
+public enum EntryReturn {
+    // `fn main() -> unit` — kod wyjścia 0
+    Unit,
+    // `fn main() -> i32` — wynik to kod wyjścia
+    ExitCode,
+}
+
+public struct Entry {
+    public function : FunctionId,
+    public returns  : EntryReturn,
+    // `main` z `! str`: błąd jest wypisywany, a program kończy się kodem 1.
+    public fallible : bool,
+}
+
+public struct LangItems {
+    // `std::rt::panic(message : str)` — błąd w czasie działania (np. indeks poza tablicą).
+    public panic       : FunctionId?,
+    // `std::rt::main_failed(message : str) -> i32` — obsługa błędu zwróconego z `main`.
+    public main_failed : FunctionId?,
+}
+
+// ---------- arena ----------
+
+public struct Hir {
+    public exprs    : [Expr],
+    public blocks   : [Block],
+    public patterns : [Pattern],
+    public places   : [Place],
+}
+
+impl Hir {
+    public fn new() -> Self = Self { exprs: [], blocks: [], patterns: [], places: [] };
+}
+
+public fn add_expr(mut hir : Hir, own kind : ExprKind, ty : TypeId, span : Span) -> ExprId {
+    hir.exprs.push(Expr { kind, ty, span });
+    hir.exprs.len() - 1
+}
+
+public fn add_block(mut hir : Hir, own block : Block) -> BlockId {
+    hir.blocks.push(block);
+    hir.blocks.len() - 1
+}
+
+public fn add_pattern(mut hir : Hir, own pattern : Pattern) -> PatternId {
+    hir.patterns.push(pattern);
+    hir.patterns.len() - 1
+}
+
+public fn add_place(mut hir : Hir, own place : Place) -> PlaceId {
+    hir.places.push(place);
+    hir.places.len() - 1
+}
+
+// ---------- wyrażenia ----------
+
+public struct Expr {
+    public kind : ExprKind,
+    public ty   : TypeId,
+    public span : Span,
+}
+
+public enum ExprKind {
+    // Liczba całkowita (wartość bezwzględna; minus to osobny `Unary`).
+    Int(u128),
+    Float(f64),
+    Bool(bool),
+    Char(char),
+    // tekst napisu (sekwencje ucieczki już rozwinięte)
+    Str(str),
+    // `f"..."` — sklejenie kawałków (każdy to już `str`) w nowy napis.
+    Format([ExprId]),
+    Unit,
+
+    Local(LocalId),
+    // Przeniesienie wartości zmiennej (ustawia analiza własności zamiast `Local`).
+    Move(LocalId),
+    Call(FunctionId, [ExprId]),
+    Unary(UnaryOp, ExprId),
+    // Bez `|>`, `??` i `catch` — te są rozpisane inaczej.
+    Binary(BinaryOp, ExprId, ExprId),
+    // Konwersja `as` do typu tego wyrażenia.
+    Cast(ExprId),
+
+    // Wartość struktury; pola w kolejności z definicji.
+    Struct(StructId, [ExprId]),
+    // Wariant enuma: numer enuma, numer wariantu, wartości pól.
+    Variant(EnumId, usize, [ExprId]),
+    // Pole struktury: wartość i numer pola.
+    Field(ExprId, usize),
+    Array([ExprId]),
+    // `[wartość; liczba]`
+    ArrayRepeat(ExprId, u64),
+    // Element tablicy `[T; N]` albo listy `[T]`.
+    Index(ExprId, ExprId),
+    // `[a, b, c]` jako lista `[T]` (nowa pamięć na stercie).
+    List([ExprId]),
+    ListLen(ExprId),
+    // `lista.push(x)` — lista to miejsce (zmienna `mut`, pole...).
+    ListPush(ExprId, ExprId),
+    // `lista.pop()` — ostatni element (`T?`), `none` dla pustej listy.
+    ListPop(ExprId),
+    // Nowa wartość z listami, której nikt nie przejmuje (zwalniana na końcu instrukcji).
+    Temporary(ExprId),
+    // `x.clone()` — głęboka kopia.
+    Clone(ExprId),
+    // `some(x)`
+    SomeValue(ExprId),
+    // `none` (typ z otoczenia)
+    NoneValue,
+    // `opcja ?? zastępcza`
+    OrElse(ExprId, ExprId),
+    StrLen(ExprId),
+    // `napis[i]` — bajt (`u8`) UTF-8 pod indeksem `i`.
+    StrByte(ExprId, ExprId),
+    // `napis[start..end]` (`true` dla `..=`), indeksy w bajtach.
+    StrSlice(ExprId, ExprId, ExprId, bool),
+
+    Block(BlockId),
+    // warunek, blok `then`, blok `else`
+    If(ExprId, BlockId, BlockId?),
+    // Dopasowanie kilku wartości naraz (zwykły `match` ma jedną; funkcje wieloklauzulowe — kilka).
+    Match([ExprId], [MatchArm]),
+    While(ExprId, BlockId),
+    // `for i in a..b` / `a..=b`: zmienna, początek, koniec, czy `..=`, ciało
+    ForRange(LocalId, ExprId, ExprId, bool, BlockId),
+    // `for x in tablica` (tablica `[T; N]` albo lista `[T]`)
+    ForArray(LocalId, ExprId, BlockId),
+    Break,
+    Continue,
+    Return(ExprId?),
+    Fail(ExprId),
+    // `wynik?` — przy błędzie kończy funkcję tym samym błędem.
+    Try(ExprId),
+    // `wynik catch zastępcza`
+    Catch(ExprId, ExprId),
+    // `x = v`, `x += v` (operator dla przypisań złożonych).
+    Assign(PlaceId, BinaryOp?, ExprId),
+    // Sprawdzenie w czasie działania (np. `requires`); przy `false` — panika z komunikatem.
+    Assert(ExprId, str),
+}
+
+public struct MatchArm {
+    // Po jednym wzorcu na każdą dopasowywaną wartość.
+    public patterns : [PatternId],
+    public guard    : ExprId?,
+    public body     : ExprId,
+}
+
+public enum Pattern {
+    Wildcard,
+    Binding(LocalId),
+    // Porównanie z wartością stałą.
+    Literal(ExprId),
+    // początek, koniec, czy `..=`
+    Range(ExprId, ExprId, bool),
+    // `Shape::Circle(r)` — wariant enuma i wzorce jego pól.
+    Variant(EnumId, usize, [PatternId]),
+    // `some(wzorzec)`
+    SomeValue(PatternId),
+    // `none`
+    NoneValue,
+    Or([PatternId]),
+}
+
+// Miejsce w pamięci, do którego można przypisać.
+public struct Place {
+    public kind : PlaceKind,
+    public ty   : TypeId,
+}
+
+public enum PlaceKind {
+    Local(LocalId),
+    // miejsce struktury i numer pola
+    Field(PlaceId, usize),
+    // miejsce tablicy i indeks
+    Index(PlaceId, ExprId),
+}
+
+public struct Block {
+    public statements : [Stmt],
+    public tail       : ExprId?,
+    public ty         : TypeId,
+    // Zmienne-właściciele zadeklarowane w tym bloku, których wartości trzeba zwolnić
+    // przy wyjściu z bloku (jeśli nie zostały przeniesione).
+    public drops      : [LocalId],
+}
+
+public enum Stmt {
+    Let(LocalId, ExprId),
+    // `where x : T = wynik else { ... }` — przy błędzie wykonuje blok (który musi wyjść z funkcji).
+    LetElse(LocalId, ExprId, BlockId),
+    Expr(ExprId),
+}

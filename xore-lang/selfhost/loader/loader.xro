@@ -1,0 +1,481 @@
+// Wczytywanie programu: plik główny, moduły projektu, biblioteki i nagłówki.
+// Odpowiednik `crates/xore_loader/src/lib.rs` — te same ścieżki, kolejność i błędy.
+//
+// Gdzie szukamy plików:
+//
+//     plik główny `main.xore`        moduł `[app]` (nazwa projektu)
+//     `use crate::models::User`      `models.xro` / `models.xore` / `models.xrh` obok main
+//     `use crate::utils::math`       `utils/math.xro` ...
+//     `use import std::io`           `<biblioteki>/std/io.xro` ...
+//     `use import json`              `<biblioteki>/json/lib.xro` ...
+//     `#included <"math.xrh">`       `math.xrh` obok pliku, który go dołącza, albo w `lib/`
+//
+// Katalogi bibliotek przeszukujemy po kolei: najpierw `lib/` projektu, potem biblioteki
+// dostarczane z xore (`core`, `std`).
+//
+// Moduł może mieć tylko nagłówek `.xrh` (deklaracje) i skompilowany kod `.xrb` obok —
+// wtedy `.xrb` trafia na listę `prebuilt_bitcode` i zostanie dołączony przy linkowaniu.
+//
+// Biblioteka korzystająca z biblioteki C może mieć plik `lib.link`: po jednym argumencie
+// linkera w linii (np. `-lgtk-4`); puste linie i linie od `#` pomijamy. Argumenty trafiają
+// do `link_arguments` (kompilator C dostaje je przy linkowaniu programu).
+
+use import std::fs;
+use crate::diagnostics::diagnostic;
+use crate::diagnostics::diagnostic::Diagnostic;
+use crate::diagnostics::source;
+use crate::diagnostics::source::SourceFile;
+use crate::lexer::escapes;
+use crate::lexer::lexer;
+use crate::lexer::lexer::Lexer;
+use crate::lexer::token::Token;
+use crate::parser::items;
+use crate::parser::parser;
+use crate::parser::parser::Parser;
+use crate::syntax::ast::{Ast, IncludeTarget, ItemKind, Module, UseTree, UseTreeKind};
+use crate::text::path;
+use crate::text::os_error;
+use crate::text::stderr;
+
+// Plik główny biblioteki: `lib/<nazwa>/lib.xro`.
+const LIBRARY_ROOT : str = "lib";
+
+public struct LoadOptions {
+    // Nazwa projektu; moduł główny ma ścieżkę `[crate_name]`.
+    public crate_name : str,
+    // Katalogi z bibliotekami, w kolejności przeszukiwania.
+    public library_paths : [str],
+    // Moduły bibliotek wczytywane zawsze, nawet bez `use` (np. `["std", "io"]`).
+    public implicit_modules : [[str]],
+}
+
+public enum ModuleKind {
+    // Plik `.xro`/`.xore` z definicjami.
+    Source,
+    // Nagłówek `.xrh` z samymi deklaracjami.
+    Header,
+}
+
+public enum Origin {
+    // Kod tego projektu.
+    Crate,
+    // Biblioteka o podanej nazwie.
+    Library(str),
+}
+
+public struct LoadedModule {
+    // Pełna ścieżka modułu, np. `["app", "models"]` albo `["std", "io"]`.
+    public path   : [str],
+    // Numer pliku w `Loader.files`.
+    public file   : usize,
+    public ast    : Ast,
+    public module : Module,
+    public kind   : ModuleKind,
+    public origin : Origin,
+}
+
+// Stan wczytywania. Po `load` zawiera cały program: moduły, pliki i błędy.
+public struct Loader {
+    public options : LoadOptions,
+    // Wszystkie wczytane pliki (numer pliku = indeks); potrzebne też do wypisywania błędów.
+    public files   : [SourceFile],
+    public errors  : [Diagnostic],
+    public modules : [LoadedModule],
+    // Indeks modułu głównego (pliku podanego w poleceniu).
+    public root    : usize,
+    // Skompilowane moduły `.xrb` bibliotek dostarczonych tylko jako nagłówek.
+    public prebuilt_bitcode : [str],
+    // Argumenty linkera z plików `lib.link` użytych bibliotek (w kolejności wczytania).
+    public link_arguments : [str],
+    // Biblioteki, których `lib.link` już przeczytaliśmy.
+    linked_libraries : [str],
+    // Pary (moduł dołączający, nagłówek) z `#included`.
+    public includes_from : [usize],
+    public includes_to   : [usize],
+    // Katalog pliku głównego — tu zaczynają się ścieżki `crate::`.
+    crate_dir : str,
+    // Klucz każdego modułu (pełna ścieżka pliku), żeby każdy plik wczytać raz.
+    keys : [str],
+    // Moduły, których `use` i `#included` jeszcze nie przejrzeliśmy: `modules[next..]`.
+    next : usize,
+}
+
+// Wczytuje plik główny i wszystko, czego używa. Błędy (także leksera i parsera) trafiają
+// do `loader.errors`. `none`, gdy nie da się przeczytać pliku głównego.
+public fn load(root_file : str, own options : LoadOptions) -> Loader? {
+    let mut loader : Loader = Loader {
+        options,
+        files: [],
+        errors: [],
+        modules: [],
+        root: 0,
+        prebuilt_bitcode: [],
+        link_arguments: [],
+        linked_libraries: [],
+        includes_from: [],
+        includes_to: [],
+        crate_dir: path::parent(root_file),
+        keys: [],
+        next: 0,
+    };
+
+    let root_path : [str] = [loader.options.crate_name];
+    loader.root = load_file(loader, root_file, root_path, ModuleKind::Source, Origin::Crate) ?? return none;
+
+    let implicit : [[str]] = loader.options.implicit_modules.clone();
+    for module in implicit {
+        load_library_module(loader, module, none);
+    }
+    process_queue(loader);
+    some(loader)
+}
+
+// Przegląda `use` i `#included` kolejnych modułów i wczytuje to, czego używają.
+// Nowo wczytane moduły trafiają na koniec `modules`, więc pętla dochodzi i do nich.
+fn process_queue(mut loader : Loader) -> unit {
+    while loader.next < loader.modules.len() {
+        let index : usize = loader.next;
+        loader.next += 1;
+        let requests : [Request] = collect_requests(loader.modules[index].module, loader.modules[index].file);
+        let directory : str = path::parent(loader.files[loader.modules[index].file].name);
+        for request in requests {
+            match request.kind {
+                RequestKind::Crate => load_crate_module(loader, request.path, request.at),
+                RequestKind::Library => load_library_module(loader, request.path, some(request.at)),
+                RequestKind::Header(target) => load_header(loader, target, directory, index, request.at),
+            }
+        }
+    }
+}
+
+// ---------- trzy rodzaje odwołań ----------
+
+// `use crate::a::b::c` — wczytuje każdy istniejący moduł na tej ścieżce
+// (`a`, `a::b`, `a::b::c`). Ostatni segment może być elementem modułu, a nie plikiem.
+fn load_crate_module(mut loader : Loader, module_path : [str], at : diagnostic::Span) -> unit {
+    let mut found_any : bool = false;
+    for length in 1..module_path.len() + 1 {
+        let base : str = path::join_all(loader.crate_dir, slice(module_path, 0, length));
+        let found : FoundFile? = find_module_file(base);
+        match found {
+            some(file) => {
+                let mut full_path : [str] = [loader.options.crate_name];
+                for segment in slice(module_path, 0, length) {
+                    full_path.push(segment);
+                }
+                load_file(loader, file.path, full_path, file.kind, Origin::Crate);
+                found_any = true;
+            }
+            none => {}
+        }
+    }
+    if not found_any {
+        let name : str = if module_path.len() > 0 { module_path[0] } else { "" };
+        let error : Diagnostic = diagnostic::error("E0200", at.file, at.start, at.end)
+            .label(f"no file for module `{name}`")
+            .help(f"create `{name}.xro` next to the main file");
+        loader.errors.push(error);
+    }
+}
+
+// `use import nazwa::moduł` — wczytuje plik główny biblioteki i istniejące podmoduły.
+fn load_library_module(mut loader : Loader, module_path : [str], at : diagnostic::Span?) -> unit {
+    if module_path.len() == 0 {
+        return;
+    }
+    let library : str = module_path[0];
+    let library_dir : str = find_library(loader, library) ?? {
+        match at {
+            some(span) => {
+                let searched : str = join_with(loader.options.library_paths, ", ");
+                let error : Diagnostic = diagnostic::error("E0201", span.file, span.start, span.end)
+                    .label(f"library `{library}` not found")
+                    .note(f"searched in: {searched}");
+                loader.errors.push(error);
+            }
+            none => {}
+        }
+        return;
+    };
+    read_link_file(loader, library, library_dir);
+
+    match find_module_file(path::join(library_dir, LIBRARY_ROOT)) {
+        some(file) => {
+            load_file(loader, file.path, [library], file.kind, Origin::Library(library));
+        }
+        none => {}
+    }
+    for length in 2..module_path.len() + 1 {
+        let base : str = path::join_all(library_dir, slice(module_path, 1, length));
+        match find_module_file(base) {
+            some(file) => {
+                load_file(loader, file.path, slice(module_path, 0, length), file.kind, Origin::Library(library));
+            }
+            none => {}
+        }
+    }
+}
+
+// `#included <"plik.xrh">` — nagłówek obok pliku dołączającego albo w katalogach bibliotek.
+fn load_header(mut loader : Loader, target : IncludeTarget, directory : str, includer : usize, at : diagnostic::Span) -> unit {
+    let relative : str = match target {
+        IncludeTarget::File(raw) => escapes::unescape(raw),
+        IncludeTarget::Module(module_path) => {
+            let mut names : [str] = [];
+            for segment in module_path.segments {
+                names.push(segment.name.name);
+            }
+            path::with_extension(path::join_all("", names), "xrh")
+        }
+    };
+
+    let mut found : str? = none;
+    let next_to_includer : str = path::join(directory, relative);
+    if fs::is_file(next_to_includer) {
+        found = some(next_to_includer);
+    } else {
+        for library_dir in loader.options.library_paths {
+            let candidate : str = path::join(library_dir, relative);
+            if fs::is_file(candidate) {
+                found = some(candidate);
+                break;
+            }
+        }
+    }
+    let file : str = found ?? {
+        let error : Diagnostic = diagnostic::error("E0202", at.file, at.start, at.end)
+            .label(f"cannot find `{relative}`")
+            .note(f"looked next to the including file, in {directory}");
+        loader.errors.push(error);
+        return;
+    };
+
+    // Moduł nagłówka to „rodzeństwo” modułu dołączającego:
+    // `main.xore` (moduł `app`) dołącza `math.xrh` → moduł `app::math`,
+    // `utils.xro` (moduł `app::utils`) dołącza `math.xrh` → też `app::math`.
+    let mut module_path : [str] = loader.modules[includer].path.clone();
+    if module_path.len() > 1 {
+        module_path.pop(); // moduł główny (`app`, `std`) zostaje rodzicem
+    }
+    module_path.push(path::file_stem(file));
+    let origin : Origin = loader.modules[includer].origin.clone();
+    match load_file(loader, file, module_path, ModuleKind::Header, origin) {
+        some(header) => {
+            loader.includes_from.push(includer);
+            loader.includes_to.push(header);
+        }
+        none => {}
+    }
+}
+
+// ---------- wczytywanie pliku ----------
+
+// Wczytuje i parsuje plik (raz). Zwraca indeks modułu.
+fn load_file(mut loader : Loader, file : str, own module_path : [str], kind : ModuleKind, own origin : Origin) -> usize? {
+    let key : str = fs::canonicalize(file) ?? file;
+    for index in 0..loader.keys.len() {
+        if loader.keys[index] == key {
+            return some(index);
+        }
+    }
+
+    let mut read_failed : bool = false;
+    let text : str = fs::read_file(file) catch {
+        read_failed = true;
+        ""
+    };
+    if read_failed {
+        let reason : str = os_error::last();
+        stderr::write_str(f"cannot read {file}: {reason}\n");
+        return none;
+    }
+    let file_id : usize = loader.files.len();
+    loader.files.push(source::new(file, text));
+
+    // Lekser i parser; błędy obu, w tej kolejności (jak `xore_parser::parse_source`).
+    let mut file_lexer : Lexer = Lexer::new(file_id, text);
+    let tokens : [Token] = lexer::tokenize(file_lexer);
+    let mut file_parser : Parser = parser::new(file_id, text, tokens);
+    let module : Module = items::parse_module(file_parser);
+    for error in file_lexer.errors {
+        loader.errors.push(error.clone());
+    }
+    for error in file_parser.errors {
+        loader.errors.push(error.clone());
+    }
+
+    // Moduł tylko z nagłówkiem: dołączamy skompilowany `.xrb`, jeśli leży obok.
+    if kind == ModuleKind::Header and not has_source_sibling(file) {
+        let bitcode : str = path::with_extension(file, "xrb");
+        if fs::is_file(bitcode) {
+            loader.prebuilt_bitcode.push(bitcode);
+        }
+    }
+
+    let index : usize = loader.modules.len();
+    loader.modules.push(LoadedModule {
+        path: module_path,
+        file: file_id,
+        // Kopia, bo stage0 nie pozwala jeszcze przenieść samego pola z `file_parser`.
+        ast: file_parser.ast.clone(),
+        module,
+        kind,
+        origin,
+    });
+    loader.keys.push(key);
+    some(index)
+}
+
+// Argumenty linkera z `lib.link` biblioteki (raz na bibliotekę).
+fn read_link_file(mut loader : Loader, library : str, library_dir : str) -> unit {
+    for name in loader.linked_libraries {
+        if name == library {
+            return;
+        }
+    }
+    loader.linked_libraries.push(library);
+    let text : str = fs::read_file(path::join(library_dir, "lib.link")) catch return;
+    let mut start : usize = 0;
+    for index in 0..=text.len() {
+        if index == text.len() or text[index] == 10 {
+            let argument : str = trim(text[start..index]);
+            if argument.len() > 0 and argument[0] != 35 {
+                loader.link_arguments.push(argument);
+            }
+            start = index + 1;
+        }
+    }
+}
+
+// Tekst bez spacji, tabulatorów i końców linii na początku i końcu.
+fn trim(text : str) -> str {
+    let mut start : usize = 0;
+    let mut end : usize = text.len();
+    while start < end and is_blank(text[start]) {
+        start += 1;
+    }
+    while end > start and is_blank(text[end - 1]) {
+        end -= 1;
+    }
+    text[start..end]
+}
+
+fn is_blank(byte : u8) -> bool = byte == 32 or byte == 9 or byte == 13 or byte == 10;
+
+fn find_library(loader : Loader, name : str) -> str? {
+    for directory in loader.options.library_paths {
+        let candidate : str = path::join(directory, name);
+        if fs::is_dir(candidate) {
+            return some(candidate);
+        }
+    }
+    none
+}
+
+struct FoundFile {
+    path : str,
+    kind : ModuleKind,
+}
+
+// Szuka pliku modułu: `<base>.xro`, `<base>.xore`, a jeśli ich nie ma — `<base>.xrh`.
+fn find_module_file(base : str) -> FoundFile? {
+    for extension in ["xro", "xore"] {
+        let file : str = path::with_extension(base, extension);
+        if fs::is_file(file) {
+            return some(FoundFile { path: file, kind: ModuleKind::Source });
+        }
+    }
+    let header : str = path::with_extension(base, "xrh");
+    if fs::is_file(header) {
+        return some(FoundFile { path: header, kind: ModuleKind::Header });
+    }
+    none
+}
+
+fn has_source_sibling(header : str) -> bool {
+    fs::is_file(path::with_extension(header, "xro")) or fs::is_file(path::with_extension(header, "xore"))
+}
+
+// ---------- co moduł chce wczytać ----------
+
+enum RequestKind {
+    // `use crate::...` — ścieżka bez `crate`.
+    Crate,
+    // `use import ...`
+    Library,
+    // `#included ...`
+    Header(IncludeTarget),
+}
+
+struct Request {
+    kind : RequestKind,
+    path : [str],
+    at   : diagnostic::Span,
+}
+
+fn collect_requests(module : Module, file : usize) -> [Request] {
+    let mut requests : [Request] = [];
+    for item in module.items {
+        match item.kind {
+            ItemKind::Use(declaration) => {
+                let at : diagnostic::Span = diagnostic::span(file, declaration.tree.start, declaration.tree.end);
+                let mut leaves : [[str]] = [];
+                use_tree_leaves(declaration.tree, [], leaves);
+                for leaf in leaves {
+                    let kind : RequestKind = if declaration.library { RequestKind::Library } else { RequestKind::Crate };
+                    requests.push(Request { kind, path: leaf.clone(), at });
+                }
+            }
+            ItemKind::Include(targets) => {
+                for target in targets {
+                    let at : diagnostic::Span = diagnostic::span(file, item.start, item.end);
+                    requests.push(Request { kind: RequestKind::Header(target.clone()), path: [], at });
+                }
+            }
+            _ => {}
+        }
+    }
+    requests
+}
+
+// Wszystkie pełne ścieżki z drzewa `use`: `a::{b, c::d}` → `a::b`, `a::c::d`.
+public fn use_tree_leaves(tree : UseTree, prefix : [str], mut leaves : [[str]]) -> unit {
+    let mut full : [str] = prefix.clone();
+    for ident in tree.prefix {
+        full.push(ident.name);
+    }
+    match tree.kind {
+        UseTreeKind::Single(_) => leaves.push(full),
+        UseTreeKind::Group(children) => {
+            for child in children {
+                use_tree_leaves(child, full, leaves);
+            }
+        }
+    }
+}
+
+// ---------- pomocnicze ----------
+
+// Elementy `parts[start..end]` jako nowa lista.
+fn slice(parts : [str], start : usize, end : usize) -> [str] {
+    let mut result : [str] = [];
+    for index in start..end {
+        result.push(parts[index]);
+    }
+    result
+}
+
+// `["a", "b"]` i `", "` → `"a, b"`.
+fn join_with(parts : [str], separator : str) -> str {
+    let mut result : str = "";
+    for index in 0..parts.len() {
+        if index > 0 {
+            result = f"{result}{separator}";
+        }
+        result = f"{result}{parts[index]}";
+    }
+    result
+}
+
+// Pełna ścieżka modułu do wypisania: `["app", "models"]` → `"app::models"`.
+public fn module_name(module_path : [str]) -> str = join_with(module_path, "::");

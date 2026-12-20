@@ -1,0 +1,81 @@
+// Pojedynczy komunikat o błędzie. Odpowiednik crates/xore_diagnostics/src/diagnostic.rs.
+//
+// Tworzy się go z kodu błędu i miejsca, a potem dokłada szczegóły:
+//
+//     diagnostic::error("E0101", file, start, end)
+//         .label("expected `;` here")
+//         .help("end the statement with `;`")
+
+// Fragment pliku: bajty od `start` do `end` (bez `end`) w pliku numer `file`.
+public struct Span {
+    public file  : usize,
+    public start : usize,
+    public end   : usize,
+}
+
+// Podkreślony fragment kodu z opisem.
+public struct Label {
+    public span    : Span,
+    public message : str,
+    // główne miejsce błędu (`^^^`, czerwone) albo pomocnicze (`---`, niebieskie)
+    public primary : bool,
+}
+
+// Podpowiedź, opcjonalnie z gotowym kodem do wpisania (wyświetlanym na zielono).
+public struct Help {
+    public message : str,
+    public code    : str?,
+}
+
+public struct Diagnostic {
+    // np. "E0101"
+    public code   : str,
+    // Podkreślone miejsca. Pierwsze jest zawsze główne; błąd bez miejsca (np. linkowanie)
+    // nie ma żadnego.
+    public labels : [Label],
+    // `= note: ...`
+    public notes  : [str],
+    // `= help: ...`
+    public helps  : [Help],
+}
+
+public fn span(file : usize, start : usize, end : usize) -> Span = Span { file, start, end };
+
+// Nowy błąd o kodzie `code` w miejscu `start..end` pliku `file`.
+public fn error(code : str, file : usize, start : usize, end : usize) -> Diagnostic {
+    let primary : Label = Label { span: Span { file, start, end }, message: "", primary: true };
+    Diagnostic { code, labels: [primary], notes: [], helps: [] }
+}
+
+// Błąd niezwiązany z miejscem w kodzie. Wyświetla się bez fragmentu kodu.
+public fn global(code : str) -> Diagnostic = Diagnostic { code, labels: [], notes: [], helps: [] };
+
+impl Diagnostic {
+    // Opis przy głównym podkreśleniu, np. "expected `u8`, found `str`".
+    public fn label(own self, message : str) -> Self {
+        self.labels[0].message = message;
+        self
+    }
+
+    // Dodatkowe podkreślenie innego miejsca, np. "to close this `(`".
+    public fn secondary(own self, at : Span, message : str) -> Self {
+        self.labels.push(Label { span: at, message, primary: false });
+        self
+    }
+
+    public fn note(own self, message : str) -> Self {
+        self.notes.push(message);
+        self
+    }
+
+    public fn help(own self, message : str) -> Self {
+        self.helps.push(Help { message, code: none });
+        self
+    }
+
+    // Podpowiedź z kodem, np. `"3".parse<u8>()?`.
+    public fn suggestion(own self, message : str, code : str) -> Self {
+        self.helps.push(Help { message, code: some(code) });
+        self
+    }
+}

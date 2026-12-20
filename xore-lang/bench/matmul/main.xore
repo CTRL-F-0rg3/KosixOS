@@ -1,0 +1,31 @@
+// Mnożenie macierzy 200x200 (100 razy): tablice dwuwymiarowe i liczby zmiennoprzecinkowe.
+const N : usize = 200;
+
+fn main() -> unit {
+    let mut a : [[f64; 200]; 200] = [[0.0; 200]; 200];
+    let mut b : [[f64; 200]; 200] = [[0.0; 200]; 200];
+    let mut c : [[f64; 200]; 200] = [[0.0; 200]; 200];
+    for i in 0..N {
+        for j in 0..N {
+            a[i][j] = ((i * j) % 7) as f64 + 0.5;
+            b[i][j] = ((i + 2 * j) % 5) as f64 - 1.25;
+        }
+    }
+    for round in 0..100 {
+        for i in 0..N {
+            for k in 0..N {
+                let aik : f64 = a[i][k];
+                for j in 0..N {
+                    c[i][j] += aik * b[k][j];
+                }
+            }
+        }
+    }
+    let mut checksum : f64 = 0.0;
+    for i in 0..N {
+        for j in 0..N {
+            checksum += c[i][j];
+        }
+    }
+    print(checksum);
+}

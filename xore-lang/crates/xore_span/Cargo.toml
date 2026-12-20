@@ -1,0 +1,7 @@
+[package]
+name = "xore_span"
+description = "Pozycje w źródle, mapa plików, diagnostyki"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

@@ -1,0 +1,350 @@
+// Literały: liczby całkowite i zmiennoprzecinkowe, napisy i znaki.
+//
+// Odpowiednik crates/xore_lexer/src/literals.rs.
+
+use crate::lexer::escapes;
+use crate::lexer::escapes::{Escape, EscapeProblem};
+use crate::diagnostics::diagnostic::{Diagnostic, Span};
+use crate::lexer::lexer;
+use crate::lexer::lexer::Lexer;
+use crate::lexer::token::TokenKind;
+use crate::text::chars;
+
+// Lista poprawnych sekwencji ucieczki, pokazywana w podpowiedziach.
+const VALID_ESCAPES : str = "\\n \\t \\r \\0 \\\\ \\\" \\' \\{ \\} \\u{...}";
+
+// Największa liczba całkowita (128 bitów bez znaku).
+const U128_MAX : u128 = 340282366920938463463374607431768211455;
+
+// ---------- liczby ----------
+
+// Liczba: `123`, `1_000`, `0xFF`, `0b1010`, `0o17`, `3.14`, `1.5e3`, `2E-4`.
+public fn number(mut lexer : Lexer) -> TokenKind {
+    let start : usize = lexer.cursor.pos;
+
+    let radix : u32 = radix_prefix(lexer);
+    if radix != 10 {
+        return integer_with_radix(lexer, start, radix);
+    }
+
+    eat_decimal_digits(lexer);
+    let mut is_float : bool = false;
+
+    // Część ułamkowa liczy się tylko wtedy, gdy po kropce stoi cyfra.
+    // Dzięki temu `0..10` to zakres, a `300.try_as<u8>()` to wywołanie metody.
+    if lexer.cursor.peek() == '.' and chars::is_ascii_digit(lexer.cursor.peek_nth(1)) {
+        lexer.cursor.bump(); // `.`
+        eat_decimal_digits(lexer);
+        is_float = true;
+    }
+
+    if exponent_follows(lexer) {
+        lexer.cursor.bump(); // `e` albo `E`
+        if not lexer.cursor.eat('+') {
+            lexer.cursor.eat('-');
+        }
+        eat_decimal_digits(lexer);
+        is_float = true;
+    }
+
+    if chars::is_identifier_start(lexer.cursor.peek()) {
+        return invalid_number_suffix(lexer, start);
+    }
+
+    let text : str = lexer.cursor.slice_from(start);
+    if is_float {
+        return TokenKind::Float(text);
+    }
+    parse_integer(lexer, start, text, 10)
+}
+
+// Przedrostek `0x`, `0b` albo `0o`: pobiera go i zwraca podstawę systemu (bez przedrostka — 10).
+fn radix_prefix(mut lexer : Lexer) -> u32 {
+    if lexer.cursor.peek() != '0' {
+        return 10;
+    }
+    let radix : u32 = match lexer.cursor.peek_nth(1) {
+        'x' => 16,
+        'b' => 2,
+        'o' => 8,
+        _ => return 10,
+    };
+    lexer.cursor.bump(); // `0`
+    lexer.cursor.bump(); // `x`, `b` albo `o`
+    radix
+}
+
+// Cyfry po przedrostku, np. `FF` w `0xFF`.
+fn integer_with_radix(mut lexer : Lexer, start : usize, radix : u32) -> TokenKind {
+    // Czytamy wszystkie znaki alfanumeryczne, żeby np. `0b102` zgłosić jako jeden błąd.
+    let digits_start : usize = lexer.cursor.pos;
+    while is_ascii_alphanumeric(lexer.cursor.peek()) or lexer.cursor.peek() == '_' {
+        lexer.cursor.bump();
+    }
+    let digits : str = lexer.cursor.slice_from(digits_start);
+    let prefix : str = lexer.cursor.text[start..start + 2];
+
+    if not has_digit(digits) {
+        let example : str = match radix {
+            16 => "0xFF",
+            2 => "0b1010",
+            _ => "0o17",
+        };
+        let at : Span = lexer.span_from(start);
+        lexer.report(
+            lexer::error("E0006", at)
+                .label(f"expected digits after `{prefix}`")
+                .suggestion("for example:", example),
+        );
+        return TokenKind::Invalid;
+    }
+    for index in 0..digits.len() {
+        let c : char = digits[index] as char;
+        if c != '_' and chars::digit_value(c, radix) < 0 {
+            let at : Span = lexer.span_from(start);
+            lexer.report(
+                lexer::error("E0006", at)
+                    .label(f"`{c}` is not a valid digit in base {radix}")
+                    .note(f"numbers starting with `{prefix}` use base {radix}"),
+            );
+            return TokenKind::Invalid;
+        }
+    }
+    parse_integer(lexer, start, digits, radix)
+}
+
+// Wartość liczby zapisanej cyframi `digits` (mogą zawierać `_`) w systemie `radix`.
+fn parse_integer(mut lexer : Lexer, start : usize, digits : str, radix : u32) -> TokenKind {
+    let mut value : u128 = 0;
+    for index in 0..digits.len() {
+        let c : char = digits[index] as char;
+        if c == '_' {
+            continue;
+        }
+        let digit : u128 = chars::digit_value(c, radix) as u128;
+        // value * radix + digit > U128_MAX ?
+        if value > (U128_MAX - digit) / radix as u128 {
+            let at : Span = lexer.span_from(start);
+            lexer.report(
+                lexer::error("E0007", at)
+                    .label("this number does not fit in 128 bits")
+                    .note("the largest integer literal is 340282366920938463463374607431768211455"),
+            );
+            return TokenKind::Invalid;
+        }
+        value = value * radix as u128 + digit;
+    }
+    TokenKind::Int(value)
+}
+
+fn eat_decimal_digits(mut lexer : Lexer) -> unit {
+    while chars::is_ascii_digit(lexer.cursor.peek()) or lexer.cursor.peek() == '_' {
+        lexer.cursor.bump();
+    }
+}
+
+// Czy dalej jest wykładnik, np. `e3`, `E-5`, `e+10`?
+fn exponent_follows(lexer : Lexer) -> bool {
+    let e : char = lexer.cursor.peek();
+    if e != 'e' and e != 'E' {
+        return false;
+    }
+    let next : char = lexer.cursor.peek_nth(1);
+    if chars::is_ascii_digit(next) {
+        return true;
+    }
+    (next == '+' or next == '-') and chars::is_ascii_digit(lexer.cursor.peek_nth(2))
+}
+
+// Litery doklejone do liczby, np. `10u8` albo `123abc`.
+fn invalid_number_suffix(mut lexer : Lexer, start : usize) -> TokenKind {
+    let number : str = lexer.cursor.slice_from(start);
+    let suffix_start : usize = lexer.cursor.pos;
+    while chars::is_identifier_continue(lexer.cursor.peek()) {
+        lexer.cursor.bump();
+    }
+    let suffix : str = lexer.cursor.slice_from(suffix_start);
+    let at : Span = lexer.span_from(start);
+    lexer.report(
+        lexer::error("E0006", at)
+            .label(f"unexpected `{suffix}` after the number")
+            .note("xore has no number suffixes: the type comes from the annotation")
+            .suggestion("write the type explicitly:", f"let x : {suffix} = {number};"),
+    );
+    TokenKind::Invalid
+}
+
+fn is_ascii_alphanumeric(c : char) -> bool {
+    chars::is_ascii_letter(c) or chars::is_ascii_digit(c)
+}
+
+// Czy w tekście jest coś poza `_`?
+fn has_digit(digits : str) -> bool {
+    for index in 0..digits.len() {
+        if digits[index] != '_' as u8 {
+            return true;
+        }
+    }
+    false
+}
+
+// ---------- napisy i znaki ----------
+
+// Napis `"..."`. Może zajmować kilka linii. Token trzyma tekst między cudzysłowami.
+public fn string(mut lexer : Lexer) -> TokenKind {
+    let start : usize = lexer.cursor.pos;
+    lexer.cursor.bump(); // otwierający `"`
+    let content_start : usize = lexer.cursor.pos;
+
+    while true {
+        if lexer.cursor.at_end() {
+            let opening : Span = lexer.span_at(start, start + 1);
+            lexer.report(unterminated_string(opening));
+            return TokenKind::Invalid;
+        }
+        let content_end : usize = lexer.cursor.pos;
+        let c : char = lexer.cursor.bump();
+        if c == '"' {
+            return TokenKind::Str(lexer.cursor.text[content_start..content_end]);
+        }
+        if c == '\\' {
+            // Przy błędnej sekwencji błąd jest już zgłoszony; czytamy napis dalej.
+            escape_sequence(lexer);
+        }
+    }
+    TokenKind::Invalid
+}
+
+// Napis `f"..."` (wywoływany, gdy kursor stoi na `"` zaraz po `f`). Token trzyma surowy
+// tekst między cudzysłowami; `{...}` i sekwencje ucieczki rozkłada parser.
+// Gdy napis nie jest zamknięty, zostaje samo `f` jako nazwa (tak robi lekser w Rust).
+public fn format_string(mut lexer : Lexer, start : usize) -> TokenKind {
+    lexer.cursor.bump(); // otwierający `"`
+    let content_start : usize = lexer.cursor.pos;
+
+    while true {
+        if lexer.cursor.at_end() {
+            let opening : Span = lexer.span_at(start, start + 2);
+            lexer.report(unterminated_string(opening));
+            return TokenKind::Ident("f");
+        }
+        let content_end : usize = lexer.cursor.pos;
+        let c : char = lexer.cursor.bump();
+        if c == '"' {
+            return TokenKind::FormatStr(lexer.cursor.text[content_start..content_end]);
+        }
+        if c == '\\' {
+            escape_sequence(lexer);
+        }
+    }
+    TokenKind::Invalid
+}
+
+// Znak `'x'`, np. `'a'`, `'\n'`, `'ż'`.
+public fn char_literal(mut lexer : Lexer) -> TokenKind {
+    let start : usize = lexer.cursor.pos;
+    lexer.cursor.bump(); // otwierający `'`
+
+    if lexer.cursor.at_end() {
+        return unterminated_char(lexer, start);
+    }
+    let first : char = lexer.cursor.bump();
+    let mut value : char = first;
+    let mut valid : bool = true;
+    if first == '\'' {
+        let at : Span = lexer.span_from(start);
+        lexer.report(
+            lexer::error("E0004", at)
+                .label("empty character literal")
+                .help("a character literal holds exactly one character, e.g. `'a'`"),
+        );
+        return TokenKind::Invalid;
+    }
+    if first == '\n' {
+        return unterminated_char(lexer, start);
+    }
+    if first == '\\' {
+        let escape : Escape = escape_sequence(lexer);
+        value = escape.value;
+        valid = escape.problem == EscapeProblem::Nothing;
+    }
+
+    if not lexer.cursor.eat('\'') {
+        // Np. `'ab'`: przewijamy do zamykającego apostrofu w tej samej linii.
+        while not lexer.cursor.at_end() and lexer.cursor.peek() != '\'' and lexer.cursor.peek() != '\n' {
+            lexer.cursor.bump();
+        }
+        if not lexer.cursor.eat('\'') {
+            return unterminated_char(lexer, start);
+        }
+        let content : str = lexer.cursor.text[start + 1..lexer.cursor.pos - 1];
+        let at : Span = lexer.span_from(start);
+        lexer.report(
+            lexer::error("E0004", at)
+                .label("a character literal holds exactly one character")
+                .suggestion("for text, use a string:", f"\"{content}\""),
+        );
+        return TokenKind::Invalid;
+    }
+
+    if not valid {
+        return TokenKind::Invalid;
+    }
+    TokenKind::Char(value)
+}
+
+fn unterminated_char(mut lexer : Lexer, start : usize) -> TokenKind {
+    let opening : Span = lexer.span_at(start, start + 1);
+    lexer.report(
+        lexer::error("E0003", opening)
+            .label("this character literal is never closed")
+            .help("add a closing `'` after the character"),
+    );
+    TokenKind::Invalid
+}
+
+// Sekwencja ucieczki (wywoływana zaraz po `\`): pobiera ją i zgłasza błąd, jeśli jest zła.
+fn escape_sequence(mut lexer : Lexer) -> Escape {
+    let start : usize = lexer.cursor.pos - 1; // razem z `\`
+    let escape : Escape = escapes::read_escape(lexer.cursor.text, lexer.cursor.pos);
+    lexer.cursor.pos += escape.length;
+    let text : str = lexer.cursor.slice_from(start);
+
+    let at : Span = lexer.span_from(start);
+    match escape.problem {
+        EscapeProblem::Nothing => {}
+        EscapeProblem::Unknown => lexer.report(
+            lexer::error("E0005", at)
+                .label(f"unknown escape sequence `{text}`")
+                .note(f"valid escapes: {VALID_ESCAPES}")
+                .suggestion("for a literal backslash, double it:", f"\\{text}"),
+        ),
+        EscapeProblem::Unfinished => lexer.report(lexer::error("E0005", at).label("unfinished escape sequence")),
+        EscapeProblem::MissingOpenBrace => lexer.report(
+            lexer::error("E0005", at)
+                .label("expected `{` after `\\u`")
+                .suggestion("write the code point in braces:", "\\u{1F600}"),
+        ),
+        EscapeProblem::MissingCloseBrace => lexer.report(
+            lexer::error("E0005", at)
+                .label("expected `}` to close `\\u{...}`")
+                .note("the code point must be hexadecimal, e.g. `\\u{1F600}`"),
+        ),
+        EscapeProblem::InvalidCodePoint => {
+            // `\u{` + cyfry + `}`
+            let digits : str = text[3..text.len() - 1];
+            lexer.report(
+                lexer::error("E0005", at)
+                    .label(f"`{digits}` is not a valid Unicode code point")
+                    .note("code points go from 0 to 10FFFF, without D800-DFFF"),
+            );
+        }
+    }
+    escape
+}
+
+fn unterminated_string(opening : Span) -> Diagnostic {
+    lexer::error("E0002", opening)
+        .label("this string is never closed")
+        .help("add a closing `\"` where the string should end")
+}

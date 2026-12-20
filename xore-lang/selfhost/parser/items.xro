@@ -1,0 +1,342 @@
+// Elementy pliku: `use`, `#included`, funkcje, struktury, enumy, traity, `impl`, `type`, `const`.
+// Odpowiednik crates/xore_parser/src/items.rs.
+
+use crate::lexer::token::{Keyword, TokenKind};
+use crate::parser::functions;
+use crate::parser::parser;
+use crate::diagnostics::diagnostic;
+use crate::diagnostics::diagnostic::Span;
+use crate::parser::parser::{Parser, Reported};
+use crate::parser::statements;
+use crate::parser::statements::Parsed;
+use crate::parser::types;
+use crate::syntax::ast::{
+    Enum, Field, FunctionModifiers, GenericParam, Ident, Impl, IncludeTarget, Item, ItemKind, Module, Path, Struct,
+    Trait, TypeAlias, TypeId, TypeKind, Use, UseTree, UseTreeKind, Variant, VariantKind,
+};
+
+// Cały plik.
+public fn parse_module(mut p : Parser) -> Module {
+    Module { items: parse_items_until(p, TokenKind::Eof) }
+}
+
+// Elementy aż do `end` (końca pliku albo `}` w `impl`/`trait`). Po błędzie pomija
+// zepsuty element i czyta następny.
+fn parse_items_until(mut p : Parser, end : TokenKind) -> [Item] {
+    let mut items : [Item] = [];
+    while not parser::at(p, end) and not parser::at_eof(p) {
+        let before : usize = p.pos;
+        let mut failed : bool = false;
+        let item : Item = parse_item(p) catch {
+            failed = true;
+            Item { kind: ItemKind::Include([]), is_public: false, start: 0, end: 0 }
+        };
+        if not failed {
+            items.push(item);
+            continue;
+        }
+        parser::skip_to_next_item(p);
+        // Gwarancja postępu: jeśli nic nie zostało pominięte, zjadamy jeden token.
+        if p.pos == before and not parser::at(p, end) {
+            parser::bump(p);
+        }
+    }
+    items
+}
+
+fn parse_item(mut p : Parser) -> Item ! Reported {
+    let begin : usize = parser::start(p);
+
+    match parser::kind(p) {
+        TokenKind::Directive(_) => {
+            let targets : [IncludeTarget] = parse_include(p)?;
+            return item(p, ItemKind::Include(targets), false, begin);
+        }
+        _ => {}
+    }
+
+    // `public` albo `private` (ten drugi tylko mówi wprost to, co i tak jest domyślne).
+    let is_public : bool = parser::eat_keyword(p, Keyword::Public);
+    let has_visibility : bool = is_public or parser::eat_keyword(p, Keyword::Private);
+    let modifiers : FunctionModifiers = functions::parse_function_modifiers(p);
+
+    let kind : ItemKind = match parser::kind(p) {
+        TokenKind::Keyword(Keyword::Fn) => ItemKind::Function(functions::parse_function(p, modifiers)?),
+        _ => {
+            if modifiers.any() {
+                fail parser::unexpected(p, "`fn` after the function modifiers");
+            }
+            parse_other_item(p, has_visibility)?
+        }
+    };
+    item(p, kind, is_public, begin)
+}
+
+fn parse_other_item(mut p : Parser, has_visibility : bool) -> ItemKind ! Reported {
+    match parser::kind(p) {
+        TokenKind::Keyword(Keyword::Use) => ItemKind::Use(parse_use(p)?),
+        TokenKind::Keyword(Keyword::Struct) => ItemKind::Struct(parse_struct(p)?),
+        TokenKind::Keyword(Keyword::Enum) => ItemKind::Enum(parse_enum(p)?),
+        TokenKind::Keyword(Keyword::Trait) => ItemKind::Trait(parse_trait(p)?),
+        TokenKind::Keyword(Keyword::Impl) => ItemKind::Impl(parse_impl(p)?),
+        TokenKind::Keyword(Keyword::Type) => ItemKind::TypeAlias(parse_type_alias(p)?),
+        TokenKind::Keyword(Keyword::Const) => ItemKind::Const(statements::parse_const(p)?),
+        _ => {
+            if has_visibility {
+                fail parser::unexpected(p, "an item after `public`/`private`");
+            }
+            let parsed : Parsed = statements::parse_statement(p, true)?;
+            ItemKind::Statement(parsed.statement)
+        }
+    }
+}
+
+fn item(p : Parser, own kind : ItemKind, is_public : bool, begin : usize) -> Item {
+    Item { kind, is_public, start: begin, end: parser::previous_end(p) }
+}
+
+// ---------- use i #included ----------
+
+// `use crate::models::User;`, `use import json;`
+fn parse_use(mut p : Parser) -> Use ! Reported {
+    parser::expect_keyword(p, Keyword::Use)?;
+
+    let mut library : bool = false;
+    if parser::eat_keyword(p, Keyword::Crate) {
+        parser::expect(p, TokenKind::ColonColon)?;
+    } elif parser::eat_keyword(p, Keyword::Import) {
+        library = true;
+    } else {
+        let found : str = parser::describe(p);
+        let at : Span = parser::current_span(p);
+        fail parser::report(
+            p,
+            parser::error("E0100", at)
+                .label(f"expected `crate` or `import`, found {found}")
+                .note("`use crate::...` refers to this project, `use import ...` to a library in `lib/`")
+                .suggestion("for example:", "use crate::models::User;"),
+        );
+    }
+
+    let tree : UseTree = parse_use_tree(p)?;
+    parser::expect_semicolon(p)?;
+    Use { library, tree }
+}
+
+// `models::User`, `utils::{math, strings}`, `config as cfg`
+fn parse_use_tree(mut p : Parser) -> UseTree ! Reported {
+    let start : usize = parser::start(p);
+    let mut prefix : [Ident] = [];
+    while true {
+        if parser::at(p, TokenKind::LBrace) {
+            let open : usize = parser::bump(p).start;
+            let mut group : [UseTree] = [];
+            while not parser::at(p, TokenKind::RBrace) and not parser::at_eof(p) {
+                group.push(parse_use_tree(p)?);
+                if not parser::eat(p, TokenKind::Comma) {
+                    break;
+                }
+            }
+            parser::expect_closing(p, TokenKind::RBrace, open)?;
+            let end : usize = parser::previous_end(p);
+            return UseTree { prefix, kind: UseTreeKind::Group(group), start, end };
+        }
+        prefix.push(parser::expect_ident(p, "a module or item name")?);
+        if not parser::eat(p, TokenKind::ColonColon) {
+            break;
+        }
+    }
+    let mut alias : Ident? = none;
+    if parser::eat_keyword(p, Keyword::As) {
+        alias = some(parser::expect_ident(p, "a new name after `as`")?);
+    }
+    UseTree { prefix, kind: UseTreeKind::Single(alias), start, end: parser::previous_end(p) }
+}
+
+// `#included <"plik.xrh">;` albo `#included { "a.xrh", modul::b };`
+fn parse_include(mut p : Parser) -> [IncludeTarget] ! Reported {
+    let directive : str = match parser::kind(p) {
+        TokenKind::Directive(name) => name,
+        _ => "",
+    };
+    let at : Span = parser::current_span(p);
+    parser::bump(p);
+    if directive != "included" {
+        fail parser::report(
+            p,
+            parser::error("E0106", at)
+                .label(f"unknown directive `#{directive}`")
+                .suggestion("to include a header, write:", "#included <\"file.xrh\">;"),
+        );
+    }
+
+    let mut targets : [IncludeTarget] = [];
+    match parser::kind(p) {
+        TokenKind::Lt => {
+            let open : usize = parser::bump(p).start;
+            targets.push(parse_include_target(p)?);
+            parser::expect_closing_angle(p, open)?;
+        }
+        TokenKind::LBrace => {
+            let open : usize = parser::bump(p).start;
+            while not parser::at(p, TokenKind::RBrace) and not parser::at_eof(p) {
+                targets.push(parse_include_target(p)?);
+                if not parser::eat(p, TokenKind::Comma) {
+                    break;
+                }
+            }
+            parser::expect_closing(p, TokenKind::RBrace, open)?;
+        }
+        _ => fail parser::unexpected(p, "`<\"file.xrh\">` or `{ ... }` after `#included`"),
+    }
+
+    parser::expect_semicolon(p)?;
+    targets
+}
+
+fn parse_include_target(mut p : Parser) -> IncludeTarget ! Reported {
+    match parser::kind(p) {
+        TokenKind::Str(path) => {
+            parser::bump(p);
+            return IncludeTarget::File(path);
+        }
+        _ => {}
+    }
+    if types::at_path_start(p) {
+        return IncludeTarget::Module(types::parse_simple_path(p)?);
+    }
+    fail parser::unexpected(p, "a header file like `\"math.xrh\"`")
+}
+
+// ---------- typy danych ----------
+
+// `struct Point { x : f64, y : f64 }`
+fn parse_struct(mut p : Parser) -> Struct ! Reported {
+    parser::expect_keyword(p, Keyword::Struct)?;
+    let name : Ident = parser::expect_ident(p, "a struct name")?;
+    let generics : [GenericParam] = types::parse_generic_params(p)?;
+    let open : usize = parser::expect(p, TokenKind::LBrace)?;
+    let fields : [Field] = parse_fields(p, open)?;
+    Struct { name, generics, fields }
+}
+
+// Pola aż do `}` (otwierające `{` jest już pobrane).
+fn parse_fields(mut p : Parser, open : usize) -> [Field] ! Reported {
+    let mut fields : [Field] = [];
+    while not parser::at(p, TokenKind::RBrace) and not parser::at_eof(p) {
+        fields.push(parse_field(p)?);
+        if not parser::eat(p, TokenKind::Comma) {
+            break;
+        }
+    }
+    parser::expect_closing(p, TokenKind::RBrace, open)?;
+    fields
+}
+
+// `[public] nazwa : Typ`
+fn parse_field(mut p : Parser) -> Field ! Reported {
+    let is_public : bool = parser::eat_keyword(p, Keyword::Public);
+    if not is_public {
+        parser::eat_keyword(p, Keyword::Private);
+    }
+    let name : Ident = parser::expect_ident(p, "a field name")?;
+    parser::expect(p, TokenKind::Colon)?;
+    let ty : TypeId = types::parse_type(p)?;
+    Field { is_public, name, ty }
+}
+
+// `enum Shape { Circle(f64), Rect(f64, f64), Empty }`
+fn parse_enum(mut p : Parser) -> Enum ! Reported {
+    parser::expect_keyword(p, Keyword::Enum)?;
+    let name : Ident = parser::expect_ident(p, "an enum name")?;
+    let generics : [GenericParam] = types::parse_generic_params(p)?;
+    let open : usize = parser::expect(p, TokenKind::LBrace)?;
+    let mut variants : [Variant] = [];
+    while not parser::at(p, TokenKind::RBrace) and not parser::at_eof(p) {
+        variants.push(parse_variant(p)?);
+        if not parser::eat(p, TokenKind::Comma) {
+            break;
+        }
+    }
+    parser::expect_closing(p, TokenKind::RBrace, open)?;
+    Enum { name, generics, variants }
+}
+
+fn parse_variant(mut p : Parser) -> Variant ! Reported {
+    let start : usize = parser::start(p);
+    let name : Ident = parser::expect_ident(p, "a variant name")?;
+    match parser::kind(p) {
+        TokenKind::LParen => {
+            let open : usize = parser::bump(p).start;
+            let mut fields : [TypeId] = [];
+            while not parser::at(p, TokenKind::RParen) and not parser::at_eof(p) {
+                fields.push(types::parse_type(p)?);
+                if not parser::eat(p, TokenKind::Comma) {
+                    break;
+                }
+            }
+            parser::expect_closing(p, TokenKind::RParen, open)?;
+            Variant { name, kind: VariantKind::Tuple(fields), start, end: parser::previous_end(p) }
+        }
+        TokenKind::LBrace => {
+            let open : usize = parser::bump(p).start;
+            let fields : [Field] = parse_fields(p, open)?;
+            Variant { name, kind: VariantKind::Struct(fields), start, end: parser::previous_end(p) }
+        }
+        _ => Variant { name, kind: VariantKind::Unit, start, end: parser::previous_end(p) },
+    }
+}
+
+// `trait Describe { fn describe(self) -> str; }`
+fn parse_trait(mut p : Parser) -> Trait ! Reported {
+    parser::expect_keyword(p, Keyword::Trait)?;
+    let name : Ident = parser::expect_ident(p, "a trait name")?;
+    let generics : [GenericParam] = types::parse_generic_params(p)?;
+    let items : [Item] = parse_item_block(p)?;
+    Trait { name, generics, items }
+}
+
+// `impl Point { ... }` albo `impl Describe for Point { ... }`
+fn parse_impl(mut p : Parser) -> Impl ! Reported {
+    parser::expect_keyword(p, Keyword::Impl)?;
+    let generics : [GenericParam] = types::parse_generic_params(p)?;
+    let first : TypeId = types::parse_type(p)?;
+
+    let mut trait_path : Path? = none;
+    let mut self_type : TypeId = first;
+    if parser::eat_keyword(p, Keyword::For) {
+        trait_path = some(type_into_trait(p, first)?);
+        self_type = types::parse_type(p)?;
+    }
+
+    let items : [Item] = parse_item_block(p)?;
+    Impl { generics, trait_path, self_type, items }
+}
+
+fn type_into_trait(mut p : Parser, ty : TypeId) -> Path ! Reported {
+    match p.ast.types[ty].kind {
+        TypeKind::Path(path) => return path.clone(),
+        _ => {}
+    }
+    let at : Span = diagnostic::span(p.file, p.ast.types[ty].start, p.ast.types[ty].end);
+    fail parser::report(p, parser::error("E0100", at).label("expected a trait name before `for`"))
+}
+
+// `{ elementy }` w `trait` i `impl`.
+fn parse_item_block(mut p : Parser) -> [Item] ! Reported {
+    let open : usize = parser::expect(p, TokenKind::LBrace)?;
+    let items : [Item] = parse_items_until(p, TokenKind::RBrace);
+    parser::expect_closing(p, TokenKind::RBrace, open)?;
+    items
+}
+
+// `type Id = u64;`
+fn parse_type_alias(mut p : Parser) -> TypeAlias ! Reported {
+    parser::expect_keyword(p, Keyword::Type)?;
+    let name : Ident = parser::expect_ident(p, "a type name")?;
+    let generics : [GenericParam] = types::parse_generic_params(p)?;
+    parser::expect(p, TokenKind::Eq)?;
+    let ty : TypeId = types::parse_type(p)?;
+    parser::expect_semicolon(p)?;
+    TypeAlias { name, generics, ty }
+}

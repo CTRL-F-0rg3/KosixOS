@@ -1,0 +1,463 @@
+// `build`: plik źródłowy → plik wykonywalny. Odpowiednik crates/xore/src/build.rs.
+//
+//     wczytanie (loader) → analiza (sema) → LLVM IR (codegen) → build/<rodzaj>/xrb/*.xrb
+//       → połączenie modułów → optymalizacja → .o → linker → program / .elf → .bin
+//
+// Program dla systemu (`exe`) i bez systemu (`elf`, `bin`) to dwa osobne przebiegi:
+// różnią się dostępnością `std` i punktem wejścia.
+//
+// Artefakty:
+//     build/
+//       exe/xrb/app.xrb, std.io.xrb, ...   moduły jako bitcode
+//       exe/app.o                          plik obiektowy
+//       app                                program (app.exe na Windows)
+//       elf/...                            to samo dla wersji bez systemu
+//       app.elf, app.bin
+//       mylib/lib.xrb, mylib/lib.xrh       biblioteka (`--lib`)
+//
+// Wypisuje to samo co `xore build` (poza czasem w `Finished`).
+
+use import std::env;
+use import std::fs;
+use import std::io;
+use crate::codegen::compile;
+use crate::codegen::compile::{Compilation, Linked};
+use crate::codegen::target;
+use crate::diagnostics::diagnostic;
+use crate::diagnostics::diagnostic::Diagnostic;
+use crate::diagnostics::render;
+use crate::diagnostics::render::Renderer;
+use crate::diagnostics::source::SourceFile;
+use crate::driver::elf2bin;
+use crate::driver::elf2bin::BinImage;
+use crate::driver::header;
+use crate::driver::link;
+use crate::driver::link::{LinkError, LinkKind, LinkRequest};
+use crate::driver::options;
+use crate::driver::options::{BuildOptions, Emit};
+use crate::loader::loader;
+use crate::loader::loader::{Loader, LoadOptions};
+use crate::sema::analyzer;
+use crate::sema::analyzer::{Analyzer, AnalyzeOptions};
+use crate::sema::collect;
+use crate::text::path;
+use crate::text::stderr;
+
+// Wynik udanego budowania.
+public struct Built {
+    // Zbudowany zwykły program (`--emit exe`), jeśli był.
+    public executable : str?,
+}
+
+// Jeden przebieg kompilacji: z systemem (`std`) albo bez.
+enum Flavor {
+    Hosted,
+    Freestanding,
+}
+
+struct Build {
+    options       : BuildOptions,
+    name          : str,
+    out_dir       : str,
+    library_paths : [str],
+}
+
+// Wyniki jednego przebiegu (`none` z `run_flavor` oznacza błąd, już wypisany).
+struct FlavorResult {
+    executable : str?,
+}
+
+public fn build(options : BuildOptions) -> Built? {
+    let started : u64 = now_nanoseconds();
+    let name : str = options.name ?? path::file_stem(options.input);
+    let out_dir : str = options.out_dir ?? path::join(path::parent(options.input), "build");
+    let state : Build = Build {
+        options: options.clone(),
+        name,
+        out_dir,
+        library_paths: library_paths(options.input),
+    };
+
+    // Które przebiegi są potrzebne. Same pliki pośrednie (ll, asm...) — wersja dla systemu.
+    let wants_exe : bool = options::wants(options, Emit::Exe);
+    let wants_freestanding : bool = options::wants(options, Emit::Elf) or options::wants(options, Emit::Bin);
+    let mut flavors : [Flavor] = [];
+    if wants_exe or not wants_freestanding {
+        flavors.push(Flavor::Hosted);
+    }
+    if wants_freestanding {
+        flavors.push(Flavor::Freestanding);
+    }
+
+    let mut built : Built = Built { executable: none };
+    let several : bool = flavors.len() > 1;
+    for flavor in flavors {
+        let label : str = if not several {
+            ""
+        } else {
+            match flavor {
+                Flavor::Hosted => " [exe]",
+                Flavor::Freestanding => " [elf]",
+            }
+        };
+        let result : FlavorResult = run_flavor(state, flavor, several, label) ?? return none;
+        match result.executable {
+            some(executable) => { built.executable = some(executable); }
+            none => {}
+        }
+    }
+    let elapsed : u64 = now_nanoseconds() - started;
+    // Sekundy z dwoma miejscami po przecinku, jak `{:.2}` w Rust.
+    let hundredths : u64 = (elapsed + 5000000) / 10000000;
+    let fraction : u64 = hundredths % 100;
+    let padding : str = if fraction < 10 { "0" } else { "" };
+    status("Finished", f"in {hundredths / 100}.{padding}{fraction}s");
+    some(built)
+}
+
+// Jeden przebieg; zwraca ścieżkę zbudowanego programu (dla `exe`).
+fn run_flavor(state : Build, flavor : Flavor, several_flavors : bool, label : str) -> FlavorResult? {
+    let options : BuildOptions = state.options.clone();
+    let hosted : bool = match flavor {
+        Flavor::Hosted => true,
+        Flavor::Freestanding => false,
+    };
+    let no_files : [SourceFile] = [];
+
+    // 1. wczytanie
+    let load_options : LoadOptions = LoadOptions {
+        crate_name: state.name,
+        library_paths: state.library_paths.clone(),
+        implicit_modules: implicit_modules(hosted),
+    };
+    let program : Loader = loader::load(options.input, load_options) ?? return none;
+    if program.errors.len() > 0 {
+        report(state, program.files, program.errors);
+        return none;
+    }
+
+    // 2. analiza
+    let mut a : Analyzer = analyzer::new(AnalyzeOptions { require_main: not options.library, std_available: hosted });
+    collect::run(a, program);
+    if a.errors.len() > 0 {
+        report(state, program.files, a.errors);
+        return none;
+    }
+
+    // 3. generowanie kodu
+    let codegen_options : compile::Options = compile::Options {
+        hosted,
+        target: options.target,
+        optimization: options.optimization,
+        with_entry: not options.library,
+        include_libraries: not options.library,
+    };
+    let mut error : str = "";
+    let compilation : Compilation = compile::generate(a, codegen_options, error) ?? {
+        report_global(state, program.files, "E0501", error);
+        return none;
+    };
+    let triple : str = compilation.machine.triple;
+    status("Compiling", f"{state.name}{label} ({triple})");
+
+    let directory : str = match flavor {
+        Flavor::Hosted => "exe",
+        Flavor::Freestanding => "elf",
+    };
+    let work_dir : str = path::join(state.out_dir, directory);
+    let units_dir : str = path::join(work_dir, "xrb");
+    compile::write_units(compilation, units_dir, error) ?? {
+        report_global(state, program.files, "E0501", error);
+        return none;
+    };
+
+    // 4. łączenie modułów i optymalizacja
+    let linked : Linked = compile::link(compilation, program.prebuilt_bitcode, not options.library, error) ?? {
+        report_global(state, program.files, "E0500", error);
+        return none;
+    };
+    if report_on(state, program.files, "E0501", compile::optimize(linked)) {
+        return none;
+    }
+
+    // 5. pliki pośrednie
+    let suffix : str = if several_flavors and not hosted { "-elf" } else { "" };
+    let base : str = path::join(state.out_dir, f"{state.name}{suffix}");
+    let mut produced : [str] = [];
+
+    // Biblioteka: gotowy katalog `build/<nazwa>/` z `lib.xrb` i `lib.xrh` do skopiowania do `lib/`.
+    if options.library {
+        let package : str = path::join(state.out_dir, state.name);
+        let header_path : str = path::join(package, "lib.xrh");
+        let bitcode_path : str = path::join(package, "lib.xrb");
+        let text : str = header::generate(a, program);
+        if not compile::create_dir_all(package) or not compile::write_file(header_path, text) {
+            report_global(state, program.files, "E0501", f"cannot write `{package}`: the files cannot be written");
+            return none;
+        }
+        if report_on(state, program.files, "E0501", compile::write_bitcode(linked, bitcode_path)) {
+            return none;
+        }
+        produced.push(bitcode_path);
+        produced.push(header_path);
+    }
+
+    for emit in options.emit {
+        match emit {
+            Emit::Xrb => {
+                if not options.library {
+                    let file : str = f"{base}.xrb";
+                    if report_on(state, program.files, "E0501", compile::write_bitcode(linked, file)) {
+                        return none;
+                    }
+                    produced.push(file);
+                }
+            }
+            Emit::Ll => {
+                let file : str = f"{base}.ll";
+                if report_on(state, program.files, "E0501", compile::write_ir(linked, file)) {
+                    return none;
+                }
+                produced.push(file);
+            }
+            Emit::Asm => {
+                let file : str = f"{base}.s";
+                if report_on(state, program.files, "E0501", compile::write_assembly(linked, file)) {
+                    return none;
+                }
+                produced.push(file);
+            }
+            _ => {}
+        }
+    }
+
+    let wants_object : bool = options::wants(options, Emit::Obj);
+    let object : str = if wants_object { f"{base}.o" } else { path::join(work_dir, f"{state.name}.o") };
+    let needs_object : bool = wants_object or options::wants(options, Emit::Exe) or options::wants(options, Emit::Elf)
+        or options::wants(options, Emit::Bin);
+    if needs_object {
+        if report_on(state, program.files, "E0501", compile::write_object(linked, object)) {
+            return none;
+        }
+        if wants_object {
+            produced.push(object);
+        }
+    }
+
+    // 6. linkowanie
+    let mut executable : str? = none;
+    if hosted and options::wants(options, Emit::Exe) {
+        let extension : str = if target::is_windows(linked.machine) { ".exe" } else { "" };
+        let default_path : str = path::join(state.out_dir, f"{state.name}{extension}");
+        let output : str = options.output ?? default_path;
+        if not link_object(state, program, object, output, LinkKind::Hosted) {
+            return none;
+        }
+        produced.push(output);
+        executable = some(output);
+    }
+    if not hosted {
+        let wants_elf : bool = options::wants(options, Emit::Elf);
+        let wants_bin : bool = options::wants(options, Emit::Bin);
+        let mut elf : str = if wants_elf { f"{base}.elf" } else { path::join(work_dir, f"{state.name}.elf") };
+        if wants_elf {
+            match options.output {
+                some(output) => { elf = output; }
+                none => {}
+            }
+        }
+        if not link_object(state, program, object, elf, LinkKind::Freestanding) {
+            return none;
+        }
+        if wants_elf {
+            produced.push(elf);
+        }
+        if wants_bin {
+            let mut bin : str = f"{base}.bin";
+            if not wants_elf {
+                match options.output {
+                    some(output) => { bin = output; }
+                    none => {}
+                }
+            }
+            let image : BinImage = elf2bin::elf_to_bin(elf, bin, error) ?? {
+                report_global(state, program.files, "E0500", error);
+                return none;
+            };
+            let load_at : str = hex(image.load_address);
+            let entry : str = hex(image.entry);
+            status("Image", f"{bin} (load at {load_at}, entry {entry}, {image.size} bytes)");
+            produced.push(bin);
+        }
+    }
+
+    for file in produced {
+        status("Created", file);
+    }
+    some(FlavorResult { executable })
+}
+
+// Linkuje plik obiektowy; przy błędzie wypisuje go i zwraca `false`.
+fn link_object(state : Build, program : Loader, object : str, output : str, kind : LinkKind) -> bool {
+    let parent : str = path::parent(output);
+    if parent.len() > 0 {
+        compile::create_dir_all(parent);
+    }
+    let hosted : bool = match kind {
+        LinkKind::Hosted => true,
+        LinkKind::Freestanding => false,
+    };
+    let request : LinkRequest = LinkRequest {
+        objects: [object],
+        output,
+        kind,
+        arguments: program.link_arguments.clone(),
+        script: state.options.linker_script,
+        target: state.options.target,
+    };
+    let failure : LinkError = link::link(request) ?? return true;
+
+    let mut d : Diagnostic = diagnostic::global("E0500").note(failure.message);
+    match failure.command {
+        some(command) => { d = d.note(f"command: {command}"); }
+        none => {}
+    }
+    if failure.output.len() > 0 {
+        d = d.note(failure.output);
+    }
+    let help : str = if hosted {
+        "check that a C compiler (cc, clang or gcc) is installed, or set XORE_CC"
+    } else {
+        "check that ld.lld is installed, or set XORE_LD"
+    };
+    d = d.help(help);
+    report(state, program.files, [d]);
+    false
+}
+
+// Wypisuje błędy z kodu i podsumowanie.
+fn report(state : Build, files : [SourceFile], errors : [Diagnostic]) -> unit {
+    let renderer : Renderer = Renderer { colors: render::should_use_colors() };
+    for error in errors {
+        render::render(renderer, files, error);
+    }
+    render::render_summary(renderer, errors.len(), state.name);
+}
+
+// Błąd bez miejsca w kodzie (generowanie kodu, linkowanie).
+fn report_global(state : Build, files : [SourceFile], code : str, message : str) -> unit {
+    report(state, files, [diagnostic::global(code).note(message)]);
+}
+
+// Dla funkcji zwracających `str?` (`none` — udało się): `true`, gdy był błąd (już wypisany).
+fn report_on(state : Build, files : [SourceFile], code : str, result : str?) -> bool {
+    let message : str = result ?? return false;
+    report_global(state, files, code, message);
+    true
+}
+
+// `Compiling`, `Created`... wyrównane do prawej na 12 znakach, jak `{:>12}` w Rust.
+public fn status(label : str, text : str) -> unit {
+    let mut line : str = "";
+    for _ in label.len()..12 {
+        line = f"{line} ";
+    }
+    print(f"{line}{label} {text}");
+}
+
+// `0x1000`, jak `{:#x}` w Rust.
+fn hex(value : u64) -> str {
+    let digits : str = "0123456789abcdef";
+    let mut text : str = "";
+    let mut rest : u64 = value;
+    while true {
+        let digit : usize = (rest % 16) as usize;
+        text = f"{digits[digit..digit + 1]}{text}";
+        rest = rest / 16;
+        if rest == 0 {
+            break;
+        }
+    }
+    f"0x{text}"
+}
+
+// ---------- biblioteki ----------
+
+// Moduły wczytywane zawsze, bez `use`. Tylko program dla systemu ma `std`.
+public fn implicit_modules(hosted : bool) -> [[str]] {
+    if not hosted {
+        return [];
+    }
+    [["std", "io"], ["std", "rt"], ["std", "fmt"]]
+}
+
+// Katalogi bibliotek dla programu `input`: najpierw `lib/` obok pliku głównego, potem `core`/`std`.
+public fn library_paths(input : str) -> [str] {
+    let mut paths : [str] = [path::join(path::parent(input), "lib")];
+    match bundled_library_dir() {
+        some(bundled) => paths.push(bundled),
+        none => stderr::write_str(
+            "warning: the bundled libraries (core, std) were not found; set XORE_LIB to their directory\n",
+        ),
+    }
+    paths
+}
+
+// Katalog z bibliotekami `core` i `std`. Szukamy kolejno: `$XORE_LIB`,
+// `<katalog programu>/../lib` (instalacja), `<katalog programu>/../../lib` (`selfhost/build`).
+fn bundled_library_dir() -> str? {
+    let mut candidates : [str] = [];
+    match env::var("XORE_LIB") {
+        some(directory) => candidates.push(directory),
+        none => {}
+    }
+    match fs::canonicalize("/proc/self/exe") {
+        some(program) => {
+            let program_dir : str = path::parent(program);
+            candidates.push(path::join(program_dir, "../lib"));
+            candidates.push(path::join(program_dir, "../../lib"));
+        }
+        none => {}
+    }
+    for directory in candidates {
+        for library in ["core", "std"] {
+            if fs::is_file(path::join(path::join(directory, library), "lib.xro")) {
+                return some(fs::canonicalize(directory) ?? directory);
+            }
+        }
+    }
+    none
+}
+
+// ---------- czas ----------
+
+// `struct timespec` z C: dwie liczby 64-bitowe (sekundy, nanosekundy).
+extern fn clock_gettime(clock : i32, time : usize) -> i32;
+extern fn calloc(count : usize, size : usize) -> usize;
+extern fn free(pointer : usize) -> unit;
+extern fn xore_pointer_text(pointer : usize) -> str;
+
+const CLOCK_MONOTONIC : i32 = 1;
+
+// Czas zegara monotonicznego w nanosekundach (do liczenia, ile trwało budowanie).
+fn now_nanoseconds() -> u64 {
+    // Zapas zer za strukturą: bajty czytamy jako napisy zakończone zerem.
+    let time : usize = calloc(32, 1);
+    clock_gettime(CLOCK_MONOTONIC, time);
+    let seconds : u64 = read_u64(time);
+    let nanoseconds : u64 = read_u64(time + 8);
+    free(time);
+    seconds * 1000000000 + nanoseconds
+}
+
+// Liczba little-endian spod adresu. xore nie ma wskaźników: bajt pod adresem `p` to pierwszy
+// znak napisu zaczynającego się w `p` (pusty napis — bajt zero).
+fn read_u64(pointer : usize) -> u64 {
+    let mut value : u64 = 0;
+    for index in 0..8 as usize {
+        let text : str = xore_pointer_text(pointer + index);
+        let byte : u64 = if text.len() == 0 { 0 } else { text[0] as u64 };
+        value = value | (byte << (8 * index as u64));
+    }
+    value
+}

@@ -1,0 +1,700 @@
+// Wyrażenia. Odpowiednik crates/xore_parser/src/expressions.rs.
+//
+// Priorytety operatorów, od najsłabiej do najmocniej wiążącego:
+//
+//     1   |>                          xs |> map(f) |> sum()
+//     2   catch                       divide(a, b) catch 0.0
+//     3   ..  ..=                     0..n + 1
+//     4   ??                          maybe ?? 42
+//     5   or
+//     6   and
+//     7   not (przedrostek)           not a == b  →  not (a == b)
+//     8   ==  !=  <  <=  >  >=
+//     9   |  (bitowe)
+//     10  ^
+//     11  &
+//     12  <<  >>
+//     13  +  -
+//     14  *  /  %
+//     15  as                          a * b as f64  →  a * (b as f64)
+//     16  -x  ~x
+//     17  **  (prawostronnie łączne)  -2 ** 2  →  -(2 ** 2)
+//     18  f()  a[i]  .x  .m()  ?  ?.  await
+//
+// Operatory dwuargumentowe są łączne lewostronnie: `a - b - c` to `(a - b) - c`.
+
+use crate::lexer::token::{Keyword, Token, TokenKind};
+use crate::parser::format;
+use crate::parser::parser;
+use crate::parser::parser::{Checkpoint, Parser, Reported};
+use crate::parser::patterns;
+use crate::parser::statements;
+use crate::parser::types;
+use crate::syntax::ast::{
+    Argument, BinaryOp, BlockId, ExprId, ExprKind, FieldInit, Ident, IfBranch, MapEntry, MatchArm, MethodCall,
+    Param, ParamMode, Path, PathSegment, PatternId, TypeId, UnaryOp,
+};
+
+const PIPE : u8 = 1;
+const CATCH : u8 = 2;
+const RANGE : u8 = 3;
+const COALESCE : u8 = 4;
+const OR : u8 = 5;
+const AND : u8 = 6;
+const COMPARISON : u8 = 8;
+const BIT_OR : u8 = 9;
+const BIT_XOR : u8 = 10;
+const BIT_AND : u8 = 11;
+const SHIFT : u8 = 12;
+const ADDITION : u8 = 13;
+const MULTIPLICATION : u8 = 14;
+
+// Operator stojący między dwoma wyrażeniami: zwykły (`op`) albo zakres (`is_range`).
+struct Infix {
+    op         : BinaryOp,
+    is_range   : bool,
+    inclusive  : bool,
+    precedence : u8,
+}
+
+fn binary(op : BinaryOp, precedence : u8) -> Infix? = some(Infix { op, is_range: false, inclusive: false, precedence });
+
+fn range(inclusive : bool) -> Infix? = some(Infix { op: BinaryOp::Add, is_range: true, inclusive, precedence: RANGE });
+
+// Rozpoznaje operator dwuargumentowy i zwraca go razem z priorytetem.
+fn infix_operator(kind : TokenKind) -> Infix? {
+    match kind {
+        TokenKind::PipeGt => binary(BinaryOp::Pipe, PIPE),
+        TokenKind::Keyword(Keyword::Catch) => binary(BinaryOp::Catch, CATCH),
+        TokenKind::DotDot => range(false),
+        TokenKind::DotDotEq => range(true),
+        TokenKind::QuestionQuestion => binary(BinaryOp::Coalesce, COALESCE),
+        TokenKind::Keyword(Keyword::Or) => binary(BinaryOp::Or, OR),
+        TokenKind::Keyword(Keyword::And) => binary(BinaryOp::And, AND),
+        TokenKind::EqEq => binary(BinaryOp::Equal, COMPARISON),
+        TokenKind::NotEq => binary(BinaryOp::NotEqual, COMPARISON),
+        TokenKind::Lt => binary(BinaryOp::Less, COMPARISON),
+        TokenKind::Le => binary(BinaryOp::LessEqual, COMPARISON),
+        TokenKind::Gt => binary(BinaryOp::Greater, COMPARISON),
+        TokenKind::Ge => binary(BinaryOp::GreaterEqual, COMPARISON),
+        TokenKind::Pipe => binary(BinaryOp::BitOr, BIT_OR),
+        TokenKind::Caret => binary(BinaryOp::BitXor, BIT_XOR),
+        TokenKind::Amp => binary(BinaryOp::BitAnd, BIT_AND),
+        TokenKind::Shl => binary(BinaryOp::ShiftLeft, SHIFT),
+        TokenKind::Shr => binary(BinaryOp::ShiftRight, SHIFT),
+        TokenKind::Plus => binary(BinaryOp::Add, ADDITION),
+        TokenKind::Minus => binary(BinaryOp::Subtract, ADDITION),
+        TokenKind::Star => binary(BinaryOp::Multiply, MULTIPLICATION),
+        TokenKind::Slash => binary(BinaryOp::Divide, MULTIPLICATION),
+        TokenKind::Percent => binary(BinaryOp::Remainder, MULTIPLICATION),
+        _ => none,
+    }
+}
+
+// Dowolne wyrażenie.
+public fn parse_expr(mut p : Parser) -> ExprId ! Reported = parse_binary(p, 0)?;
+
+// Wyrażenie w warunku `if`/`while`/`match`/`for`: bez literałów struktur,
+// bo `{` po warunku zaczyna blok.
+public fn parse_condition(mut p : Parser) -> ExprId ! Reported {
+    let saved : bool = p.struct_literals;
+    p.struct_literals = false;
+    let condition : ExprId = parse_expr(p)?;
+    p.struct_literals = saved;
+    condition
+}
+
+// ---------- węzły ----------
+
+// Dodaje wyrażenie, które zaczyna się w `begin` i kończy na ostatnio pobranym tokenie.
+public fn add_expr(mut p : Parser, own kind : ExprKind, begin : usize) -> ExprId {
+    let end : usize = parser::previous_end(p);
+    p.ast.add_expr(kind, begin, end)
+}
+
+// Gdzie zaczyna się wyrażenie `id`.
+public fn expr_start(p : Parser, id : ExprId) -> usize = p.ast.exprs[id].start;
+
+// ---------- operatory dwuargumentowe ----------
+
+// Wyrażenie, w którym wszystkie operatory mają priorytet co najmniej `min_precedence`.
+fn parse_binary(mut p : Parser, min_precedence : u8) -> ExprId ! Reported {
+    let left : ExprId = parse_operand(p)?;
+    parse_binary_rest(p, left, min_precedence)?
+}
+
+// Dokleja kolejne operatory do już sparsowanej lewej strony.
+public fn parse_binary_rest(mut p : Parser, first : ExprId, min_precedence : u8) -> ExprId ! Reported {
+    let mut left : ExprId = first;
+    while true {
+        let operator : Infix = match infix_operator(parser::kind(p)) {
+            some(operator) => operator,
+            none => break,
+        };
+        if operator.precedence < min_precedence {
+            break;
+        }
+        parser::bump(p);
+        // `precedence + 1`: prawa strona wiąże mocniej, więc `a - b - c` == `(a - b) - c`.
+        let right : ExprId = parse_binary(p, operator.precedence + 1)?;
+        let begin : usize = expr_start(p, left);
+        if operator.is_range {
+            left = add_expr(p, ExprKind::Range(left, right, operator.inclusive), begin);
+        } else {
+            left = add_expr(p, ExprKind::Binary(operator.op, left, right), begin);
+        }
+    }
+    left
+}
+
+// Argument operatora: `not x` albo wyrażenie z rzutowaniem.
+fn parse_operand(mut p : Parser) -> ExprId ! Reported {
+    if parser::at_keyword(p, Keyword::Not) {
+        let begin : usize = parser::bump(p).start;
+        // `not` obejmuje porównanie: `not a == b` to `not (a == b)`.
+        let operand : ExprId = parse_binary(p, COMPARISON)?;
+        return add_expr(p, ExprKind::Unary(UnaryOp::Not, operand), begin);
+    }
+    let value : ExprId = parse_unary(p)?;
+    parse_cast_rest(p, value)?
+}
+
+// `x as f64` (można łączyć: `x as i64 as f64`).
+public fn parse_cast_rest(mut p : Parser, first : ExprId) -> ExprId ! Reported {
+    let mut value : ExprId = first;
+    while parser::eat_keyword(p, Keyword::As) {
+        let ty : TypeId = types::parse_type(p)?;
+        let begin : usize = expr_start(p, value);
+        value = add_expr(p, ExprKind::Cast(value, ty), begin);
+    }
+    value
+}
+
+// `-x`, `~x`.
+fn parse_unary(mut p : Parser) -> ExprId ! Reported {
+    let op : UnaryOp = match parser::kind(p) {
+        TokenKind::Minus => UnaryOp::Negate,
+        TokenKind::Tilde => UnaryOp::BitNot,
+        _ => return parse_power(p)?,
+    };
+    let begin : usize = parser::bump(p).start;
+    let operand : ExprId = parse_unary(p)?;
+    add_expr(p, ExprKind::Unary(op, operand), begin)
+}
+
+// `a ** b`. Prawa strona to znowu `parse_unary`, więc `2 ** 3 ** 2` == `2 ** (3 ** 2)`
+// i można pisać `2 ** -1`.
+fn parse_power(mut p : Parser) -> ExprId ! Reported {
+    let base : ExprId = parse_postfix(p)?;
+    if not parser::eat(p, TokenKind::StarStar) {
+        return base;
+    }
+    let exponent : ExprId = parse_unary(p)?;
+    let begin : usize = expr_start(p, base);
+    add_expr(p, ExprKind::Binary(BinaryOp::Power, base, exponent), begin)
+}
+
+// ---------- przyrostki: wywołania, pola, indeksy, `?` ----------
+
+fn parse_postfix(mut p : Parser) -> ExprId ! Reported {
+    if parser::at_keyword(p, Keyword::Await) {
+        let begin : usize = parser::bump(p).start;
+        let primary : ExprId = parse_primary(p)?;
+        // `await` obejmuje całe wywołanie, ale nie końcowe `?`:
+        // `await get(url)?` znaczy `(await get(url))?`.
+        let awaited : ExprId = parse_postfix_operators(p, primary, false)?;
+        let expr : ExprId = add_expr(p, ExprKind::Await(awaited), begin);
+        return parse_postfix_operators(p, expr, true)?;
+    }
+    let primary : ExprId = parse_primary(p)?;
+    parse_postfix_operators(p, primary, true)?
+}
+
+// Dokleja `(...)`, `[...]`, `.pole`, `.metoda()`, `?.`, `?` do wyrażenia.
+public fn parse_postfix_operators(mut p : Parser, first : ExprId, allow_try : bool) -> ExprId ! Reported {
+    let mut expr : ExprId = first;
+    while true {
+        let begin : usize = expr_start(p, expr);
+        let kind : ExprKind = match parser::kind(p) {
+            TokenKind::LParen => ExprKind::Call(expr, parse_call_arguments(p)?),
+            TokenKind::LBracket => {
+                let open : usize = parser::bump(p).start;
+                let saved : bool = p.struct_literals;
+                p.struct_literals = true;
+                let index : ExprId = parse_expr(p)?;
+                p.struct_literals = saved;
+                parser::expect_closing(p, TokenKind::RBracket, open)?;
+                ExprKind::Index(expr, index)
+            }
+            TokenKind::Dot => {
+                parser::bump(p);
+                parse_member(p, expr, false)?
+            }
+            TokenKind::QuestionDot => {
+                parser::bump(p);
+                parse_member(p, expr, true)?
+            }
+            TokenKind::Question => {
+                if not allow_try {
+                    return expr;
+                }
+                parser::bump(p);
+                ExprKind::Try(expr)
+            }
+            _ => return expr,
+        };
+        expr = add_expr(p, kind, begin);
+    }
+    expr
+}
+
+// Po kropce: `.0`, `.pole`, `.metoda(...)`, `.metoda<T>(...)`.
+fn parse_member(mut p : Parser, object : ExprId, optional : bool) -> ExprKind ! Reported {
+    match parser::kind(p) {
+        TokenKind::Int(index) => {
+            parser::bump(p);
+            return ExprKind::TupleField(object, index as u32);
+        }
+        _ => {}
+    }
+
+    let name : Ident = parser::expect_ident(p, "a field or method name")?;
+    let generics : [TypeId] = try_generic_arguments_before_call(p);
+
+    if parser::at(p, TokenKind::LParen) {
+        let arguments : [Argument] = parse_call_arguments(p)?;
+        return ExprKind::MethodCall(MethodCall { receiver: object, method: name, generics, arguments, optional });
+    }
+    ExprKind::Field(object, name, optional)
+}
+
+// `<T>` przed wywołaniem, np. `"1".parse<i32>()`. Bez `::` nie da się z góry odróżnić
+// generyków od porównania (`a < b`), więc próbujemy: udaje się tylko wtedy,
+// gdy po `>` stoi `(` albo `::`. Gdy się nie uda — pusta lista i parser wraca na `<`.
+fn try_generic_arguments_before_call(mut p : Parser) -> [TypeId] {
+    let nothing : [TypeId] = [];
+    if not parser::at(p, TokenKind::Lt) {
+        return nothing;
+    }
+    let saved : Checkpoint = parser::checkpoint(p);
+    let mut failed : bool = false;
+    let arguments : [TypeId] = types::parse_generic_arguments(p) catch {
+        failed = true;
+        []
+    };
+    if failed or not (parser::at(p, TokenKind::LParen) or parser::at(p, TokenKind::ColonColon)) {
+        parser::rewind(p, saved);
+        return nothing;
+    }
+    arguments
+}
+
+// `(a, b, nazwa: c)`
+fn parse_call_arguments(mut p : Parser) -> [Argument] ! Reported {
+    let open : usize = parser::expect(p, TokenKind::LParen)?;
+    let saved : bool = p.struct_literals;
+    p.struct_literals = true;
+    let mut arguments : [Argument] = [];
+    while not parser::at(p, TokenKind::RParen) and not parser::at_eof(p) {
+        let mut name : Ident? = none;
+        if is_ident(parser::kind(p)) and parser::nth_kind(p, 1) == TokenKind::Colon {
+            name = some(parser::expect_ident(p, "an argument name")?);
+            parser::bump(p); // `:`
+        }
+        let value : ExprId = parse_expr(p)?;
+        arguments.push(Argument { name, value });
+        if not parser::eat(p, TokenKind::Comma) {
+            break;
+        }
+    }
+    parser::expect_closing(p, TokenKind::RParen, open)?;
+    p.struct_literals = saved;
+    arguments
+}
+
+fn is_ident(kind : TokenKind) -> bool {
+    match kind {
+        TokenKind::Ident(_) => true,
+        _ => false,
+    }
+}
+
+// ---------- wyrażenia podstawowe ----------
+
+fn parse_primary(mut p : Parser) -> ExprId ! Reported {
+    let begin : usize = parser::start(p);
+
+    let kind : ExprKind = match parser::kind(p) {
+        TokenKind::Int(_) | TokenKind::Float(_) | TokenKind::Str(_) | TokenKind::Char(_)
+        | TokenKind::Keyword(Keyword::True) | TokenKind::Keyword(Keyword::False) => return parse_literal(p)?,
+
+        TokenKind::Ident(_) | TokenKind::Keyword(Keyword::SelfType) | TokenKind::Keyword(Keyword::SelfValue)
+        | TokenKind::Keyword(Keyword::Crate) => return parse_path_expression(p)?,
+
+        TokenKind::FormatStr(_) => return format::parse_format_string(p)?,
+        TokenKind::LParen => return parse_parenthesized(p)?,
+        TokenKind::LBracket => return parse_array(p)?,
+        TokenKind::LBrace => return parse_map_or_block(p)?,
+        TokenKind::Pipe => return parse_closure(p)?,
+
+        TokenKind::Keyword(Keyword::If) => return parse_if(p)?,
+        TokenKind::Keyword(Keyword::Match) => return parse_match(p)?,
+        TokenKind::Keyword(Keyword::For) => return parse_for(p)?,
+        TokenKind::Keyword(Keyword::While) => return parse_while(p)?,
+
+        TokenKind::Keyword(Keyword::Return) => {
+            parser::bump(p);
+            let mut value : ExprId? = none;
+            if can_start_expression(p) {
+                value = some(parse_expr(p)?);
+            }
+            ExprKind::Return(value)
+        }
+        TokenKind::Keyword(Keyword::Fail) => {
+            parser::bump(p);
+            ExprKind::Fail(parse_expr(p)?)
+        }
+        TokenKind::Keyword(Keyword::Break) => {
+            parser::bump(p);
+            ExprKind::Break
+        }
+        TokenKind::Keyword(Keyword::Continue) => {
+            parser::bump(p);
+            ExprKind::Continue
+        }
+        _ => fail parser::unexpected(p, "an expression"),
+    };
+
+    add_expr(p, kind, begin)
+}
+
+// Literał: liczba, napis, znak, `true`, `false`.
+public fn parse_literal(mut p : Parser) -> ExprId ! Reported {
+    let kind : ExprKind = match parser::kind(p) {
+        TokenKind::Int(value) => ExprKind::Int(value),
+        TokenKind::Float(text) => ExprKind::Float(text),
+        TokenKind::Str(text) => ExprKind::Str(text),
+        TokenKind::Char(c) => ExprKind::Char(c),
+        TokenKind::Keyword(Keyword::True) => ExprKind::Bool(true),
+        TokenKind::Keyword(Keyword::False) => ExprKind::Bool(false),
+        _ => fail parser::unexpected(p, "a literal"),
+    };
+    let token : Token = parser::bump(p);
+    p.ast.add_expr(kind, token.start, token.end)
+}
+
+// Czy bieżący token może zaczynać wyrażenie? (np. czy `return` ma wartość)
+fn can_start_expression(p : Parser) -> bool {
+    match parser::kind(p) {
+        TokenKind::Semicolon | TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket | TokenKind::Comma
+        | TokenKind::FatArrow | TokenKind::Eof => false,
+        _ => true,
+    }
+}
+
+// `x`, `json::parse`, `max_of<i32>`, a także literał struktury `Point { x: 1.0 }`.
+fn parse_path_expression(mut p : Parser) -> ExprId ! Reported {
+    let begin : usize = parser::start(p);
+    let mut segments : [PathSegment] = [];
+    while true {
+        let name : Ident = types::parse_path_segment_name(p)?;
+        let generics : [TypeId] = try_generic_arguments_before_call(p);
+        segments.push(PathSegment { name, generics });
+        if not parser::eat(p, TokenKind::ColonColon) {
+            break;
+        }
+    }
+    let end : usize = parser::previous_end(p);
+    let path : Path = Path { segments, start: begin, end };
+
+    if p.struct_literals and looks_like_struct_literal(p) {
+        return parse_struct_literal(p, path)?;
+    }
+    p.ast.add_expr(ExprKind::Path(path), begin, end)
+}
+
+// Po nazwie stoi `{`: czy to literał struktury? Sprawdzamy, czy w środku jest
+// `}`, `..`, albo `pole:`, `pole,`, `pole }`.
+fn looks_like_struct_literal(p : Parser) -> bool {
+    if not parser::at(p, TokenKind::LBrace) {
+        return false;
+    }
+    match parser::nth_kind(p, 1) {
+        TokenKind::RBrace | TokenKind::DotDot => true,
+        TokenKind::Ident(_) => match parser::nth_kind(p, 2) {
+            TokenKind::Colon | TokenKind::Comma | TokenKind::RBrace => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+// `Point { x: 1.0, y }`, `Point { x: 5.0, ..p }`
+fn parse_struct_literal(mut p : Parser, own path : Path) -> ExprId ! Reported {
+    let begin : usize = path.start;
+    let open : usize = parser::expect(p, TokenKind::LBrace)?;
+    let saved : bool = p.struct_literals;
+    p.struct_literals = true;
+    let mut fields : [FieldInit] = [];
+    let mut base : ExprId? = none;
+    while not parser::at(p, TokenKind::RBrace) and not parser::at_eof(p) {
+        if parser::eat(p, TokenKind::DotDot) {
+            base = some(parse_expr(p)?); // `..baza` musi być ostatnie
+            break;
+        }
+        let name : Ident = parser::expect_ident(p, "a field name")?;
+        let mut value : ExprId? = none;
+        if parser::eat(p, TokenKind::Colon) {
+            value = some(parse_expr(p)?);
+        }
+        fields.push(FieldInit { name, value });
+        if not parser::eat(p, TokenKind::Comma) {
+            break;
+        }
+    }
+    parser::expect_closing(p, TokenKind::RBrace, open)?;
+    p.struct_literals = saved;
+    add_expr(p, ExprKind::StructLiteral(path, fields, base), begin)
+}
+
+// `()`, `(x)`, `(a, b)`.
+fn parse_parenthesized(mut p : Parser) -> ExprId ! Reported {
+    let open : usize = parser::expect(p, TokenKind::LParen)?;
+    if parser::eat(p, TokenKind::RParen) {
+        return add_expr(p, ExprKind::Unit, open);
+    }
+
+    let saved : bool = p.struct_literals;
+    p.struct_literals = true;
+    let first : ExprId = parse_expr(p)?;
+    if parser::eat(p, TokenKind::RParen) {
+        p.struct_literals = saved;
+        return first; // zwykły nawias, tylko grupuje
+    }
+
+    let mut elements : [ExprId] = [first];
+    while parser::eat(p, TokenKind::Comma) {
+        if parser::at(p, TokenKind::RParen) {
+            break; // przecinek na końcu
+        }
+        elements.push(parse_expr(p)?);
+    }
+    parser::expect_closing(p, TokenKind::RParen, open)?;
+    p.struct_literals = saved;
+    add_expr(p, ExprKind::Tuple(elements), open)
+}
+
+// `[1, 2, 3]`, `[0; 8]`, `[]`.
+fn parse_array(mut p : Parser) -> ExprId ! Reported {
+    let open : usize = parser::expect(p, TokenKind::LBracket)?;
+    let saved : bool = p.struct_literals;
+    p.struct_literals = true;
+    if parser::eat(p, TokenKind::RBracket) {
+        p.struct_literals = saved;
+        return add_expr(p, ExprKind::Array([]), open);
+    }
+
+    let first : ExprId = parse_expr(p)?;
+    if parser::eat(p, TokenKind::Semicolon) {
+        let count : ExprId = parse_expr(p)?;
+        parser::expect_closing(p, TokenKind::RBracket, open)?;
+        p.struct_literals = saved;
+        return add_expr(p, ExprKind::ArrayRepeat(first, count), open);
+    }
+
+    let mut elements : [ExprId] = [first];
+    while parser::eat(p, TokenKind::Comma) {
+        if parser::at(p, TokenKind::RBracket) {
+            break;
+        }
+        elements.push(parse_expr(p)?);
+    }
+    parser::expect_closing(p, TokenKind::RBracket, open)?;
+    p.struct_literals = saved;
+    add_expr(p, ExprKind::Array(elements), open)
+}
+
+// `{` w miejscu wyrażenia: mapa `{ "a": 1 }` albo blok `{ ... }`.
+fn parse_map_or_block(mut p : Parser) -> ExprId ! Reported {
+    if looks_like_map(p) {
+        return parse_map(p)?;
+    }
+    let block : BlockId = statements::parse_block(p)?;
+    block_expr(p, block)
+}
+
+// Wyrażenie `{ ... }` dla gotowego bloku.
+public fn block_expr(mut p : Parser, block : BlockId) -> ExprId {
+    let begin : usize = p.ast.blocks[block].start;
+    let end : usize = p.ast.blocks[block].end;
+    p.ast.add_expr(ExprKind::Block(block), begin, end)
+}
+
+// Czy `{` zaczyna mapę `{ klucz: wartość }`, a nie blok? Sprawdzamy, czy po
+// pierwszym wyrażeniu stoi `:`. Stan parsera jest potem przywracany.
+fn looks_like_map(mut p : Parser) -> bool {
+    let saved : Checkpoint = parser::checkpoint(p);
+    parser::bump(p); // `{`
+    p.struct_literals = true;
+    let mut parsed : bool = true;
+    parse_expr(p) catch {
+        parsed = false;
+        0
+    };
+    let is_map : bool = parsed and parser::at(p, TokenKind::Colon);
+    parser::rewind(p, saved);
+    is_map
+}
+
+// `{ "a": 1, "b": 2 }`
+fn parse_map(mut p : Parser) -> ExprId ! Reported {
+    let open : usize = parser::expect(p, TokenKind::LBrace)?;
+    let saved : bool = p.struct_literals;
+    p.struct_literals = true;
+    let mut entries : [MapEntry] = [];
+    while not parser::at(p, TokenKind::RBrace) and not parser::at_eof(p) {
+        let key : ExprId = parse_expr(p)?;
+        parser::expect(p, TokenKind::Colon)?;
+        let value : ExprId = parse_expr(p)?;
+        entries.push(MapEntry { key, value });
+        if not parser::eat(p, TokenKind::Comma) {
+            break;
+        }
+    }
+    parser::expect_closing(p, TokenKind::RBrace, open)?;
+    p.struct_literals = saved;
+    add_expr(p, ExprKind::Map(entries), open)
+}
+
+// `|a, b| a + b`, `|n : i32| -> i32 { n * 2 }`, `|| 42`.
+fn parse_closure(mut p : Parser) -> ExprId ! Reported {
+    let open : usize = parser::expect(p, TokenKind::Pipe)?;
+    let mut parameters : [Param] = [];
+    while not parser::at(p, TokenKind::Pipe) and not parser::at_eof(p) {
+        let start : usize = parser::start(p);
+        let pattern : PatternId = patterns::parse_single_pattern(p)?;
+        let mut ty : TypeId? = none;
+        if parser::eat(p, TokenKind::Colon) {
+            ty = some(types::parse_type(p)?);
+        }
+        parameters.push(Param { pattern, mode: ParamMode::Borrow, ty, default: none, start, end: parser::previous_end(p) });
+        if not parser::eat(p, TokenKind::Comma) {
+            break;
+        }
+    }
+    parser::expect_closing(p, TokenKind::Pipe, open)?;
+
+    // Z typem zwracanym ciało musi być blokiem: `|n| -> i32 { ... }`.
+    let mut returns : TypeId? = none;
+    let mut body : ExprId = 0;
+    if parser::eat_arrow(p) {
+        returns = some(types::parse_type(p)?);
+        let block : BlockId = statements::parse_block(p)?;
+        body = block_expr(p, block);
+    } else {
+        body = parse_expr(p)?;
+    }
+    add_expr(p, ExprKind::Closure(parameters, returns, body), open)
+}
+
+// ---------- sterowanie ----------
+
+// Samo `if`/`match`/`for`/`while`, bez operatorów za nim (dla instrukcji w bloku).
+public fn parse_control_flow(mut p : Parser) -> ExprId ! Reported {
+    match parser::kind(p) {
+        TokenKind::Keyword(Keyword::If) => parse_if(p)?,
+        TokenKind::Keyword(Keyword::Match) => parse_match(p)?,
+        TokenKind::Keyword(Keyword::For) => parse_for(p)?,
+        TokenKind::Keyword(Keyword::While) => parse_while(p)?,
+        _ => fail parser::unexpected(p, "`if`, `match`, `for` or `while`"),
+    }
+}
+
+// `if a { } elif b { } else if c { } else { }`
+fn parse_if(mut p : Parser) -> ExprId ! Reported {
+    let begin : usize = parser::expect_keyword(p, Keyword::If)?;
+    let mut branches : [IfBranch] = [];
+
+    while true {
+        let condition : ExprId = parse_condition(p)?;
+        let body : BlockId = statements::parse_block(p)?;
+        branches.push(IfBranch { condition, body });
+
+        if parser::eat_keyword(p, Keyword::Elif) {
+            continue;
+        }
+        if parser::at_keyword(p, Keyword::Else) and parser::nth_kind(p, 1) == TokenKind::Keyword(Keyword::If) {
+            parser::bump(p); // `else`
+            parser::bump(p); // `if`
+            continue;
+        }
+        break;
+    }
+
+    let mut else_block : BlockId? = none;
+    if parser::eat_keyword(p, Keyword::Else) {
+        else_block = some(statements::parse_block(p)?);
+    }
+    add_expr(p, ExprKind::If(branches, else_block), begin)
+}
+
+// `match x { wzorzec [if warunek] => wartość, ... }`
+fn parse_match(mut p : Parser) -> ExprId ! Reported {
+    let begin : usize = parser::expect_keyword(p, Keyword::Match)?;
+    let scrutinee : ExprId = parse_condition(p)?;
+    let open : usize = parser::expect(p, TokenKind::LBrace)?;
+
+    let saved : bool = p.struct_literals;
+    p.struct_literals = true;
+    let mut arms : [MatchArm] = [];
+    while not parser::at(p, TokenKind::RBrace) and not parser::at_eof(p) {
+        let arm : MatchArm = parse_match_arm(p)?;
+        let body_is_block : bool = is_block(p, arm.body);
+        arms.push(arm);
+
+        // Przecinek oddziela ramiona; po bloku `{ ... }` można go pominąć.
+        if not parser::eat(p, TokenKind::Comma) and not body_is_block and not parser::at(p, TokenKind::RBrace) {
+            fail parser::unexpected(p, "`,` between match arms");
+        }
+    }
+    parser::expect_closing(p, TokenKind::RBrace, open)?;
+    p.struct_literals = saved;
+
+    add_expr(p, ExprKind::Match(scrutinee, arms), begin)
+}
+
+fn is_block(p : Parser, expr : ExprId) -> bool {
+    match p.ast.exprs[expr].kind {
+        ExprKind::Block(_) => true,
+        _ => false,
+    }
+}
+
+fn parse_match_arm(mut p : Parser) -> MatchArm ! Reported {
+    let pattern : PatternId = patterns::parse_pattern(p)?;
+    let mut guard : ExprId? = none;
+    if parser::eat_keyword(p, Keyword::If) {
+        guard = some(parse_expr(p)?);
+    }
+    parser::expect_arrow(p)?; // `=>` albo `->`
+    let body : ExprId = parse_expr(p)?;
+    MatchArm { pattern, guard, body }
+}
+
+// `for wzorzec in kolekcja { ... }`
+fn parse_for(mut p : Parser) -> ExprId ! Reported {
+    let begin : usize = parser::expect_keyword(p, Keyword::For)?;
+    let pattern : PatternId = patterns::parse_single_pattern(p)?;
+    parser::expect_keyword(p, Keyword::In)?;
+    let iterable : ExprId = parse_condition(p)?;
+    let body : BlockId = statements::parse_block(p)?;
+    add_expr(p, ExprKind::For(pattern, iterable, body), begin)
+}
+
+// `while warunek { ... }`
+fn parse_while(mut p : Parser) -> ExprId ! Reported {
+    let begin : usize = parser::expect_keyword(p, Keyword::While)?;
+    let condition : ExprId = parse_condition(p)?;
+    let body : BlockId = statements::parse_block(p)?;
+    add_expr(p, ExprKind::While(condition, body), begin)
+}

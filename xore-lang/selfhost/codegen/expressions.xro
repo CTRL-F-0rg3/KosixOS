@@ -1,0 +1,1057 @@
+// Wyrażenia: stałe, zmienne, wywołania, operatory, konwersje, struktury, tablice, napisy, listy.
+// Odpowiednik crates/xore_codegen/src/expr.rs.
+
+use crate::codegen::control;
+use crate::codegen::gen;
+use crate::codegen::gen::{Gen, Loop};
+use crate::codegen::glue;
+use crate::codegen::llvm;
+use crate::codegen::types;
+use crate::codegen::types::{ENUM_PAYLOAD, ENUM_TAG, LIST_CAPACITY, LIST_DATA, LIST_LENGTH, OPTIONAL_PRESENT, OPTIONAL_VALUE, STR_LENGTH, STR_POINTER};
+use crate::sema::analyzer::Analyzer;
+use crate::sema::hir::{ExprId, ExprKind, FunctionId, PlaceId, PlaceKind};
+use crate::sema::types as sema_types;
+use crate::sema::types::{TypeKind, TypeId};
+use crate::syntax::ast::{BinaryOp, ParamMode, UnaryOp};
+
+// Do tylu elementów `[x; N]` może być zwykłą wartością; większe tablice budujemy w pamięci.
+const ARRAY_REPEAT_UNROLL_LIMIT : u64 = 16;
+
+public fn expr(mut g : Gen, a : Analyzer, id : ExprId) -> usize? {
+    let t : TypeId = a.hir.exprs[id].ty;
+    match a.hir.exprs[id].kind {
+        ExprKind::Int(value) => some(llvm::const_int(gen::ty(g, a, t), value)),
+        ExprKind::Float(value) => some(llvm::const_float(gen::ty(g, a, t), value)),
+        ExprKind::Bool(value) => some(llvm::const_bool(g.l, value)),
+        ExprKind::Char(value) => some(llvm::const_int(gen::ty(g, a, sema_types::CHAR), value as u32 as u128)),
+        ExprKind::Str(text) => some(gen::string(g, text)),
+        ExprKind::Format(pieces) => format(g, a, pieces),
+        ExprKind::Unit => some(llvm::unit_value(g.l)),
+
+        ExprKind::Local(local) => {
+            let local_type : usize = gen::ty(g, a, g.local_types[local]);
+            some(llvm::load(g.l, local_type, g.locals[local]))
+        }
+        ExprKind::Move(local) => {
+            let local_type : usize = gen::ty(g, a, g.local_types[local]);
+            let value : usize = llvm::load(g.l, local_type, g.locals[local]);
+            gen::set_alive(g, local, false); // wartość ma teraz nowego właściciela
+            some(value)
+        }
+        ExprKind::Call(function, arguments) => call(g, a, function, arguments),
+        ExprKind::Unary(op, operand) => {
+            let value : usize = expr(g, a, operand) ?? return none;
+            some(unary(g, a, op, value, a.hir.exprs[operand].ty))
+        }
+        ExprKind::Binary(op, left, right) => match op {
+            BinaryOp::And => short_circuit(g, a, true, left, right),
+            BinaryOp::Or => short_circuit(g, a, false, left, right),
+            _ => {
+                let left_value : usize = expr(g, a, left) ?? return none;
+                let right_value : usize = expr(g, a, right) ?? return none;
+                some(binary(g, a, op, left_value, right_value, a.hir.exprs[left].ty, a.hir.exprs[right].ty))
+            }
+        },
+        ExprKind::Cast(value) => {
+            let converted : usize = expr(g, a, value) ?? return none;
+            some(cast(g, a, converted, a.hir.exprs[value].ty, t))
+        }
+
+        ExprKind::Variant(_, _, _) => load_from_pointer(g, a, id),
+        ExprKind::Struct(_, fields) => aggregate(g, a, t, fields),
+        ExprKind::Field(object, index) => {
+            if is_place(a, object) {
+                return load_from_pointer(g, a, id);
+            }
+            let value : usize = expr(g, a, object) ?? return none;
+            some(llvm::extract_value(g.l, value, index as u32))
+        }
+        ExprKind::Array(elements) => aggregate(g, a, t, elements),
+        ExprKind::ArrayRepeat(value, count) => {
+            if count > ARRAY_REPEAT_UNROLL_LIMIT {
+                return load_from_pointer(g, a, id);
+            }
+            let element : usize = expr(g, a, value) ?? return none;
+            some(array_repeat(g, a, element, count, t))
+        }
+        ExprKind::Index(_, _) => load_from_pointer(g, a, id),
+        ExprKind::List(elements) => list_literal(g, a, elements, t),
+        ExprKind::Temporary(_) => load_from_pointer(g, a, id),
+        ExprKind::ListLen(list) => {
+            let value : usize = expr(g, a, list) ?? return none;
+            some(llvm::extract_value(g.l, value, LIST_LENGTH))
+        }
+        ExprKind::ListPush(list, value) => {
+            if not list_push(g, a, list, value) {
+                return none;
+            }
+            some(llvm::unit_value(g.l))
+        }
+        ExprKind::ListPop(list) => list_pop(g, a, list, t),
+        ExprKind::Clone(value) => {
+            let value_type : TypeId = a.hir.exprs[value].ty;
+            if not types::is_owned(g.types, value_type) {
+                return expr(g, a, value);
+            }
+            let source : usize = expr_pointer(g, a, value) ?? return none;
+            let destination : usize = gen::temporary(g, gen::ty(g, a, value_type), "clone");
+            glue::clone_value(g, a, value_type, destination, source);
+            some(llvm::load(g.l, gen::ty(g, a, t), destination))
+        }
+        ExprKind::SomeValue(value) => {
+            let optional_type : usize = gen::ty(g, a, t);
+            let slot : usize = gen::temporary(g, optional_type, "some");
+            llvm::store(g.l, llvm::const_bool(g.l, true), llvm::struct_field_pointer(g.l, optional_type, slot, OPTIONAL_PRESENT));
+            let value_pointer : usize = llvm::struct_field_pointer(g.l, optional_type, slot, OPTIONAL_VALUE);
+            if not store_expr(g, a, value, value_pointer) {
+                return none;
+            }
+            some(llvm::load(g.l, optional_type, slot))
+        }
+        ExprKind::NoneValue => some(llvm::const_zero(gen::ty(g, a, t))),
+        ExprKind::OrElse(value, fallback) => control::or_else(g, a, value, fallback, t),
+        ExprKind::StrLen(text) => {
+            let value : usize = expr(g, a, text) ?? return none;
+            some(llvm::extract_value(g.l, value, STR_LENGTH))
+        }
+        ExprKind::StrByte(text, index) => {
+            let text_value : usize = expr(g, a, text) ?? return none;
+            let index_value : usize = expr(g, a, index) ?? return none;
+            some(str_byte(g, a, text_value, index_value))
+        }
+        ExprKind::StrSlice(text, start, end, inclusive) => {
+            let text_value : usize = expr(g, a, text) ?? return none;
+            let start_value : usize = expr(g, a, start) ?? return none;
+            let end_value : usize = expr(g, a, end) ?? return none;
+            some(str_slice(g, a, text_value, start_value, end_value, inclusive))
+        }
+
+        ExprKind::Block(block) => gen::block(g, a, block),
+        ExprKind::If(condition, then_block, else_block) => control::if_expr(g, a, condition, then_block, else_block, t),
+        ExprKind::Match(scrutinees, arms) => control::match_expr(g, a, scrutinees, arms, t),
+        ExprKind::While(condition, body) => control::while_loop(g, a, condition, body),
+        ExprKind::ForRange(variable, start, end, inclusive, body) => control::for_range(g, a, variable, start, end, inclusive, body),
+        ExprKind::ForArray(variable, array, body) => control::for_array(g, a, variable, array, body),
+        ExprKind::Break => {
+            let current : Loop = g.loops[g.loops.len() - 1];
+            gen::drop_temporaries_from(g, a, current.temporaries_depth);
+            gen::drop_scopes_from(g, a, current.scope_depth);
+            llvm::branch(g.l, current.break_to);
+            none
+        }
+        ExprKind::Continue => {
+            let current : Loop = g.loops[g.loops.len() - 1];
+            gen::drop_temporaries_from(g, a, current.temporaries_depth);
+            gen::drop_scopes_from(g, a, current.scope_depth);
+            llvm::branch(g.l, current.continue_to);
+            none
+        }
+        ExprKind::Return(value) => {
+            let result : usize = match value {
+                some(value) => expr(g, a, value) ?? return none,
+                none => llvm::unit_value(g.l),
+            };
+            gen::return_success(g, a, result);
+            none
+        }
+        ExprKind::Fail(error) => {
+            let value : usize = expr(g, a, error) ?? return none;
+            gen::return_error(g, a, value);
+            none
+        }
+        ExprKind::Try(value) => control::try_expr(g, a, value),
+        ExprKind::Catch(value, fallback) => control::catch_expr(g, a, value, fallback, t),
+        ExprKind::Assign(target, op, value) => {
+            if not assign(g, a, target, op, value) {
+                return none;
+            }
+            some(llvm::unit_value(g.l))
+        }
+        ExprKind::Assert(condition, message) => {
+            let value : usize = expr(g, a, condition) ?? return none;
+            gen::assert(g, a, value, message);
+            some(llvm::unit_value(g.l))
+        }
+    }
+}
+
+// Wartość spod adresu wyrażenia (`expr_pointer`).
+fn load_from_pointer(mut g : Gen, a : Analyzer, id : ExprId) -> usize? {
+    let pointer : usize = expr_pointer(g, a, id) ?? return none;
+    some(llvm::load(g.l, gen::ty(g, a, a.hir.exprs[id].ty), pointer))
+}
+
+// Struktura albo tablica z wartości elementów (`insertvalue` po kolei).
+fn aggregate(mut g : Gen, a : Analyzer, t : TypeId, elements : [ExprId]) -> usize? {
+    let mut result : usize = llvm::poison(gen::ty(g, a, t));
+    for index in 0..elements.len() {
+        let value : usize = expr(g, a, elements[index]) ?? return none;
+        result = llvm::insert_value(g.l, result, value, index as u32);
+    }
+    some(result)
+}
+
+// ---------- wywołania ----------
+
+fn call(mut g : Gen, a : Analyzer, id : FunctionId, arguments : [ExprId]) -> usize? {
+    let is_extern : bool = a.functions[id].is_extern;
+    let parameter_count : usize = a.functions[id].parameters.len();
+    let mut values : [usize] = [];
+    for index in 0..arguments.len() {
+        let argument : ExprId = arguments[index];
+        // Do parametru `mut` przekazujemy adres miejsca (sema sprawdziła, że to miejsce).
+        if index < a.functions[id].modes.len() and a.functions[id].modes[index] == ParamMode::Mut {
+            values.push(expr_pointer(g, a, argument) ?? return none);
+            continue;
+        }
+        let mut value : usize = expr(g, a, argument) ?? return none;
+        if is_extern {
+            value = c_argument(g, a, value, a.hir.exprs[argument].ty, index >= parameter_count);
+        }
+        values.push(value);
+    }
+
+    let callee : usize = gen::function_value(g, a, id);
+    let function_type : usize = types::function(g.types, g.l, a, a.functions[id]);
+    let result : usize = llvm::call(g.l, function_type, callee, values);
+
+    let return_type : usize = types::return_type(g.types, g.l, a, a.functions[id]);
+    if llvm::is_void(return_type) {
+        return some(llvm::unit_value(g.l));
+    }
+    if is_extern and a.functions[id].returns == sema_types::STR and not gen::is_some(a.functions[id].error) {
+        return some(c_string(g, a, result));
+    }
+    some(result)
+}
+
+// Wartość przekazywana do funkcji z C. Dodatkowe argumenty funkcji `...` (np. `printf`)
+// C rozszerza: `float` do `double`, małe liczby całkowite do `int`.
+fn c_argument(g : Gen, a : Analyzer, value : usize, t : TypeId, is_variadic_extra : bool) -> usize {
+    match a.types.kinds[t] {
+        TypeKind::Str => llvm::extract_value(g.l, value, STR_POINTER),
+        TypeKind::Float(_) => if is_variadic_extra { llvm::float_cast(g.l, value, llvm::f64_type(g.l)) } else { value },
+        TypeKind::Bool => if is_variadic_extra { llvm::zero_extend(g.l, value, llvm::int_type(g.l, 32)) } else { value },
+        TypeKind::Int(bits, signed) => {
+            if is_variadic_extra and bits < 32 {
+                llvm::int_cast(g.l, value, llvm::int_type(g.l, 32), signed)
+            } else {
+                value
+            }
+        }
+        _ => value,
+    }
+}
+
+// Napis zwrócony z C (`const char*`): długość liczymy funkcją `strlen`.
+fn c_string(g : Gen, a : Analyzer, pointer : usize) -> usize {
+    let strlen_type : usize = llvm::function_type(llvm::int_type(g.l, 64), [llvm::pointer_type(g.l)], false);
+    let strlen : usize = glue::c_function(g, "strlen", strlen_type);
+    let length : usize = llvm::call(g.l, strlen_type, strlen, [pointer]);
+    let text : usize = llvm::poison(types::str_type(g.l));
+    let with_pointer : usize = llvm::insert_value(g.l, text, pointer, STR_POINTER);
+    llvm::insert_value(g.l, with_pointer, length, STR_LENGTH)
+}
+
+// ---------- operatory ----------
+
+fn unary(g : Gen, a : Analyzer, op : UnaryOp, value : usize, t : TypeId) -> usize = match op {
+    UnaryOp::Negate => if sema_types::is_float(a.types, t) { llvm::float_neg(g.l, value) } else { llvm::neg(g.l, value) },
+    UnaryOp::Not => llvm::not_bits(g.l, value),
+    UnaryOp::BitNot => llvm::not_bits(g.l, value),
+};
+
+// `a and b` / `a or b` — prawa strona liczona tylko w razie potrzeby.
+fn short_circuit(mut g : Gen, a : Analyzer, is_and : bool, left : ExprId, right : ExprId) -> usize? {
+    let left_value : usize = expr(g, a, left) ?? return none;
+    let left_block : usize = llvm::current_block(g.l);
+    let right_block : usize = gen::new_block(g, if is_and { "and.right" } else { "or.right" });
+    let end_block : usize = gen::new_block(g, if is_and { "and.end" } else { "or.end" });
+    if is_and {
+        llvm::conditional_branch(g.l, left_value, right_block, end_block);
+    } else {
+        llvm::conditional_branch(g.l, left_value, end_block, right_block);
+    }
+
+    llvm::position_at_end(g.l, right_block);
+    let right_value : usize? = expr(g, a, right);
+    let right_end : usize = llvm::current_block(g.l);
+    if gen::is_some(right_value) {
+        llvm::branch(g.l, end_block);
+    }
+
+    llvm::position_at_end(g.l, end_block);
+    let mut values : [usize] = [llvm::const_bool(g.l, not is_and)];
+    let mut blocks : [usize] = [left_block];
+    match right_value {
+        some(value) => {
+            values.push(value);
+            blocks.push(right_end);
+        }
+        none => {}
+    }
+    some(llvm::phi(g.l, llvm::bool_type(g.l), values, blocks))
+}
+
+// Operator dwuargumentowy dla gotowych wartości (używany też przez `+=` itp.).
+public fn binary(mut g : Gen, a : Analyzer, op : BinaryOp, left : usize, right : usize, left_type : TypeId, right_type : TypeId) -> usize {
+    match a.types.kinds[left_type] {
+        TypeKind::Int(bits, signed) => int_binary(g, a, op, left, right, bits, signed, right_type),
+        TypeKind::Float(_) => float_binary(g, a, op, left, right, right_type),
+        TypeKind::Str => {
+            let equal : usize = str_equals(g, a, left, right);
+            if op == BinaryOp::NotEqual { llvm::not_bits(g.l, equal) } else { equal }
+        }
+        // Struktury, enumy z danymi, listy, tablice i `T?`: pole po polu (`xore.eq.<typ>`).
+        TypeKind::Struct(_) => compound_equal(g, a, op, left, right, left_type),
+        TypeKind::List(_) => compound_equal(g, a, op, left, right, left_type),
+        TypeKind::Array(_, _) => compound_equal(g, a, op, left, right, left_type),
+        TypeKind::Optional(_) => compound_equal(g, a, op, left, right, left_type),
+        TypeKind::Enum(id) => {
+            if not is_fieldless(a, id) {
+                return compound_equal(g, a, op, left, right, left_type);
+            }
+            // Enumy bez danych: porównujemy numery wariantów.
+            let left_tag : usize = llvm::extract_value(g.l, left, ENUM_TAG);
+            let right_tag : usize = llvm::extract_value(g.l, right, ENUM_TAG);
+            int_compare(g, op, left_tag, right_tag, false)
+        }
+        // bool i char: porównania i operacje bitowe
+        _ => match op {
+            BinaryOp::BitAnd => llvm::and_bits(g.l, left, right),
+            BinaryOp::BitOr => llvm::or_bits(g.l, left, right),
+            BinaryOp::BitXor => llvm::xor_bits(g.l, left, right),
+            _ => int_compare(g, op, left, right, false),
+        },
+    }
+}
+
+fn is_fieldless(a : Analyzer, id : usize) -> bool {
+    for variant in a.enums[id].variants {
+        if variant.fields.len() > 0 {
+            return false;
+        }
+    }
+    true
+}
+
+// `==` / `!=` dla złożonych wartości: zapisujemy je do pamięci i wołamy `xore.eq.<typ>`.
+fn compound_equal(mut g : Gen, a : Analyzer, op : BinaryOp, left : usize, right : usize, t : TypeId) -> usize {
+    let llvm_type : usize = gen::ty(g, a, t);
+    let left_slot : usize = gen::temporary(g, llvm_type, "left");
+    let right_slot : usize = gen::temporary(g, llvm_type, "right");
+    llvm::store(g.l, left, left_slot);
+    llvm::store(g.l, right, right_slot);
+    let equal : usize = glue::equal_values(g, a, t, left_slot, right_slot);
+    if op == BinaryOp::NotEqual { llvm::not_bits(g.l, equal) } else { equal }
+}
+
+fn int_binary(mut g : Gen, a : Analyzer, op : BinaryOp, left : usize, right : usize, bits : u32, signed : bool, right_type : TypeId) -> usize {
+    match op {
+        BinaryOp::Add => llvm::add(g.l, left, right),
+        BinaryOp::Subtract => llvm::sub(g.l, left, right),
+        BinaryOp::Multiply => llvm::mul(g.l, left, right),
+        BinaryOp::Divide => checked_division(g, a, op, left, right, bits, signed),
+        BinaryOp::Remainder => checked_division(g, a, op, left, right, bits, signed),
+        BinaryOp::Power => int_power(g, a, left, right, sema_types::is_signed_int(a.types, right_type)),
+        BinaryOp::BitAnd => llvm::and_bits(g.l, left, right),
+        BinaryOp::BitOr => llvm::or_bits(g.l, left, right),
+        BinaryOp::BitXor => llvm::xor_bits(g.l, left, right),
+        BinaryOp::ShiftLeft => shift(g, op, left, right, bits, signed),
+        BinaryOp::ShiftRight => shift(g, op, left, right, bits, signed),
+        _ => int_compare(g, op, left, right, signed),
+    }
+}
+
+// Przesunięcie o więcej bitów niż ma typ liczymy modulo szerokość (bez niezdefiniowanego zachowania).
+fn shift(g : Gen, op : BinaryOp, left : usize, right : usize, bits : u32, signed : bool) -> usize {
+    let left_type : usize = llvm::type_of(left);
+    let cast : usize = llvm::int_cast(g.l, right, left_type, false);
+    let amount : usize = llvm::and_bits(g.l, cast, llvm::const_int(left_type, (bits - 1) as u128));
+    if op == BinaryOp::ShiftLeft {
+        llvm::shift_left(g.l, left, amount)
+    } else if signed {
+        llvm::arithmetic_shift_right(g.l, left, amount)
+    } else {
+        llvm::logical_shift_right(g.l, left, amount)
+    }
+}
+
+fn int_compare(g : Gen, op : BinaryOp, left : usize, right : usize, signed : bool) -> usize {
+    let predicate : i32 = match op {
+        BinaryOp::Equal => llvm::INT_EQ,
+        BinaryOp::NotEqual => llvm::INT_NE,
+        BinaryOp::Less => if signed { llvm::INT_SLT } else { llvm::INT_ULT },
+        BinaryOp::LessEqual => if signed { llvm::INT_SLE } else { llvm::INT_ULE },
+        BinaryOp::Greater => if signed { llvm::INT_SGT } else { llvm::INT_UGT },
+        _ => if signed { llvm::INT_SGE } else { llvm::INT_UGE },
+    };
+    llvm::int_compare(g.l, predicate, left, right)
+}
+
+// Dzielenie z panikami zamiast niezdefiniowanego zachowania: przez zero i `MIN / -1`.
+fn checked_division(mut g : Gen, a : Analyzer, op : BinaryOp, left : usize, right : usize, bits : u32, signed : bool) -> usize {
+    let value_type : usize = llvm::type_of(left);
+    let zero : usize = llvm::const_zero(value_type);
+    let not_zero : usize = llvm::int_compare(g.l, llvm::INT_NE, right, zero);
+    gen::assert(g, a, not_zero, "attempt to divide by zero");
+
+    if signed {
+        let min : usize = llvm::const_int(value_type, (1 as u128) << ((bits - 1) as u128));
+        let minus_one : usize = llvm::const_all_ones(value_type);
+        let is_min : usize = llvm::int_compare(g.l, llvm::INT_EQ, left, min);
+        let is_minus_one : usize = llvm::int_compare(g.l, llvm::INT_EQ, right, minus_one);
+        let overflows : usize = llvm::and_bits(g.l, is_min, is_minus_one);
+        let fits : usize = llvm::not_bits(g.l, overflows);
+        gen::assert(g, a, fits, "attempt to divide with overflow");
+    }
+
+    if op == BinaryOp::Divide {
+        if signed { llvm::signed_div(g.l, left, right) } else { llvm::unsigned_div(g.l, left, right) }
+    } else {
+        if signed { llvm::signed_rem(g.l, left, right) } else { llvm::unsigned_rem(g.l, left, right) }
+    }
+}
+
+// `a ** n` dla liczb całkowitych: potęgowanie przez podnoszenie do kwadratu.
+//
+//     wynik = 1
+//     while n != 0 { if n & 1 { wynik *= a }; a *= a; n >>= 1 }
+fn int_power(mut g : Gen, a : Analyzer, base : usize, exponent : usize, exponent_signed : bool) -> usize {
+    let value_type : usize = llvm::type_of(base);
+    let i64_type : usize = llvm::int_type(g.l, 64);
+    let wide_exponent : usize = llvm::int_cast(g.l, exponent, i64_type, exponent_signed);
+    if exponent_signed {
+        let zero : usize = llvm::const_i64(g.l, 0);
+        let not_negative : usize = llvm::int_compare(g.l, llvm::INT_SGE, wide_exponent, zero);
+        gen::assert(g, a, not_negative, "negative exponent in integer `**`");
+    }
+
+    let result_slot : usize = gen::temporary(g, value_type, "pow.result");
+    let base_slot : usize = gen::temporary(g, value_type, "pow.base");
+    let exponent_slot : usize = gen::temporary(g, i64_type, "pow.exponent");
+    llvm::store(g.l, llvm::const_int(value_type, 1), result_slot);
+    llvm::store(g.l, base, base_slot);
+    llvm::store(g.l, wide_exponent, exponent_slot);
+
+    let check_block : usize = gen::new_block(g, "pow.check");
+    let step_block : usize = gen::new_block(g, "pow.step");
+    let multiply_block : usize = gen::new_block(g, "pow.multiply");
+    let square_block : usize = gen::new_block(g, "pow.square");
+    let end_block : usize = gen::new_block(g, "pow.end");
+    llvm::branch(g.l, check_block);
+
+    llvm::position_at_end(g.l, check_block);
+    let n : usize = llvm::load(g.l, i64_type, exponent_slot);
+    let more : usize = llvm::int_compare(g.l, llvm::INT_NE, n, llvm::const_i64(g.l, 0));
+    llvm::conditional_branch(g.l, more, step_block, end_block);
+
+    llvm::position_at_end(g.l, step_block);
+    let odd : usize = llvm::and_bits(g.l, n, llvm::const_i64(g.l, 1));
+    let is_odd : usize = llvm::int_compare(g.l, llvm::INT_NE, odd, llvm::const_i64(g.l, 0));
+    llvm::conditional_branch(g.l, is_odd, multiply_block, square_block);
+
+    llvm::position_at_end(g.l, multiply_block);
+    let result : usize = llvm::load(g.l, value_type, result_slot);
+    let factor : usize = llvm::load(g.l, value_type, base_slot);
+    llvm::store(g.l, llvm::mul(g.l, result, factor), result_slot);
+    llvm::branch(g.l, square_block);
+
+    llvm::position_at_end(g.l, square_block);
+    let current : usize = llvm::load(g.l, value_type, base_slot);
+    llvm::store(g.l, llvm::mul(g.l, current, current), base_slot);
+    let remaining : usize = llvm::load(g.l, i64_type, exponent_slot);
+    llvm::store(g.l, llvm::logical_shift_right(g.l, remaining, llvm::const_i64(g.l, 1)), exponent_slot);
+    llvm::branch(g.l, check_block);
+
+    llvm::position_at_end(g.l, end_block);
+    llvm::load(g.l, value_type, result_slot)
+}
+
+fn float_binary(g : Gen, a : Analyzer, op : BinaryOp, left : usize, right : usize, right_type : TypeId) -> usize {
+    match op {
+        BinaryOp::Add => llvm::float_add(g.l, left, right),
+        BinaryOp::Subtract => llvm::float_sub(g.l, left, right),
+        BinaryOp::Multiply => llvm::float_mul(g.l, left, right),
+        BinaryOp::Divide => llvm::float_div(g.l, left, right),
+        BinaryOp::Remainder => llvm::float_rem(g.l, left, right),
+        BinaryOp::Power => {
+            // `x ** n` z całkowitym `n`: wbudowane `llvm.powi`.
+            let i32_type : usize = llvm::int_type(g.l, 32);
+            let exponent : usize = llvm::int_cast(g.l, right, i32_type, sema_types::is_signed_int(a.types, right_type));
+            llvm::call_intrinsic(g.l, "llvm.powi", [llvm::type_of(left), i32_type], [left, exponent])
+        }
+        BinaryOp::Equal => llvm::float_compare(g.l, llvm::REAL_OEQ, left, right),
+        BinaryOp::NotEqual => llvm::float_compare(g.l, llvm::REAL_UNE, left, right),
+        BinaryOp::Less => llvm::float_compare(g.l, llvm::REAL_OLT, left, right),
+        BinaryOp::LessEqual => llvm::float_compare(g.l, llvm::REAL_OLE, left, right),
+        BinaryOp::Greater => llvm::float_compare(g.l, llvm::REAL_OGT, left, right),
+        _ => llvm::float_compare(g.l, llvm::REAL_OGE, left, right),
+    }
+}
+
+// ---------- napisy ----------
+
+// `napis[i]` — bajt pod indeksem, ze sprawdzeniem zakresu.
+fn str_byte(mut g : Gen, a : Analyzer, text : usize, index : usize) -> usize {
+    let wide_index : usize = index_to_i64(g, index);
+    let length : usize = llvm::extract_value(g.l, text, STR_LENGTH);
+    let in_bounds : usize = llvm::int_compare(g.l, llvm::INT_ULT, wide_index, length);
+    gen::assert(g, a, in_bounds, "string index out of bounds");
+    let bytes : usize = llvm::extract_value(g.l, text, STR_POINTER);
+    let pointer : usize = llvm::byte_offset(g.l, bytes, wide_index);
+    llvm::load(g.l, llvm::int_type(g.l, 8), pointer)
+}
+
+// `napis[start..end]` — nowy napis wskazujący na te same bajty.
+fn str_slice(mut g : Gen, a : Analyzer, text : usize, start : usize, end : usize, inclusive : bool) -> usize {
+    let first : usize = index_to_i64(g, start);
+    let mut last : usize = index_to_i64(g, end);
+    if inclusive {
+        last = llvm::add(g.l, last, llvm::const_i64(g.l, 1));
+    }
+    let length : usize = llvm::extract_value(g.l, text, STR_LENGTH);
+    let ordered : usize = llvm::int_compare(g.l, llvm::INT_ULE, first, last);
+    let inside : usize = llvm::int_compare(g.l, llvm::INT_ULE, last, length);
+    let valid : usize = llvm::and_bits(g.l, ordered, inside);
+    gen::assert(g, a, valid, "string slice out of bounds");
+
+    let bytes : usize = llvm::extract_value(g.l, text, STR_POINTER);
+    let pointer : usize = llvm::byte_offset(g.l, bytes, first);
+    let slice : usize = llvm::poison(types::str_type(g.l));
+    let with_pointer : usize = llvm::insert_value(g.l, slice, pointer, STR_POINTER);
+    llvm::insert_value(g.l, with_pointer, llvm::sub(g.l, last, first), STR_LENGTH)
+}
+
+// Równość napisów: ta sama długość i te same bajty (`memcmp`).
+public fn str_equals(g : Gen, a : Analyzer, left : usize, right : usize) -> usize {
+    let left_length : usize = llvm::extract_value(g.l, left, STR_LENGTH);
+    let right_length : usize = llvm::extract_value(g.l, right, STR_LENGTH);
+    let same_length : usize = llvm::int_compare(g.l, llvm::INT_EQ, left_length, right_length);
+    let start_block : usize = llvm::current_block(g.l);
+    let compare_block : usize = gen::new_block(g, "str.compare");
+    let end_block : usize = gen::new_block(g, "str.end");
+    llvm::conditional_branch(g.l, same_length, compare_block, end_block);
+
+    llvm::position_at_end(g.l, compare_block);
+    let pointer : usize = llvm::pointer_type(g.l);
+    let memcmp_type : usize = llvm::function_type(llvm::int_type(g.l, 32), [pointer, pointer, llvm::int_type(g.l, 64)], false);
+    let memcmp : usize = glue::c_function(g, "memcmp", memcmp_type);
+    let left_bytes : usize = llvm::extract_value(g.l, left, STR_POINTER);
+    let right_bytes : usize = llvm::extract_value(g.l, right, STR_POINTER);
+    let difference : usize = llvm::call(g.l, memcmp_type, memcmp, [left_bytes, right_bytes, left_length]);
+    let same_bytes : usize = llvm::int_compare(g.l, llvm::INT_EQ, difference, llvm::const_int(llvm::int_type(g.l, 32), 0));
+    llvm::branch(g.l, end_block);
+
+    llvm::position_at_end(g.l, end_block);
+    llvm::phi(g.l, llvm::bool_type(g.l), [llvm::const_bool(g.l, false), same_bytes], [start_block, compare_block])
+}
+
+// ---------- `as` ----------
+
+fn cast(g : Gen, a : Analyzer, value : usize, from : TypeId, to : TypeId) -> usize {
+    if from == to {
+        return value;
+    }
+    let target : usize = gen::ty(g, a, to);
+    match a.types.kinds[from] {
+        TypeKind::Int(_, from_signed) => match a.types.kinds[to] {
+            TypeKind::Float(_) => {
+                if from_signed { llvm::signed_to_float(g.l, value, target) } else { llvm::unsigned_to_float(g.l, value, target) }
+            }
+            TypeKind::Char => llvm::int_cast(g.l, value, target, false),
+            _ => llvm::int_cast(g.l, value, target, from_signed),
+        },
+        TypeKind::Float(_) => match a.types.kinds[to] {
+            // Liczby spoza zakresu są przycinane do min/max, NaN daje 0 (bez niezdefiniowanego zachowania).
+            TypeKind::Int(_, to_signed) => {
+                let name : str = if to_signed { "llvm.fptosi.sat" } else { "llvm.fptoui.sat" };
+                llvm::call_intrinsic(g.l, name, [target, llvm::type_of(value)], [value])
+            }
+            _ => llvm::float_cast(g.l, value, target),
+        },
+        TypeKind::Bool => llvm::zero_extend(g.l, value, target),
+        _ => llvm::int_cast(g.l, value, target, false), // char -> liczba
+    }
+}
+
+// ---------- tablice i miejsca w pamięci ----------
+
+fn array_repeat(g : Gen, a : Analyzer, value : usize, count : u64, t : TypeId) -> usize {
+    let mut result : usize = llvm::poison(gen::ty(g, a, t));
+    for index in 0..count {
+        result = llvm::insert_value(g.l, result, value, index as u32);
+    }
+    result
+}
+
+// Pętla `for index in 0..count` (licznik `i64` w pamięci). W Rust to `count_loop(|index| ...)`;
+// tutaj `count_loop_begin` zwraca stan z `index`, a ciało kończy `count_loop_end`.
+public struct CountLoop {
+    public index      : usize,
+    counter           : usize,
+    check_block       : usize,
+    next_block        : usize,
+    end_block         : usize,
+}
+
+public fn count_loop_begin(mut g : Gen, count : u64, name : str) -> CountLoop {
+    let i64_type : usize = llvm::int_type(g.l, 64);
+    let counter : usize = gen::temporary(g, i64_type, f"{name}.index");
+    llvm::store(g.l, llvm::const_i64(g.l, 0), counter);
+
+    let check_block : usize = gen::new_block(g, f"{name}.check");
+    let body_block : usize = gen::new_block(g, f"{name}.body");
+    let next_block : usize = gen::new_block(g, f"{name}.next");
+    let end_block : usize = gen::new_block(g, f"{name}.end");
+    llvm::branch(g.l, check_block);
+
+    llvm::position_at_end(g.l, check_block);
+    let index : usize = llvm::load(g.l, i64_type, counter);
+    let more : usize = llvm::int_compare(g.l, llvm::INT_ULT, index, llvm::const_i64(g.l, count as i64));
+    llvm::conditional_branch(g.l, more, body_block, end_block);
+
+    llvm::position_at_end(g.l, body_block);
+    let scope_depth : usize = gen::scope_depth(g);
+    let temporaries_depth : usize = gen::temporaries_depth(g);
+    g.loops.push(Loop { continue_to: next_block, break_to: end_block, scope_depth, temporaries_depth });
+    CountLoop { index, counter, check_block, next_block, end_block }
+}
+
+// `finished` — czy ciało doszło do końca (wtedy skok do następnego obrotu).
+public fn count_loop_end(mut g : Gen, state : CountLoop, finished : bool) -> unit {
+    g.loops.pop();
+    if finished {
+        llvm::branch(g.l, state.next_block);
+    }
+    llvm::position_at_end(g.l, state.next_block);
+    let i64_type : usize = llvm::int_type(g.l, 64);
+    let index : usize = llvm::load(g.l, i64_type, state.counter);
+    let next : usize = llvm::add(g.l, index, llvm::const_i64(g.l, 1));
+    llvm::store(g.l, next, state.counter);
+    llvm::branch(g.l, state.check_block);
+    llvm::position_at_end(g.l, state.end_block);
+}
+
+// Adres elementu tablicy albo listy (`array` to adres tablicy/listy), ze sprawdzeniem zakresu.
+public fn element_pointer(mut g : Gen, a : Analyzer, array_type : TypeId, array : usize, index : usize) -> usize {
+    match a.types.kinds[array_type] {
+        TypeKind::List(element) => {
+            let wide_index : usize = index_to_i64(g, index);
+            let list_type : usize = types::list_type(g.l);
+            let element_type : usize = gen::ty(g, a, element);
+            let length : usize = llvm::load(g.l, llvm::int_type(g.l, 64), llvm::struct_field_pointer(g.l, list_type, array, LIST_LENGTH));
+            let in_bounds : usize = llvm::int_compare(g.l, llvm::INT_ULT, wide_index, length);
+            gen::assert(g, a, in_bounds, "list index out of bounds");
+            let data : usize = llvm::load(g.l, llvm::pointer_type(g.l), llvm::struct_field_pointer(g.l, list_type, array, LIST_DATA));
+            llvm::array_element_pointer_raw(g.l, element_type, data, wide_index)
+        }
+        TypeKind::Array(_, length) => {
+            let wide_index : usize = index_to_i64(g, index);
+            let length_value : usize = llvm::const_i64(g.l, length as i64);
+            // Porównanie bez znaku łapie też indeksy ujemne (stają się bardzo duże).
+            let in_bounds : usize = llvm::int_compare(g.l, llvm::INT_ULT, wide_index, length_value);
+            gen::assert(g, a, in_bounds, "index out of bounds");
+            llvm::array_element_pointer(g.l, gen::ty(g, a, array_type), array, wide_index)
+        }
+        _ => array,
+    }
+}
+
+// Indeks dowolnego typu całkowitego jako `i64`. Węższe typy rozszerzamy znakiem,
+// więc `-1 as i32` staje się ogromną liczbą bez znaku i nie przejdzie sprawdzenia zakresu.
+public fn index_to_i64(g : Gen, index : usize) -> usize {
+    let width : u32 = llvm::int_width(llvm::type_of(index));
+    llvm::int_cast(g.l, index, llvm::int_type(g.l, 64), width < 64)
+}
+
+// Adres wartości wyrażenia. Zmienne, ich pola i elementy (`a`, `p.x`, `grid[i][j]`) mają adres
+// od razu — bez kopiowania całej tablicy czy struktury. Inne wartości trafiają do zmiennej tymczasowej.
+public fn expr_pointer(mut g : Gen, a : Analyzer, id : ExprId) -> usize? {
+    match a.hir.exprs[id].kind {
+        ExprKind::Local(local) => return some(g.locals[local]),
+        ExprKind::Move(local) => {
+            gen::set_alive(g, local, false);
+            return some(g.locals[local]);
+        }
+        ExprKind::Temporary(value) => {
+            let slot : usize = gen::owned_temporary(g, a, a.hir.exprs[value].ty);
+            if not store_expr(g, a, value, slot) {
+                return none;
+            }
+            return some(slot);
+        }
+        ExprKind::Field(object, index) => {
+            if is_place(a, object) {
+                let base : usize = expr_pointer(g, a, object) ?? return none;
+                let object_type : usize = gen::ty(g, a, a.hir.exprs[object].ty);
+                return some(llvm::struct_field_pointer(g.l, object_type, base, index as u32));
+            }
+        }
+        ExprKind::Index(array, index) => {
+            let base : usize = expr_pointer(g, a, array) ?? return none;
+            let index_value : usize = expr(g, a, index) ?? return none;
+            return some(element_pointer(g, a, a.hir.exprs[array].ty, base, index_value));
+        }
+        _ => {}
+    }
+    let slot : usize = gen::temporary(g, gen::ty(g, a, a.hir.exprs[id].ty), "tmp");
+    if not store_expr(g, a, id, slot) {
+        return none;
+    }
+    some(slot)
+}
+
+// Zapisuje wartość wyrażenia pod adres `destination`; `false` — wyrażenie się nie kończy.
+//
+// Tablice i struktury budujemy wprost w pamięci docelowej: LLVM bardzo źle radzi sobie
+// z dużymi wartościami "w całości". Zera wypełniamy `memset`, kopie robimy `memmove`.
+public fn store_expr(mut g : Gen, a : Analyzer, id : ExprId, destination : usize) -> bool {
+    let t : TypeId = a.hir.exprs[id].ty;
+    if not is_aggregate(a, t) {
+        let value : usize = expr(g, a, id) ?? return false;
+        llvm::store(g.l, value, destination);
+        return true;
+    }
+    let llvm_type : usize = gen::ty(g, a, t);
+    if is_zero(a, id) {
+        llvm::zero_memory(g.l, destination, llvm::size_of(llvm_type));
+        return true;
+    }
+    match a.hir.exprs[id].kind {
+        ExprKind::Array(elements) => {
+            for index in 0..elements.len() {
+                let position : usize = llvm::const_i64(g.l, index as i64);
+                let pointer : usize = llvm::array_element_pointer(g.l, llvm_type, destination, position);
+                if not store_expr(g, a, elements[index], pointer) {
+                    return false;
+                }
+            }
+        }
+        ExprKind::Struct(_, fields) => {
+            for index in 0..fields.len() {
+                let pointer : usize = llvm::struct_field_pointer(g.l, llvm_type, destination, index as u32);
+                if not store_expr(g, a, fields[index], pointer) {
+                    return false;
+                }
+            }
+        }
+        ExprKind::ArrayRepeat(value, count) => {
+            if not fill_array(g, a, value, count, llvm_type, destination) {
+                return false;
+            }
+        }
+        ExprKind::Variant(enum_id, variant, fields) => {
+            let variant_type : usize = g.types.variants[enum_id][variant];
+            let tag : usize = llvm::const_int(llvm::int_type(g.l, 32), variant as u128);
+            llvm::store(g.l, tag, llvm::struct_field_pointer(g.l, llvm_type, destination, ENUM_TAG));
+            let payload : usize = llvm::struct_field_pointer(g.l, llvm_type, destination, ENUM_PAYLOAD);
+            for index in 0..fields.len() {
+                let pointer : usize = llvm::struct_field_pointer(g.l, variant_type, payload, index as u32);
+                if not store_expr(g, a, fields[index], pointer) {
+                    return false;
+                }
+            }
+        }
+        _ => {
+            if is_place(a, id) {
+                let source : usize = expr_pointer(g, a, id) ?? return false;
+                llvm::copy_memory(g.l, destination, source, llvm::size_of(llvm_type));
+            } else {
+                let value : usize = expr(g, a, id) ?? return false;
+                llvm::store(g.l, value, destination);
+            }
+        }
+    }
+    true
+}
+
+// `[wartość; count]` w pamięci: wartość liczymy raz (do pierwszego elementu), potem kopiujemy.
+fn fill_array(mut g : Gen, a : Analyzer, value : ExprId, count : u64, array_type : usize, destination : usize) -> bool {
+    if count == 0 {
+        return true;
+    }
+    let first : usize = llvm::array_element_pointer(g.l, array_type, destination, llvm::const_i64(g.l, 0));
+    if not store_expr(g, a, value, first) {
+        return false;
+    }
+    let value_type : TypeId = a.hir.exprs[value].ty;
+    let element_type : usize = gen::ty(g, a, value_type);
+    let scalar : bool = not is_aggregate(a, value_type);
+    let element : usize? = if scalar { some(llvm::load(g.l, element_type, first)) } else { none };
+
+    let state : CountLoop = count_loop_begin(g, count - 1, "fill");
+    let position : usize = llvm::add(g.l, state.index, llvm::const_i64(g.l, 1));
+    let pointer : usize = llvm::array_element_pointer(g.l, array_type, destination, position);
+    match element {
+        some(loaded) => llvm::store(g.l, loaded, pointer),
+        none => llvm::copy_memory(g.l, pointer, first, llvm::size_of(element_type)),
+    }
+    count_loop_end(g, state, true);
+    true
+}
+
+public fn place_pointer(mut g : Gen, a : Analyzer, place : PlaceId) -> usize? {
+    match a.hir.places[place].kind {
+        PlaceKind::Local(local) => some(g.locals[local]),
+        PlaceKind::Field(base, index) => {
+            let pointer : usize = place_pointer(g, a, base) ?? return none;
+            let base_type : usize = gen::ty(g, a, a.hir.places[base].ty);
+            some(llvm::struct_field_pointer(g.l, base_type, pointer, index as u32))
+        }
+        PlaceKind::Index(base, index) => {
+            let pointer : usize = place_pointer(g, a, base) ?? return none;
+            let index_value : usize = expr(g, a, index) ?? return none;
+            some(element_pointer(g, a, a.hir.places[base].ty, pointer, index_value))
+        }
+    }
+}
+
+// `miejsce = wartość` albo `miejsce += wartość`; `false` — wartość się nie kończy.
+fn assign(mut g : Gen, a : Analyzer, target : PlaceId, op : BinaryOp?, value : ExprId) -> bool {
+    let target_type : TypeId = a.hir.places[target].ty;
+    if types::is_owned(g.types, target_type) {
+        return assign_owned(g, a, target, value);
+    }
+    let compound : bool = match op {
+        some(_) => true,
+        none => false,
+    };
+    if not compound and is_aggregate(a, target_type) {
+        // Najpierw cała nowa wartość, potem kopia: `a = [a[1], a[0]]` czyta stare `a`.
+        let size : usize = llvm::size_of(gen::ty(g, a, target_type));
+        let mut new_value : usize? = none;
+        if not (is_place(a, value) or is_zero(a, value)) {
+            let slot : usize = gen::temporary(g, gen::ty(g, a, a.hir.exprs[value].ty), "new");
+            if not store_expr(g, a, value, slot) {
+                return false;
+            }
+            new_value = some(slot);
+        }
+        let pointer : usize = place_pointer(g, a, target) ?? return false;
+        match new_value {
+            some(slot) => llvm::copy_memory(g.l, pointer, slot, size),
+            none => {
+                if not store_expr(g, a, value, pointer) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+    let new_value : usize = expr(g, a, value) ?? return false;
+    let pointer : usize = place_pointer(g, a, target) ?? return false;
+    let stored : usize = match op {
+        some(operator) => {
+            let old : usize = llvm::load(g.l, gen::ty(g, a, target_type), pointer);
+            binary(g, a, operator, old, new_value, target_type, a.hir.exprs[value].ty)
+        }
+        none => new_value,
+    };
+    llvm::store(g.l, stored, pointer);
+    true
+}
+
+// Przypisanie wartości z listami: nowa wartość powstaje najpierw (może używać starej,
+// np. `wynik = Expr { lewa: [wynik] }`), potem stara jest zwalniana, a nowa wpisywana.
+fn assign_owned(mut g : Gen, a : Analyzer, target : PlaceId, value : ExprId) -> bool {
+    let target_type : TypeId = a.hir.places[target].ty;
+    let llvm_type : usize = gen::ty(g, a, target_type);
+    let new_value : usize = gen::temporary(g, llvm_type, "new");
+    if not store_expr(g, a, value, new_value) {
+        return false;
+    }
+    let pointer : usize = place_pointer(g, a, target) ?? return false;
+    let mut target_local : usize? = none;
+    match a.hir.places[target].kind {
+        PlaceKind::Local(local) => {
+            target_local = some(local);
+        }
+        _ => {}
+    }
+    match target_local {
+        some(local) => {
+            if gen::has_drop_flag(g, local) {
+                gen::drop_old_value(g, a, local);
+            } else {
+                glue::drop_value(g, a, target_type, pointer);
+            }
+        }
+        none => glue::drop_value(g, a, target_type, pointer),
+    }
+    llvm::copy_memory(g.l, pointer, new_value, llvm::size_of(llvm_type));
+    match target_local {
+        some(local) => gen::set_alive(g, local, true),
+        none => {}
+    }
+    true
+}
+
+// ---------- napisy f"..." ----------
+
+// Skleja kawałki w nowy napis: suma długości, `malloc`, kopie bajtów, zero na końcu
+// (żeby napis działał też w funkcjach z C).
+fn format(mut g : Gen, a : Analyzer, pieces : [ExprId]) -> usize? {
+    let mut texts : [usize] = [];
+    for piece in pieces {
+        texts.push(expr(g, a, piece) ?? return none);
+    }
+    let mut length : usize = llvm::const_i64(g.l, 0);
+    for text in texts {
+        length = llvm::add(g.l, length, llvm::extract_value(g.l, text, STR_LENGTH));
+    }
+    let size : usize = llvm::add(g.l, length, llvm::const_i64(g.l, 1));
+    let buffer : usize = glue::allocate(g, size);
+    let mut offset : usize = llvm::const_i64(g.l, 0);
+    for text in texts {
+        let piece_length : usize = llvm::extract_value(g.l, text, STR_LENGTH);
+        let destination : usize = llvm::byte_offset(g.l, buffer, offset);
+        llvm::copy_memory(g.l, destination, llvm::extract_value(g.l, text, STR_POINTER), piece_length);
+        offset = llvm::add(g.l, offset, piece_length);
+    }
+    llvm::store(g.l, llvm::const_int(llvm::int_type(g.l, 8), 0), llvm::byte_offset(g.l, buffer, length));
+    let result : usize = llvm::poison(types::str_type(g.l));
+    let with_pointer : usize = llvm::insert_value(g.l, result, buffer, STR_POINTER);
+    some(llvm::insert_value(g.l, with_pointer, length, STR_LENGTH))
+}
+
+// ---------- listy ----------
+
+// `[a, b, c]` jako lista: elementy w nowej pamięci z `malloc`.
+fn list_literal(mut g : Gen, a : Analyzer, elements : [ExprId], t : TypeId) -> usize? {
+    let element : TypeId = sema_types::element_of(a.types, t) ?? return none;
+    let element_type : usize = gen::ty(g, a, element);
+    let count : usize = llvm::const_i64(g.l, elements.len() as i64);
+    let mut data : usize = 0;
+    if elements.len() == 0 {
+        data = llvm::const_zero(llvm::pointer_type(g.l));
+    } else {
+        let size : usize = llvm::mul(g.l, count, llvm::size_of(element_type));
+        data = glue::allocate(g, size);
+    }
+    for index in 0..elements.len() {
+        let pointer : usize = llvm::array_element_pointer_raw(g.l, element_type, data, llvm::const_i64(g.l, index as i64));
+        if not store_expr(g, a, elements[index], pointer) {
+            return none;
+        }
+    }
+    let list : usize = llvm::poison(types::list_type(g.l));
+    let with_data : usize = llvm::insert_value(g.l, list, data, LIST_DATA);
+    let with_length : usize = llvm::insert_value(g.l, with_data, count, LIST_LENGTH);
+    some(llvm::insert_value(g.l, with_length, count, LIST_CAPACITY))
+}
+
+// `lista.push(x)`: gdy brakuje miejsca, pamięć rośnie dwa razy (co najmniej do 4 elementów).
+fn list_push(mut g : Gen, a : Analyzer, list : ExprId, value : ExprId) -> bool {
+    let element : TypeId = sema_types::element_of(a.types, a.hir.exprs[list].ty) ?? return false;
+    let element_type : usize = gen::ty(g, a, element);
+    // Wartość najpierw: może czytać tę samą listę (`l.push(l[0])`).
+    let new_element : usize = gen::temporary(g, element_type, "push.value");
+    if not store_expr(g, a, value, new_element) {
+        return false;
+    }
+    let list_pointer : usize = expr_pointer(g, a, list) ?? return false;
+
+    let list_type : usize = types::list_type(g.l);
+    let i64_type : usize = llvm::int_type(g.l, 64);
+    let length_pointer : usize = llvm::struct_field_pointer(g.l, list_type, list_pointer, LIST_LENGTH);
+    let capacity_pointer : usize = llvm::struct_field_pointer(g.l, list_type, list_pointer, LIST_CAPACITY);
+    let data_pointer : usize = llvm::struct_field_pointer(g.l, list_type, list_pointer, LIST_DATA);
+    let length : usize = llvm::load(g.l, i64_type, length_pointer);
+    let capacity : usize = llvm::load(g.l, i64_type, capacity_pointer);
+    let full : usize = llvm::int_compare(g.l, llvm::INT_EQ, length, capacity);
+    let grow_block : usize = gen::new_block(g, "push.grow");
+    let store_block : usize = gen::new_block(g, "push.store");
+    llvm::conditional_branch(g.l, full, grow_block, store_block);
+
+    llvm::position_at_end(g.l, grow_block);
+    let doubled : usize = llvm::mul(g.l, capacity, llvm::const_i64(g.l, 2));
+    let small : usize = llvm::int_compare(g.l, llvm::INT_ULT, doubled, llvm::const_i64(g.l, 4));
+    let new_capacity : usize = llvm::select(g.l, small, llvm::const_i64(g.l, 4), doubled);
+    let bytes : usize = llvm::mul(g.l, new_capacity, llvm::size_of(element_type));
+    let old_data : usize = llvm::load(g.l, llvm::pointer_type(g.l), data_pointer);
+    let realloc_type : usize = llvm::function_type(llvm::pointer_type(g.l), [llvm::pointer_type(g.l), i64_type], false);
+    let realloc : usize = glue::c_function(g, "realloc", realloc_type);
+    let new_data : usize = llvm::call(g.l, realloc_type, realloc, [old_data, bytes]);
+    llvm::store(g.l, new_data, data_pointer);
+    llvm::store(g.l, new_capacity, capacity_pointer);
+    llvm::branch(g.l, store_block);
+
+    llvm::position_at_end(g.l, store_block);
+    let data : usize = llvm::load(g.l, llvm::pointer_type(g.l), data_pointer);
+    let slot : usize = llvm::array_element_pointer_raw(g.l, element_type, data, length);
+    llvm::copy_memory(g.l, slot, new_element, llvm::size_of(element_type));
+    llvm::store(g.l, llvm::add(g.l, length, llvm::const_i64(g.l, 1)), length_pointer);
+    true
+}
+
+// `lista.pop()`: ostatni element (przeniesiony z listy) albo `none`.
+fn list_pop(mut g : Gen, a : Analyzer, list : ExprId, t : TypeId) -> usize? {
+    let element : TypeId = sema_types::element_of(a.types, a.hir.exprs[list].ty) ?? return none;
+    let element_type : usize = gen::ty(g, a, element);
+    let optional_type : usize = gen::ty(g, a, t);
+    let list_pointer : usize = expr_pointer(g, a, list) ?? return none;
+    let list_type : usize = types::list_type(g.l);
+    let i64_type : usize = llvm::int_type(g.l, 64);
+    let length_pointer : usize = llvm::struct_field_pointer(g.l, list_type, list_pointer, LIST_LENGTH);
+    let length : usize = llvm::load(g.l, i64_type, length_pointer);
+    let empty : usize = llvm::int_compare(g.l, llvm::INT_EQ, length, llvm::const_i64(g.l, 0));
+    let empty_block : usize = llvm::current_block(g.l);
+    let take_block : usize = gen::new_block(g, "pop.take");
+    let end_block : usize = gen::new_block(g, "pop.end");
+    llvm::conditional_branch(g.l, empty, end_block, take_block);
+
+    llvm::position_at_end(g.l, take_block);
+    let last : usize = llvm::sub(g.l, length, llvm::const_i64(g.l, 1));
+    llvm::store(g.l, last, length_pointer);
+    let data : usize = llvm::load(g.l, llvm::pointer_type(g.l), llvm::struct_field_pointer(g.l, list_type, list_pointer, LIST_DATA));
+    let value : usize = llvm::load(g.l, element_type, llvm::array_element_pointer_raw(g.l, element_type, data, last));
+    let present : usize = llvm::insert_value(g.l, llvm::const_zero(optional_type), llvm::const_bool(g.l, true), OPTIONAL_PRESENT);
+    let filled : usize = llvm::insert_value(g.l, present, value, OPTIONAL_VALUE);
+    llvm::branch(g.l, end_block);
+
+    llvm::position_at_end(g.l, end_block);
+    some(llvm::phi(g.l, optional_type, [llvm::const_zero(optional_type), filled], [empty_block, take_block]))
+}
+
+// ---------- pomocnicze ----------
+
+// Wyrażenie wskazujące miejsce w pamięci: zmienna, jej pole albo element.
+public fn is_place(a : Analyzer, id : ExprId) -> bool = match a.hir.exprs[id].kind {
+    ExprKind::Local(_) => true,
+    ExprKind::Move(_) => true,
+    ExprKind::Temporary(_) => true,
+    ExprKind::Field(object, _) => is_place(a, object),
+    ExprKind::Index(array, _) => is_place(a, array),
+    _ => false,
+};
+
+public fn is_aggregate(a : Analyzer, t : TypeId) -> bool = match a.types.kinds[t] {
+    TypeKind::Array(_, _) => true,
+    TypeKind::Struct(_) => true,
+    TypeKind::Enum(_) => true,
+    _ => false,
+};
+
+// Stała złożona z samych zer (`[0.0; 200]`, `[[false; 8]; 8]`, `Point { x: 0, y: 0 }`).
+// Literał liczby nie ma znaku (minus to osobne wyrażenie), więc `0.0` nie może być `-0.0`.
+fn is_zero(a : Analyzer, id : ExprId) -> bool = match a.hir.exprs[id].kind {
+    ExprKind::Int(value) => value == 0,
+    ExprKind::Float(value) => value == 0.0,
+    ExprKind::Bool(value) => not value,
+    ExprKind::Char(value) => value as u32 == 0,
+    ExprKind::Unit => true,
+    ExprKind::ArrayRepeat(value, _) => is_zero(a, value),
+    ExprKind::Array(elements) => all_zero(a, elements),
+    ExprKind::Struct(_, fields) => all_zero(a, fields),
+    _ => false,
+};
+
+fn all_zero(a : Analyzer, elements : [ExprId]) -> bool {
+    for element in elements {
+        if not is_zero(a, element) {
+            return false;
+        }
+    }
+    true
+}

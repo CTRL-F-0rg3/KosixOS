@@ -1,0 +1,109 @@
+// Przegląd obsługiwanych konstrukcji.
+
+const LIMIT : i32 = 5;
+
+struct Counter {
+    value : i32,
+    step  : i32,
+}
+
+impl Counter {
+    public fn new(step : i32) -> Self = Self { value: 0, step };
+    public fn next(self) -> Self = Self { value: self.value + self.step, ..self };
+}
+
+fn classify(n : i32) -> str {
+    match n {
+        0 => "zero",
+        1 | 2 | 3 => "small",
+        4..=9 => "medium",
+        x if x < 0 => "negative",
+        _ => "large",
+    }
+}
+
+fn clamp(v : i32, lo : i32, hi : i32)
+    if (v < lo) { return lo; }
+    else if (v > hi) { return hi; }
+    -> i32
+{
+    v
+}
+
+fn isqrt(n : i64)
+    requires (n >= 0)
+    ensures  (|r| r * r <= n and (r + 1) * (r + 1) > n)
+    -> i64
+{
+    let mut r : i64 = 0;
+    while (r + 1) * (r + 1) <= n {
+        r += 1;
+    }
+    r
+}
+
+fn parse_digit(c : char) -> u8 ! str {
+    if c < '0' or c > '9' { fail "not a digit"; }
+    (c as u8) - 48
+}
+
+fn digit_or_zero(c : char)
+    where d : u8 = parse_digit(c) else { return 0; }
+    -> u8
+{
+    d * 2
+}
+
+fn greet(name : str, greeting : str = "Hello") -> unit {
+    std::io::write_str(greeting);
+    std::io::write_str(", ");
+    print(name);
+}
+
+fn main() -> i32 {
+    print(classify(0));
+    print(classify(2));
+    print(classify(7));
+    print(classify(-4));
+    print(classify(100));
+
+    print(clamp(15, 0, 10));
+    print(isqrt(99));
+    print(digit_or_zero('7'));
+    print(digit_or_zero('x'));
+    greet("xore");
+    greet("xore", greeting: "Siema");
+
+    let mut counter : Counter = Counter::new(3);
+    counter = counter.next().next();
+    counter.step = 10;
+    counter = counter.next();
+    print(counter.value);
+
+    let mut grid : [[i32; 3]; 2] = [[0; 3]; 2];
+    grid[1][2] = 42;
+    print(grid[1][2]);
+
+    let mut sum : u32 = 0;
+    for b in 0..=255 {
+        let byte : u8 = b as u8;
+        if byte % 2 == 0 { continue; }
+        if byte > 200 { break; }
+        sum += byte as u32;
+    }
+    print(sum);
+
+    print(1 << 40 as u8);
+    print(-17 / 5);
+    print(-17 % 5);
+    print(300.7 as u8);
+    print(-5.5 as i32);
+    print(65 as u8 as char);
+    print(10 |> clamp(0, LIMIT));
+    print(2.0 ** -2);
+
+    let items : [i32; 3] = [1, 2, 3];
+    let index : usize = 3;
+    print(items[index]);
+    0
+}

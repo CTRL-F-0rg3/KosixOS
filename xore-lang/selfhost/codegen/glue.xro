@@ -1,0 +1,527 @@
+// Funkcje pomocnicze dla złożonych wartości: zwalnianie, kopiowanie i porównanie.
+// Odpowiednik crates/xore_codegen/src/glue.rs.
+//
+// Dla każdego typu, który ma właściciela (`types::is_owned`), tworzymy w razie potrzeby:
+//
+//     void xore.drop.<typ>(ptr wartość)              — zwalnia listy w wartości
+//     void xore.clone.<typ>(ptr cel, ptr źródło)     — głęboka kopia (`x.clone()`)
+//
+// a dla `==` na napisach, strukturach, enumach, listach, tablicach i `T?`:
+//
+//     i1 xore.eq.<typ>(ptr lewa, ptr prawa)          — równość pole po polu
+//
+// Funkcje są rekurencyjne tak jak typy. Każdy moduł tworzy własne kopie (`linkonce_odr`),
+// przy łączeniu zostaje jedna.
+//
+// W Rust pętle i warunki w tych funkcjach budują `repeat(|index| ...)` i `when(|| ...)`.
+// xore nie ma domknięć, więc są to pary: `repeat_begin` ... `repeat_end`, `when_begin` ... `when_end`.
+
+use crate::codegen::gen;
+use crate::codegen::gen::Gen;
+use crate::codegen::llvm;
+use crate::codegen::types;
+use crate::codegen::types::{ENUM_PAYLOAD, ENUM_TAG, FALLIBLE_ERROR, FALLIBLE_IS_ERROR, FALLIBLE_VALUE, LIST_CAPACITY, LIST_DATA, LIST_LENGTH, OPTIONAL_PRESENT, OPTIONAL_VALUE, STR_LENGTH, STR_POINTER};
+use crate::sema::analyzer::Analyzer;
+use crate::sema::types::{FloatType, TypeKind, TypeId};
+
+// Zwalnia wartość typu `t` leżącą pod adresem `pointer` (dla typów bez list — nic).
+public fn drop_value(mut g : Gen, a : Analyzer, t : TypeId, pointer : usize) -> unit {
+    if not types::is_owned(g.types, t) {
+        return;
+    }
+    let function : usize = drop_function(g, a, t);
+    llvm::call(g.l, drop_function_type(g), function, [pointer]);
+}
+
+// Kopiuje wartość spod `source` do `destination` (listy dostają własną pamięć).
+public fn clone_value(mut g : Gen, a : Analyzer, t : TypeId, destination : usize, source : usize) -> unit {
+    if not types::is_owned(g.types, t) {
+        let llvm_type : usize = gen::ty(g, a, t);
+        let value : usize = llvm::load(g.l, llvm_type, source);
+        llvm::store(g.l, value, destination);
+        return;
+    }
+    let function : usize = clone_function(g, a, t);
+    llvm::call(g.l, clone_function_type(g), function, [destination, source]);
+}
+
+// Funkcja biblioteki C (`malloc`, `free`...) typu `function_type`, zadeklarowana przy pierwszym użyciu.
+public fn c_function(g : Gen, name : str, function_type : usize) -> usize =
+    llvm::get_function(g.l, name) ?? llvm::add_function(g.l, name, function_type);
+
+// `malloc(size)`
+public fn allocate(g : Gen, size : usize) -> usize {
+    let malloc_type : usize = llvm::function_type(llvm::pointer_type(g.l), [llvm::int_type(g.l, 64)], false);
+    let malloc : usize = c_function(g, "malloc", malloc_type);
+    llvm::call(g.l, malloc_type, malloc, [size])
+}
+
+fn drop_function_type(g : Gen) -> usize = llvm::function_type(llvm::void_type(g.l), [llvm::pointer_type(g.l)], false);
+
+fn clone_function_type(g : Gen) -> usize {
+    let pointer : usize = llvm::pointer_type(g.l);
+    llvm::function_type(llvm::void_type(g.l), [pointer, pointer], false)
+}
+
+fn equal_function_type(g : Gen) -> usize {
+    let pointer : usize = llvm::pointer_type(g.l);
+    llvm::function_type(llvm::bool_type(g.l), [pointer, pointer], false)
+}
+
+// ---------- zwalnianie ----------
+
+fn drop_function(mut g : Gen, a : Analyzer, t : TypeId) -> usize {
+    let name : str = f"xore.drop.{mangle(a, t)}";
+    match llvm::get_function(g.l, name) {
+        some(existing) => return existing,
+        none => {}
+    }
+    let function : usize = llvm::add_function(g.l, name, drop_function_type(g));
+    llvm::set_link_once(function);
+
+    // Generujemy ciało i wracamy tam, gdzie byliśmy (zwykle w środku innej funkcji).
+    let resume : usize = llvm::current_block(g.l);
+    let entry : usize = llvm::append_block(g.l, function, "entry");
+    llvm::position_at_end(g.l, entry);
+    let value : usize = llvm::parameter(function, 0);
+    generate_drop(g, a, function, t, value);
+    llvm::ret_void(g.l);
+    llvm::position_at_end(g.l, resume);
+    function
+}
+
+fn generate_drop(mut g : Gen, a : Analyzer, function : usize, t : TypeId, value : usize) -> unit {
+    let llvm_type : usize = gen::ty(g, a, t);
+    match a.types.kinds[t] {
+        TypeKind::List(element) => {
+            let data : usize = load_field(g, llvm_type, value, LIST_DATA, llvm::pointer_type(g.l));
+            if types::is_owned(g.types, element) {
+                let length : usize = load_field(g, llvm_type, value, LIST_LENGTH, llvm::int_type(g.l, 64));
+                let element_type : usize = gen::ty(g, a, element);
+                let loop : Repeat = repeat_begin(g, function, length);
+                let pointer : usize = llvm::array_element_pointer_raw(g.l, element_type, data, loop.index);
+                drop_value(g, a, element, pointer);
+                repeat_end(g, loop);
+            }
+            let free_type : usize = llvm::function_type(llvm::void_type(g.l), [llvm::pointer_type(g.l)], false);
+            let free : usize = c_function(g, "free", free_type);
+            llvm::call(g.l, free_type, free, [data]);
+        }
+        TypeKind::Struct(id) => {
+            for index in 0..a.structs[id].fields.len() {
+                let pointer : usize = llvm::struct_field_pointer(g.l, llvm_type, value, index as u32);
+                drop_value(g, a, a.structs[id].fields[index].ty, pointer);
+            }
+        }
+        TypeKind::Array(element, length) => {
+            let count : usize = llvm::const_i64(g.l, length as i64);
+            let loop : Repeat = repeat_begin(g, function, count);
+            let pointer : usize = llvm::array_element_pointer(g.l, llvm_type, value, loop.index);
+            drop_value(g, a, element, pointer);
+            repeat_end(g, loop);
+        }
+        TypeKind::Enum(id) => {
+            let i32_type : usize = llvm::int_type(g.l, 32);
+            let tag : usize = load_field(g, llvm_type, value, ENUM_TAG, i32_type);
+            let payload : usize = llvm::struct_field_pointer(g.l, llvm_type, value, ENUM_PAYLOAD);
+            for variant in 0..a.enums[id].variants.len() {
+                if not has_owned_field(g, a, id, variant) {
+                    continue;
+                }
+                let variant_type : usize = g.types.variants[id][variant];
+                let is_variant : usize = llvm::int_compare(g.l, llvm::INT_EQ, tag, llvm::const_int(i32_type, variant as u128));
+                let end : usize = when_begin(g, function, is_variant);
+                for index in 0..a.enums[id].variants[variant].fields.len() {
+                    let pointer : usize = llvm::struct_field_pointer(g.l, variant_type, payload, index as u32);
+                    drop_value(g, a, a.enums[id].variants[variant].fields[index], pointer);
+                }
+                when_end(g, end);
+            }
+        }
+        TypeKind::Optional(inner) => {
+            let present : usize = load_field(g, llvm_type, value, OPTIONAL_PRESENT, llvm::bool_type(g.l));
+            let end : usize = when_begin(g, function, present);
+            let pointer : usize = llvm::struct_field_pointer(g.l, llvm_type, value, OPTIONAL_VALUE);
+            drop_value(g, a, inner, pointer);
+            when_end(g, end);
+        }
+        TypeKind::Fallible(ok, error) => {
+            let is_error : usize = load_field(g, llvm_type, value, FALLIBLE_IS_ERROR, llvm::bool_type(g.l));
+            let error_end : usize = when_begin(g, function, is_error);
+            let error_pointer : usize = llvm::struct_field_pointer(g.l, llvm_type, value, FALLIBLE_ERROR);
+            drop_value(g, a, error, error_pointer);
+            when_end(g, error_end);
+            let is_ok : usize = llvm::not_bits(g.l, is_error);
+            let ok_end : usize = when_begin(g, function, is_ok);
+            let ok_pointer : usize = llvm::struct_field_pointer(g.l, llvm_type, value, FALLIBLE_VALUE);
+            drop_value(g, a, ok, ok_pointer);
+            when_end(g, ok_end);
+        }
+        _ => {}
+    }
+}
+
+// ---------- kopiowanie ----------
+
+fn clone_function(mut g : Gen, a : Analyzer, t : TypeId) -> usize {
+    let name : str = f"xore.clone.{mangle(a, t)}";
+    match llvm::get_function(g.l, name) {
+        some(existing) => return existing,
+        none => {}
+    }
+    let function : usize = llvm::add_function(g.l, name, clone_function_type(g));
+    llvm::set_link_once(function);
+
+    let resume : usize = llvm::current_block(g.l);
+    let entry : usize = llvm::append_block(g.l, function, "entry");
+    llvm::position_at_end(g.l, entry);
+    let destination : usize = llvm::parameter(function, 0);
+    let source : usize = llvm::parameter(function, 1);
+    generate_clone(g, a, function, t, destination, source);
+    llvm::ret_void(g.l);
+    llvm::position_at_end(g.l, resume);
+    function
+}
+
+fn generate_clone(mut g : Gen, a : Analyzer, function : usize, t : TypeId, destination : usize, source : usize) -> unit {
+    let llvm_type : usize = gen::ty(g, a, t);
+    // Najpierw kopia bajt po bajcie; potem części z listami dostają własną pamięć.
+    llvm::copy_memory(g.l, destination, source, llvm::size_of(llvm_type));
+
+    match a.types.kinds[t] {
+        TypeKind::List(element) => {
+            let i64_type : usize = llvm::int_type(g.l, 64);
+            let length : usize = load_field(g, llvm_type, source, LIST_LENGTH, i64_type);
+            let old_data : usize = load_field(g, llvm_type, source, LIST_DATA, llvm::pointer_type(g.l));
+            let element_type : usize = gen::ty(g, a, element);
+            let bytes : usize = llvm::mul(g.l, length, llvm::size_of(element_type));
+            let data : usize = allocate(g, bytes);
+            llvm::store(g.l, data, llvm::struct_field_pointer(g.l, llvm_type, destination, LIST_DATA));
+            llvm::store(g.l, length, llvm::struct_field_pointer(g.l, llvm_type, destination, LIST_CAPACITY));
+            if types::is_owned(g.types, element) {
+                let loop : Repeat = repeat_begin(g, function, length);
+                let to : usize = llvm::array_element_pointer_raw(g.l, element_type, data, loop.index);
+                let from : usize = llvm::array_element_pointer_raw(g.l, element_type, old_data, loop.index);
+                clone_value(g, a, element, to, from);
+                repeat_end(g, loop);
+            } else {
+                llvm::copy_memory(g.l, data, old_data, bytes);
+            }
+        }
+        TypeKind::Struct(id) => {
+            for index in 0..a.structs[id].fields.len() {
+                let field : TypeId = a.structs[id].fields[index].ty;
+                if not types::is_owned(g.types, field) {
+                    continue;
+                }
+                let to : usize = llvm::struct_field_pointer(g.l, llvm_type, destination, index as u32);
+                let from : usize = llvm::struct_field_pointer(g.l, llvm_type, source, index as u32);
+                clone_value(g, a, field, to, from);
+            }
+        }
+        TypeKind::Array(element, length) => {
+            let count : usize = llvm::const_i64(g.l, length as i64);
+            let loop : Repeat = repeat_begin(g, function, count);
+            let to : usize = llvm::array_element_pointer(g.l, llvm_type, destination, loop.index);
+            let from : usize = llvm::array_element_pointer(g.l, llvm_type, source, loop.index);
+            clone_value(g, a, element, to, from);
+            repeat_end(g, loop);
+        }
+        TypeKind::Enum(id) => {
+            let to_payload : usize = llvm::struct_field_pointer(g.l, llvm_type, destination, ENUM_PAYLOAD);
+            let i32_type : usize = llvm::int_type(g.l, 32);
+            let tag : usize = load_field(g, llvm_type, source, ENUM_TAG, i32_type);
+            let from_payload : usize = llvm::struct_field_pointer(g.l, llvm_type, source, ENUM_PAYLOAD);
+            for variant in 0..a.enums[id].variants.len() {
+                if not has_owned_field(g, a, id, variant) {
+                    continue;
+                }
+                let variant_type : usize = g.types.variants[id][variant];
+                let is_variant : usize = llvm::int_compare(g.l, llvm::INT_EQ, tag, llvm::const_int(i32_type, variant as u128));
+                let end : usize = when_begin(g, function, is_variant);
+                for index in 0..a.enums[id].variants[variant].fields.len() {
+                    let to : usize = llvm::struct_field_pointer(g.l, variant_type, to_payload, index as u32);
+                    let from : usize = llvm::struct_field_pointer(g.l, variant_type, from_payload, index as u32);
+                    clone_value(g, a, a.enums[id].variants[variant].fields[index], to, from);
+                }
+                when_end(g, end);
+            }
+        }
+        TypeKind::Optional(inner) => {
+            let present : usize = load_field(g, llvm_type, source, OPTIONAL_PRESENT, llvm::bool_type(g.l));
+            let end : usize = when_begin(g, function, present);
+            let to : usize = llvm::struct_field_pointer(g.l, llvm_type, destination, OPTIONAL_VALUE);
+            let from : usize = llvm::struct_field_pointer(g.l, llvm_type, source, OPTIONAL_VALUE);
+            clone_value(g, a, inner, to, from);
+            when_end(g, end);
+        }
+        TypeKind::Fallible(ok, error) => {
+            let is_error : usize = load_field(g, llvm_type, source, FALLIBLE_IS_ERROR, llvm::bool_type(g.l));
+            let error_end : usize = when_begin(g, function, is_error);
+            let error_to : usize = llvm::struct_field_pointer(g.l, llvm_type, destination, FALLIBLE_ERROR);
+            let error_from : usize = llvm::struct_field_pointer(g.l, llvm_type, source, FALLIBLE_ERROR);
+            clone_value(g, a, error, error_to, error_from);
+            when_end(g, error_end);
+            let is_ok : usize = llvm::not_bits(g.l, is_error);
+            let ok_end : usize = when_begin(g, function, is_ok);
+            let ok_to : usize = llvm::struct_field_pointer(g.l, llvm_type, destination, FALLIBLE_VALUE);
+            let ok_from : usize = llvm::struct_field_pointer(g.l, llvm_type, source, FALLIBLE_VALUE);
+            clone_value(g, a, ok, ok_to, ok_from);
+            when_end(g, ok_end);
+        }
+        _ => {}
+    }
+}
+
+// ---------- porównanie ----------
+
+// `left == right` dla wartości typu `t` leżących pod adresami `left` i `right`.
+// Liczby, `bool` i `char` porównujemy od razu, resztę przez `xore.eq.<typ>`.
+public fn equal_values(mut g : Gen, a : Analyzer, t : TypeId, left : usize, right : usize) -> usize {
+    let llvm_type : usize = gen::ty(g, a, t);
+    match a.types.kinds[t] {
+        TypeKind::Int(_, _) => int_equal(g, llvm_type, left, right),
+        TypeKind::Bool => int_equal(g, llvm_type, left, right),
+        TypeKind::Char => int_equal(g, llvm_type, left, right),
+        TypeKind::Float(_) => {
+            let left_value : usize = llvm::load(g.l, llvm_type, left);
+            let right_value : usize = llvm::load(g.l, llvm_type, right);
+            llvm::float_compare(g.l, llvm::REAL_OEQ, left_value, right_value)
+        }
+        TypeKind::Unit => llvm::const_bool(g.l, true),
+        TypeKind::Never => llvm::const_bool(g.l, true),
+        TypeKind::Error => llvm::const_bool(g.l, true),
+        _ => {
+            let function : usize = equal_function(g, a, t);
+            llvm::call(g.l, equal_function_type(g), function, [left, right])
+        }
+    }
+}
+
+fn int_equal(g : Gen, llvm_type : usize, left : usize, right : usize) -> usize {
+    let left_value : usize = llvm::load(g.l, llvm_type, left);
+    let right_value : usize = llvm::load(g.l, llvm_type, right);
+    llvm::int_compare(g.l, llvm::INT_EQ, left_value, right_value)
+}
+
+fn equal_function(mut g : Gen, a : Analyzer, t : TypeId) -> usize {
+    let name : str = f"xore.eq.{mangle(a, t)}";
+    match llvm::get_function(g.l, name) {
+        some(existing) => return existing,
+        none => {}
+    }
+    let function : usize = llvm::add_function(g.l, name, equal_function_type(g));
+    llvm::set_link_once(function);
+
+    let resume : usize = llvm::current_block(g.l);
+    let entry : usize = llvm::append_block(g.l, function, "entry");
+    llvm::position_at_end(g.l, entry);
+    // Wynik zaczyna jako `true`; każda znaleziona różnica zapisuje `false`.
+    let result : usize = llvm::alloca(g.l, llvm::bool_type(g.l), "equal");
+    llvm::store(g.l, llvm::const_bool(g.l, true), result);
+    let left : usize = llvm::parameter(function, 0);
+    let right : usize = llvm::parameter(function, 1);
+    generate_equal(g, a, function, t, left, right, result);
+    let equal : usize = llvm::load(g.l, llvm::bool_type(g.l), result);
+    llvm::ret(g.l, equal);
+    llvm::position_at_end(g.l, resume);
+    function
+}
+
+// Dopisuje do `result` (i1 w pamięci) warunek, że części są równe: `result = result and equal`.
+fn require_equal(g : Gen, result : usize, equal : usize) -> unit {
+    let so_far : usize = llvm::load(g.l, llvm::bool_type(g.l), result);
+    llvm::store(g.l, llvm::and_bits(g.l, so_far, equal), result);
+}
+
+fn generate_equal(mut g : Gen, a : Analyzer, function : usize, t : TypeId, left : usize, right : usize, result : usize) -> unit {
+    let llvm_type : usize = gen::ty(g, a, t);
+    let i64_type : usize = llvm::int_type(g.l, 64);
+    match a.types.kinds[t] {
+        TypeKind::Str => {
+            // Ta sama długość i te same bajty.
+            let left_length : usize = load_field(g, llvm_type, left, STR_LENGTH, i64_type);
+            let right_length : usize = load_field(g, llvm_type, right, STR_LENGTH, i64_type);
+            let same_length : usize = llvm::int_compare(g.l, llvm::INT_EQ, left_length, right_length);
+            require_equal(g, result, same_length);
+            let end : usize = when_begin(g, function, same_length);
+            let pointer : usize = llvm::pointer_type(g.l);
+            let left_bytes : usize = load_field(g, llvm_type, left, STR_POINTER, pointer);
+            let right_bytes : usize = load_field(g, llvm_type, right, STR_POINTER, pointer);
+            let i32_type : usize = llvm::int_type(g.l, 32);
+            let memcmp_type : usize = llvm::function_type(i32_type, [pointer, pointer, i64_type], false);
+            let memcmp : usize = c_function(g, "memcmp", memcmp_type);
+            let difference : usize = llvm::call(g.l, memcmp_type, memcmp, [left_bytes, right_bytes, left_length]);
+            let zero : usize = llvm::const_int(i32_type, 0);
+            let same_bytes : usize = llvm::int_compare(g.l, llvm::INT_EQ, difference, zero);
+            require_equal(g, result, same_bytes);
+            when_end(g, end);
+        }
+        TypeKind::List(element) => {
+            let left_length : usize = load_field(g, llvm_type, left, LIST_LENGTH, i64_type);
+            let right_length : usize = load_field(g, llvm_type, right, LIST_LENGTH, i64_type);
+            let same_length : usize = llvm::int_compare(g.l, llvm::INT_EQ, left_length, right_length);
+            require_equal(g, result, same_length);
+            let end : usize = when_begin(g, function, same_length);
+            let pointer : usize = llvm::pointer_type(g.l);
+            let left_data : usize = load_field(g, llvm_type, left, LIST_DATA, pointer);
+            let right_data : usize = load_field(g, llvm_type, right, LIST_DATA, pointer);
+            let element_type : usize = gen::ty(g, a, element);
+            let loop : Repeat = repeat_begin(g, function, left_length);
+            let left_element : usize = llvm::array_element_pointer_raw(g.l, element_type, left_data, loop.index);
+            let right_element : usize = llvm::array_element_pointer_raw(g.l, element_type, right_data, loop.index);
+            let equal : usize = equal_values(g, a, element, left_element, right_element);
+            require_equal(g, result, equal);
+            repeat_end(g, loop);
+            when_end(g, end);
+        }
+        TypeKind::Struct(id) => {
+            for index in 0..a.structs[id].fields.len() {
+                let left_field : usize = llvm::struct_field_pointer(g.l, llvm_type, left, index as u32);
+                let right_field : usize = llvm::struct_field_pointer(g.l, llvm_type, right, index as u32);
+                let equal : usize = equal_values(g, a, a.structs[id].fields[index].ty, left_field, right_field);
+                require_equal(g, result, equal);
+            }
+        }
+        TypeKind::Array(element, length) => {
+            let count : usize = llvm::const_i64(g.l, length as i64);
+            let loop : Repeat = repeat_begin(g, function, count);
+            let left_element : usize = llvm::array_element_pointer(g.l, llvm_type, left, loop.index);
+            let right_element : usize = llvm::array_element_pointer(g.l, llvm_type, right, loop.index);
+            let equal : usize = equal_values(g, a, element, left_element, right_element);
+            require_equal(g, result, equal);
+            repeat_end(g, loop);
+        }
+        TypeKind::Enum(id) => {
+            // Ten sam wariant, a potem te same dane tego wariantu.
+            let i32_type : usize = llvm::int_type(g.l, 32);
+            let left_tag : usize = load_field(g, llvm_type, left, ENUM_TAG, i32_type);
+            let right_tag : usize = load_field(g, llvm_type, right, ENUM_TAG, i32_type);
+            let same_variant : usize = llvm::int_compare(g.l, llvm::INT_EQ, left_tag, right_tag);
+            require_equal(g, result, same_variant);
+            let left_payload : usize = llvm::struct_field_pointer(g.l, llvm_type, left, ENUM_PAYLOAD);
+            let right_payload : usize = llvm::struct_field_pointer(g.l, llvm_type, right, ENUM_PAYLOAD);
+            for variant in 0..a.enums[id].variants.len() {
+                let field_count : usize = a.enums[id].variants[variant].fields.len();
+                if field_count == 0 {
+                    continue;
+                }
+                let variant_type : usize = g.types.variants[id][variant];
+                let is_variant : usize = llvm::int_compare(g.l, llvm::INT_EQ, left_tag, llvm::const_int(i32_type, variant as u128));
+                let check : usize = llvm::and_bits(g.l, same_variant, is_variant);
+                let end : usize = when_begin(g, function, check);
+                for index in 0..field_count {
+                    let left_field : usize = llvm::struct_field_pointer(g.l, variant_type, left_payload, index as u32);
+                    let right_field : usize = llvm::struct_field_pointer(g.l, variant_type, right_payload, index as u32);
+                    let equal : usize = equal_values(g, a, a.enums[id].variants[variant].fields[index], left_field, right_field);
+                    require_equal(g, result, equal);
+                }
+                when_end(g, end);
+            }
+        }
+        TypeKind::Optional(inner) => {
+            // Obie `none` są równe; `some` porównujemy po wartości.
+            let bool_type : usize = llvm::bool_type(g.l);
+            let left_present : usize = load_field(g, llvm_type, left, OPTIONAL_PRESENT, bool_type);
+            let right_present : usize = load_field(g, llvm_type, right, OPTIONAL_PRESENT, bool_type);
+            let same_presence : usize = llvm::int_compare(g.l, llvm::INT_EQ, left_present, right_present);
+            require_equal(g, result, same_presence);
+            let both_present : usize = llvm::and_bits(g.l, left_present, right_present);
+            let end : usize = when_begin(g, function, both_present);
+            let left_value : usize = llvm::struct_field_pointer(g.l, llvm_type, left, OPTIONAL_VALUE);
+            let right_value : usize = llvm::struct_field_pointer(g.l, llvm_type, right, OPTIONAL_VALUE);
+            let equal : usize = equal_values(g, a, inner, left_value, right_value);
+            require_equal(g, result, equal);
+            when_end(g, end);
+        }
+        _ => {
+            let equal : usize = equal_values(g, a, t, left, right);
+            require_equal(g, result, equal);
+        }
+    }
+}
+
+// ---------- pomocnicze ----------
+
+fn load_field(g : Gen, struct_type : usize, pointer : usize, index : u32, field_type : usize) -> usize {
+    let field : usize = llvm::struct_field_pointer(g.l, struct_type, pointer, index);
+    llvm::load(g.l, field_type, field)
+}
+
+// Czy któreś pole wariantu ma właściciela (tylko takie warianty trzeba zwalniać i kopiować)?
+fn has_owned_field(g : Gen, a : Analyzer, id : usize, variant : usize) -> bool {
+    for field in a.enums[id].variants[variant].fields {
+        if types::is_owned(g.types, field) {
+            return true;
+        }
+    }
+    false
+}
+
+// `if condition { ... }`: `when_begin` przechodzi do bloku `then` i zwraca blok końcowy,
+// `when_end` zamyka `then` skokiem do niego.
+fn when_begin(g : Gen, function : usize, condition : usize) -> usize {
+    let then_block : usize = llvm::append_block(g.l, function, "then");
+    let end_block : usize = llvm::append_block(g.l, function, "end");
+    llvm::conditional_branch(g.l, condition, then_block, end_block);
+    llvm::position_at_end(g.l, then_block);
+    end_block
+}
+
+fn when_end(g : Gen, end_block : usize) -> unit {
+    llvm::branch(g.l, end_block);
+    llvm::position_at_end(g.l, end_block);
+}
+
+// Pętla `for index in 0..count` (licznik `i64` jako `phi`).
+struct Repeat {
+    index       : usize,
+    check_block : usize,
+    end_block   : usize,
+}
+
+fn repeat_begin(g : Gen, function : usize, count : usize) -> Repeat {
+    let start_block : usize = llvm::current_block(g.l);
+    let check_block : usize = llvm::append_block(g.l, function, "loop.check");
+    let body_block : usize = llvm::append_block(g.l, function, "loop.body");
+    let end_block : usize = llvm::append_block(g.l, function, "loop.end");
+    llvm::branch(g.l, check_block);
+
+    llvm::position_at_end(g.l, check_block);
+    let i64_type : usize = llvm::int_type(g.l, 64);
+    let index : usize = llvm::phi(g.l, i64_type, [llvm::const_i64(g.l, 0)], [start_block]);
+    let more : usize = llvm::int_compare(g.l, llvm::INT_ULT, index, count);
+    llvm::conditional_branch(g.l, more, body_block, end_block);
+
+    llvm::position_at_end(g.l, body_block);
+    Repeat { index, check_block, end_block }
+}
+
+fn repeat_end(g : Gen, loop : Repeat) -> unit {
+    let next : usize = llvm::add(g.l, loop.index, llvm::const_i64(g.l, 1));
+    let body_end : usize = llvm::current_block(g.l);
+    llvm::add_incoming(loop.index, [next], [body_end]);
+    llvm::branch(g.l, loop.check_block);
+    llvm::position_at_end(g.l, loop.end_block);
+}
+
+// Nazwa typu w nazwach funkcji pomocniczych, np. `list.app.Expr`, `opt.i32`.
+public fn mangle(a : Analyzer, t : TypeId) -> str = match a.types.kinds[t] {
+    TypeKind::Int(bits, signed) => if signed { f"i{bits}" } else { f"u{bits}" },
+    TypeKind::Float(float) => match float {
+        FloatType::F32 => "f32",
+        FloatType::F64 => "f64",
+    },
+    TypeKind::Bool => "bool",
+    TypeKind::Char => "char",
+    TypeKind::Str => "str",
+    TypeKind::Unit => "unit",
+    TypeKind::Never => "unit",
+    TypeKind::Error => "unit",
+    TypeKind::Struct(id) => a.structs[id].symbol,
+    TypeKind::Enum(id) => a.enums[id].symbol,
+    TypeKind::Array(element, length) => f"array{length}.{mangle(a, element)}",
+    TypeKind::List(element) => f"list.{mangle(a, element)}",
+    TypeKind::Optional(inner) => f"opt.{mangle(a, inner)}",
+    TypeKind::Fallible(ok, error) => f"result.{mangle(a, ok)}.{mangle(a, error)}",
+};

@@ -1,0 +1,94 @@
+// std::io — wypisywanie na ekran.
+//
+// Wbudowane `print(x)` wybiera funkcję według typu x:
+//   str -> print_str, liczby ze znakiem -> print_int, bez znaku -> print_uint,
+//   f32/f64 -> print_float, bool -> print_bool, char -> print_char.
+// Funkcje write_... robią to samo bez przejścia do nowej linii.
+
+extern fn printf(format : str, ...) -> i32;
+extern fn putchar(c : i32) -> i32;
+
+// ---------- bez nowej linii ----------
+
+// Napis xore zna swoją długość, więc nie polegamy na zerze na końcu: "%.*s".
+public fn write_str(text : str) -> unit {
+    printf("%.*s", text.len() as i32, text);
+}
+
+public fn write_int(value : i64) -> unit {
+    printf("%lld", value);
+}
+
+public fn write_uint(value : u64) -> unit {
+    printf("%llu", value);
+}
+
+// Liczby całkowite wypisujemy z ".0" (2.0, nie 2), resztę z 15 cyframi znaczącymi.
+public fn write_float(value : f64) -> unit {
+    let is_whole : bool = value == (value as i64) as f64;
+    if is_whole and value < 1000000000000000.0 and value > -1000000000000000.0 {
+        printf("%.1f", value);
+    } else {
+        printf("%.15g", value);
+    }
+}
+
+public fn write_bool(value : bool) -> unit {
+    if value {
+        write_str("true");
+    } else {
+        write_str("false");
+    }
+}
+
+// Znak zapisujemy w UTF-8: 1 do 4 bajtów zależnie od kodu.
+public fn write_char(c : char) -> unit {
+    let code : u32 = c as u32;
+    if code < 0x80 {
+        putchar(code as i32);
+    } else if code < 0x800 {
+        putchar((0xC0 | (code >> 6)) as i32);
+        putchar((0x80 | (code & 0x3F)) as i32);
+    } else if code < 0x10000 {
+        putchar((0xE0 | (code >> 12)) as i32);
+        putchar((0x80 | ((code >> 6) & 0x3F)) as i32);
+        putchar((0x80 | (code & 0x3F)) as i32);
+    } else {
+        putchar((0xF0 | (code >> 18)) as i32);
+        putchar((0x80 | ((code >> 12) & 0x3F)) as i32);
+        putchar((0x80 | ((code >> 6) & 0x3F)) as i32);
+        putchar((0x80 | (code & 0x3F)) as i32);
+    }
+}
+
+// ---------- z nową linią (używane przez `print`) ----------
+
+public fn print_str(text : str) -> unit {
+    write_str(text);
+    putchar(10);
+}
+
+public fn print_int(value : i64) -> unit {
+    write_int(value);
+    putchar(10);
+}
+
+public fn print_uint(value : u64) -> unit {
+    write_uint(value);
+    putchar(10);
+}
+
+public fn print_float(value : f64) -> unit {
+    write_float(value);
+    putchar(10);
+}
+
+public fn print_bool(value : bool) -> unit {
+    write_bool(value);
+    putchar(10);
+}
+
+public fn print_char(c : char) -> unit {
+    write_char(c);
+    putchar(10);
+}
