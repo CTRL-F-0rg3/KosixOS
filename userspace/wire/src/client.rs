@@ -60,6 +60,18 @@ impl Conn {
         self.request(RQ_TITLE, &regs);
     }
 
+    pub fn set_icon(&self, s: &Surface, path: &str) {
+        let mut regs = [0u64; 6];
+        regs[0] = s.id;
+        pack_text(path, &mut regs[1..]);
+        self.request(RQ_ICON, &regs);
+    }
+
+    pub fn icon_of(&self, win: u64) -> Option<alloc::string::String> {
+        let r = self.request(RQ_ICON_OF, &[win])?;
+        Some(unpack_text(&r.regs)).filter(|p| !p.is_empty())
+    }
+
     pub fn destroy(&self, s: Surface) {
         self.request(RQ_DESTROY, &[s.id]);
     }
@@ -74,6 +86,40 @@ impl Conn {
 
     pub fn decor(&self, d: &Decor) {
         self.request(RQ_DECOR, &d.pack());
+    }
+
+    pub fn style(&self, s: &Surface, style: WindowStyle) {
+        self.request(RQ_STYLE, &[s.id, style.decoration.code(), style.opacity as u64, style.flags]);
+    }
+
+    /// Starts moving the window with the pointer; call it from a press in
+    /// a title bar the application draws itself.
+    pub fn begin_move(&self, s: &Surface) {
+        self.request(RQ_MOVE, &[s.id]);
+    }
+
+    pub fn action(&self, s: &Surface, action: u64) {
+        self.request(RQ_ACTION, &[s.id, action]);
+    }
+
+    /// Colours of the system title bar for this window only.
+    pub fn window_look(&self, s: &Surface, l: &WindowLook) {
+        let p = l.pack();
+        self.request(RQ_WINDOW_LOOK, &[s.id, p[0], p[1], p[2], p[3], p[4]]);
+    }
+
+    /// Environment only: `win` 0 sets the default for every window,
+    /// `OVERRIDE_CLEAR` as value drops a per-window override.
+    pub fn set_opacity(&self, win: u64, opacity: Opacity) {
+        self.request(RQ_WM, &[WM_OPACITY, win, opacity.pack()]);
+    }
+
+    pub fn clear_opacity(&self, win: u64) {
+        self.request(RQ_WM, &[WM_OPACITY, win, OVERRIDE_CLEAR]);
+    }
+
+    pub fn set_decoration(&self, win: u64, decoration: Option<Decoration>) {
+        self.request(RQ_WM, &[WM_DECORATION, win, decoration.map_or(OVERRIDE_CLEAR, Decoration::code)]);
     }
 
     pub fn look(&self, l: &WindowLook) {

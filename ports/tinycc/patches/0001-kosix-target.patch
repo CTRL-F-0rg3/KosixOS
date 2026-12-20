@@ -1,0 +1,114 @@
+--- a/configure
++++ b/configure
+@@ -233,7 +233,7 @@
+ 
+ Cross build options (experimental):
+   --cpu=CPU                target CPU [$cpu]
+-  --targetos=...           target OS (Darwin,WIN32,Android/Termux) [$targetos]
++  --targetos=...           target OS (Darwin,WIN32,Android/Termux,Kosix) [$targetos]
+   --os-release=x.y.z       target os release x.y.z [$os_release] (with BSD systems)
+   --cross-prefix=PREFIX    use PREFIX for compile tools [$cross_prefix]
+ EOF
+@@ -385,6 +385,9 @@
+   DragonFly|OpenBSD|FreeBSD|NetBSD)
+     confvars_set BSD ldl=no
+     ;;
++  Kosix)
++    confvars_set Kosix ldl=no
++    ;;
+   Android|Termux)
+     if test "$targetos" = "Termux"; then
+       targetos=Android
+@@ -672,6 +675,9 @@
+     CONFIG_WIN32=yes)       print_num TCC_TARGET_PE 1 ;;
+     CONFIG_OSX=yes)         print_num TCC_TARGET_MACHO 1 ;;
+     CONFIG_Android=yes)     print_num TARGETOS_ANDROID 1 ;;
++    CONFIG_Kosix=yes)       print_num TARGETOS_Kosix 1
++      default tcc_elfinterp "/lib/ld-musl-x86_64.so.1"
++      ;;
+     CONFIG_BSD=yes)         print_num TARGETOS_$targetos 1
+       case "$targetos" in
+         FreeBSD)    default tcc_elfinterp "/libexec/ld-elf.so.1";;
+--- a/conftest.c
++++ b/conftest.c
+@@ -21,6 +21,7 @@
+     "__OpenBSD__",          "TARGETOS_OpenBSD",
+     "__NetBSD__",           "TARGETOS_NetBSD",
+     "__linux__",            "TARGETOS_Linux",
++    "__kosix__",            "TARGETOS_Kosix",
+     "__ANDROID__",          "TARGETOS_ANDROID",
+ 
+     "__SIZEOF_POINTER__",   "PTR_SIZE",
+--- a/include/tccdefs.h
++++ b/include/tccdefs.h
+@@ -38,7 +38,7 @@
+     #define __SIZE_TYPE__ unsigned long
+     #define __PTRDIFF_TYPE__ long
+     #define __LP64__ 1
+-# if defined __linux__
++# if defined __linux__ || defined __kosix__
+     #define __INT64_TYPE__ long
+ # else /* APPLE, BSD */
+     #define __INT64_TYPE__ long long
+@@ -60,7 +60,7 @@
+ #if defined _WIN32
+     #define __WCHAR_TYPE__ unsigned short
+     #define __WINT_TYPE__ unsigned short
+-#elif defined __linux__
++#elif defined __linux__ || defined __kosix__
+     #define __WCHAR_TYPE__ int
+     #define __WINT_TYPE__ unsigned int
+ #else
+@@ -163,7 +163,7 @@
+ 
+     #define __builtin_offsetof(type, field) ((__SIZE_TYPE__)&((type*)0)->field)
+     #define __builtin_extract_return_addr(x) x
+-#if !defined __linux__ && !defined _WIN32
++#if !defined __linux__ && !defined __kosix__ && !defined _WIN32
+     /* used by math.h */
+     #define __builtin_huge_val() 1e500
+     #define __builtin_huge_valf() 1e50f
+--- a/libtcc.c
++++ b/libtcc.c
+@@ -1797,6 +1797,8 @@
+     "openbsd"
+ #elif TARGETOS_NetBSD
+     "netbsd"
++#elif TARGETOS_Kosix
++    "kosix"
+ #elif CONFIG_TCC_MUSL
+     "linux-musl"
+ #else
+--- a/tcc.c
++++ b/tcc.c
+@@ -203,6 +203,8 @@
+         " OpenBSD"
+ #elif TARGETOS_NetBSD
+         " NetBSD"
++#elif TARGETOS_Kosix
++        " KosixOS"
+ #else
+         " Linux"
+ #endif
+--- a/tcc.h
++++ b/tcc.h
+@@ -224,7 +224,7 @@
+     || defined TARGETOS_NetBSD \
+     || defined TARGETOS_FreeBSD_kernel
+ # define TARGETOS_BSD 1
+-#elif !(defined TCC_TARGET_PE || defined TCC_TARGET_MACHO)
++#elif !(defined TCC_TARGET_PE || defined TCC_TARGET_MACHO || defined TARGETOS_Kosix)
+ # define TARGETOS_Linux 1 /* for tccdefs_.h */
+ #endif
+ 
+--- a/tccpp.c
++++ b/tccpp.c
+@@ -3559,6 +3559,8 @@
+     "__NetBSD__\0"
+ # elif TARGETOS_OpenBSD
+     "__OpenBSD__\0"
++# elif TARGETOS_Kosix
++    "__kosix__\0"
+ # else
+     "__linux__\0"
+     "__linux\0"

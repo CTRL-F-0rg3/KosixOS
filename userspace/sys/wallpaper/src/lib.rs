@@ -1,3 +1,6 @@
+//! Wallpapers: decoding PNG, JPEG, QOI, BMP and PPM, fitting images to the
+//! screen and generated wallpapers.
+
 #![no_std]
 
 extern crate alloc;
@@ -42,6 +45,21 @@ impl Default for Wallpaper {
     fn default() -> Self {
         Wallpaper { source: Source::Night { colors: Night::default(), seed: 7 }, fit: Fit::Fill, background: Color::hex(0x100C1C), dim: 0, blur: 0 }
     }
+}
+
+pub const CONFIG_NAME: &str = "wallpaper.conf";
+
+/// The config file in effect and its modification time.
+pub fn active_config() -> Option<(String, u64)> {
+    rt::config::active(CONFIG_NAME)
+}
+
+pub fn load_config() -> Option<Wallpaper> {
+    rt::config::read(CONFIG_NAME).map(|t| Wallpaper::parse(&t))
+}
+
+pub fn save_user_config(wp: &Wallpaper) -> rt::fs::Result<()> {
+    rt::config::write_user(CONFIG_NAME, wp.text().as_bytes())
 }
 
 pub fn load(path: &str) -> Result<Image, Error> {
@@ -93,6 +111,20 @@ impl Wallpaper {
         wp
     }
 
+    pub fn text(&self) -> String {
+        let bg = self.background;
+        alloc::format!(
+            "source = {}\nfit = {}\nbackground = #{:02x}{:02x}{:02x}\ndim = {}\nblur = {}\n",
+            self.source.spec(),
+            self.fit.name(),
+            bg.r(),
+            bg.g(),
+            bg.b(),
+            self.dim,
+            self.blur
+        )
+    }
+
     pub fn render(&self, w: i32, h: i32) -> Result<Image, Error> {
         let mut img = match &self.source {
             Source::Solid(c) => generate::solid(w, h, *c),
@@ -117,7 +149,23 @@ impl Wallpaper {
     }
 }
 
+fn hex(c: Color) -> String {
+    alloc::format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+}
+
 impl Source {
+    pub fn spec(&self) -> String {
+        match self {
+            Source::Solid(c) => alloc::format!("solid: {}", hex(*c)),
+            Source::Linear { from, to, angle } => alloc::format!("linear: {} {} {}", hex(*from), hex(*to), *angle as i32),
+            Source::Radial { inner, outer } => alloc::format!("radial: {} {}", hex(*inner), hex(*outer)),
+            Source::Mesh(c) => alloc::format!("mesh: {} {} {} {}", hex(c[0]), hex(c[1]), hex(c[2]), hex(c[3])),
+            Source::Night { seed, .. } => alloc::format!("night: {seed}"),
+            Source::Nebula(seed) => alloc::format!("nebula: {seed}"),
+            Source::File(path) => alloc::format!("file: {path}"),
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Source> {
         let (kind, rest) = s.split_once(':').unwrap_or((s, ""));
         let rest = rest.trim();

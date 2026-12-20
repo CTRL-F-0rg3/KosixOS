@@ -24,6 +24,7 @@ use crate::value::Value;
 
 const BIND_BASE: u64 = 1000;
 const IDLE_MS: u64 = 1000;
+const WALLPAPER_CHECK_MS: u64 = 2000;
 const KEY_ESCAPE: u16 = 0x29;
 pub const LAUNCHER: &str = "launcher";
 
@@ -38,6 +39,8 @@ pub struct Runtime<S: Script> {
     script: S,
     host: Host,
     desk: Desktop,
+    wallpaper_config: Option<(String, u64)>,
+    wallpaper_checked: u64,
     catalog: Catalog,
     launcher: Launcher,
     dock: Option<Dock>,
@@ -125,6 +128,8 @@ impl<S: Script> Runtime<S> {
             script,
             host,
             desk,
+            wallpaper_config: None,
+            wallpaper_checked: 0,
             catalog,
             launcher: Launcher::default(),
             dock,
@@ -149,7 +154,8 @@ impl<S: Script> Runtime<S> {
         };
         rt.launcher_layer = rt.spec.layers.iter().any(|l| matches!(l.kind, LayerKind::Launcher));
         rt.apply_theme();
-        let wallpaper = wallpaper_from(rt.spec.wallpaper, rt.spec.fit);
+        rt.wallpaper_config = sys_wallpaper::active_config();
+        let wallpaper = sys_wallpaper::load_config().unwrap_or_else(|| wallpaper_from(rt.spec.wallpaper, rt.spec.fit));
         rt.apply_wallpaper(&wallpaper);
         rt.bind_keys();
         rt.sync_windows();
@@ -194,7 +200,7 @@ impl<S: Script> Runtime<S> {
         self.launcher.identify(&owners, &self.catalog);
         if let Some(dock) = self.dock.as_mut() {
             let (launcher, catalog) = (&self.launcher, &self.catalog);
-            dock.sync(&self.desk.windows, |pid| launcher.app_of(pid).and_then(|id| catalog.find(&id).cloned()));
+            dock.sync(&self.desk.windows, &self.desk.icons, |pid| launcher.app_of(pid).and_then(|id| catalog.find(&id).cloned()));
         }
         self.host.windows = self
             .desk
@@ -224,10 +230,16 @@ impl<S: Script> Runtime<S> {
     }
 
     fn launch(&mut self, target: &str, args: &[String]) {
-        let result = match self.catalog.find(target).cloned() {
-            Some(app) => self.launcher.launch(&app).map(|_| app.name.clone()),
-            None => {
-                let path = if target.starts_with('/') { String::from(target) } else { format!("/usr/bin/{target}") };
+        let app = self.catalog.find(target).cloned();
+        let result = match app {
+            Some(app) if args.is_empty() => self.launcher.launch(&app).map(|_| app.name.clone()),
+            _ => {
+                // an app with arguments runs its program with them, e.g. launch("ustawienia", "siec")
+                let path = match &app {
+                    Some(app) => app.exec.clone(),
+                    None if target.starts_with('/') => String::from(target),
+                    None => format!("/usr/bin/{target}"),
+                };
                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                 self.launcher.run(&path, &refs).map(|_| path)
             }
@@ -336,6 +348,22 @@ impl<S: Script> Runtime<S> {
 
     fn has_launcher(&self) -> bool {
         self.launcher_layer
+    }
+
+    /// The wallpaper the user picked in Settings replaces the project's
+    /// default and is followed live.
+    fn poll_wallpaper(&mut self, now: u64) {
+        if now < self.wallpaper_checked + WALLPAPER_CHECK_MS {
+            return;
+        }
+        self.wallpaper_checked = now;
+        let config = sys_wallpaper::active_config();
+        if config != self.wallpaper_config {
+            self.wallpaper_config = config;
+            if let Some(wp) = sys_wallpaper::load_config() {
+                self.apply_wallpaper(&wp);
+            }
+        }
     }
 
     fn tick_timers(&mut self, now: u64) {
@@ -661,6 +689,7 @@ impl<S: Script> Runtime<S> {
                 }
             }
             let now = now_ms();
+            self.poll_wallpaper(now);
             self.tick_timers(now);
             self.frame(now);
         }

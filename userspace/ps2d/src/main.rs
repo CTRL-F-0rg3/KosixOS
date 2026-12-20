@@ -6,6 +6,8 @@ extern crate alloc;
 mod i8042;
 mod keyboard;
 mod mouse;
+mod elantech;
+mod synaptics;
 
 use rt::hw;
 use rt::println;
@@ -13,6 +15,37 @@ use rt::println;
 use i8042::Controller;
 use keyboard::Keyboard;
 use mouse::Mouse;
+use elantech::Elantech;
+use synaptics::Synaptics;
+
+enum Pointer {
+    Mouse(Mouse),
+    Synaptics(Synaptics),
+    Elantech(Elantech),
+}
+
+impl Pointer {
+    fn feed(&mut self, byte: u8) {
+        match self {
+            Pointer::Mouse(m) => m.feed(byte),
+            Pointer::Synaptics(s) => s.feed(byte),
+            Pointer::Elantech(e) => e.feed(byte),
+        }
+    }
+}
+
+/// A touchpad protocol when the device speaks one, else a plain mouse.
+fn init_pointer(ctl: &Controller) -> Result<Pointer, alloc::string::String> {
+    Mouse::reset(ctl)?;
+    if let Some(s) = Synaptics::init(ctl) {
+        return Ok(Pointer::Synaptics(s));
+    }
+    Mouse::reset(ctl)?;
+    if let Some(e) = Elantech::init(ctl) {
+        return Ok(Pointer::Elantech(e));
+    }
+    Mouse::init(ctl).map(Pointer::Mouse)
+}
 
 rt::entry!(main);
 
@@ -34,7 +67,7 @@ fn main() {
         println!("[ps2d] kontroler nie ma portu myszy (aux)");
     }
     if ctl.mouse {
-        mouse = match Mouse::init(&ctl) {
+        mouse = match init_pointer(&ctl) {
             Ok(m) => Some(m),
             Err(why) => {
                 println!("[ps2d] mysz/gładzik PS/2 nie odpowiada: {why}");
@@ -53,7 +86,9 @@ fn main() {
         "[ps2d] klawiatura {}, mysz {}",
         if mask & (1 << IRQ_KEYBOARD) != 0 { "tak" } else { "nie" },
         match &mouse {
-            Some(m) if m.wheel => "z kółkiem",
+            Some(Pointer::Synaptics(s)) => s.summary.as_str(),
+            Some(Pointer::Elantech(e)) => e.summary.as_str(),
+            Some(Pointer::Mouse(m)) if m.wheel => "z kółkiem",
             Some(_) => "tak",
             None => "nie",
         }

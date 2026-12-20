@@ -217,6 +217,81 @@ popup {
   width: 310px;
 }
 
+.status {
+  gap: 2px;
+  padding: 0 2px;
+  align-items: center;
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+button.battery {
+  width: auto;
+  padding: 0 8px;
+  gap: 5px;
+}
+
+button.battery text {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+icon.off {
+  opacity: 0.4;
+}
+
+#network,
+#sound,
+#battery {
+  right: 10px;
+  width: 320px;
+}
+
+#sound slider {
+  width: 100%;
+}
+
+.popup-head {
+  gap: 10px;
+  align-items: center;
+}
+
+.entry {
+  height: 44px;
+  padding: 0 10px;
+  gap: 12px;
+  align-items: center;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+:root.light .entry {
+  background: rgba(15, 23, 42, 0.05);
+}
+
+.entry-text {
+  gap: 2px;
+  justify-content: center;
+}
+
+.led {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(148, 163, 184, 0.7);
+}
+
+.led.on {
+  background: #22c55e;
+}
+
+button.small {
+  height: 26px;
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
 #power {
   right: 10px;
   width: 230px;

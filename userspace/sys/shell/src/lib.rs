@@ -1,3 +1,6 @@
+//! A desktop shell on top of loom: the application catalogue from
+//! `/usr/share/apps/*.app`, the launcher, global shortcuts and window rules.
+
 #![no_std]
 
 extern crate alloc;
@@ -9,8 +12,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use sys_theme::Theme;
+use sys_theme::windows::{self, WindowRules};
 use vise::{Canvas, Image, Rect};
-use wire::{Conn, Event, State, Surface, WindowInfo};
+use wire::{Conn, Decoration, Event, State, Surface, WindowInfo};
 
 pub use apps::{Catalog, LaunchError, Launcher};
 
@@ -20,12 +24,24 @@ pub struct Desktop {
     pub theme: Theme,
     pub state: State,
     pub windows: Vec<(WindowInfo, String)>,
+    /// Icons windows set for themselves (RQ_ICON): window id, image path.
+    pub icons: Vec<(u64, String)>,
     background: Surface,
     overlay: Surface,
     backdrop: Image,
     damage: Vec<Rect>,
     cursor: u64,
     grabbed: bool,
+    rules: WindowRules,
+    styled: Vec<(u64, String)>,
+    rules_stamp: Option<(String, u64)>,
+    rules_checked: u64,
+}
+
+const RULES_CHECK_MS: u64 = 2000;
+
+fn program_of(pid: u64) -> String {
+    rt::dev::processes().into_iter().find(|p| p.pid as u64 == pid).map(|p| String::from(p.name())).unwrap_or_default()
 }
 
 impl Desktop {
@@ -41,13 +57,19 @@ impl Desktop {
             theme,
             state: State::default(),
             windows: Vec::new(),
+            icons: Vec::new(),
             background,
             overlay,
             backdrop: Image::new(w, h, 0xFF10_0C1C),
             damage: Vec::new(),
             cursor: wire::CURSOR_ARROW,
             grabbed: false,
+            rules: WindowRules::load(),
+            styled: Vec::new(),
+            rules_stamp: rt::config::active(windows::CONFIG_NAME),
+            rules_checked: 0,
         };
+        desktop.conn.set_opacity(wire::WINDOW_DEFAULTS, desktop.rules.default_opacity());
         desktop.overlay.buffer().fill(0);
         desktop.conn.commit(&desktop.overlay, 0, 0, w, h);
         desktop.refresh_windows();
@@ -137,6 +159,42 @@ impl Desktop {
 
     pub fn refresh_windows(&mut self) {
         self.windows = self.conn.windows();
+        self.icons = self.windows.iter().filter_map(|(w, _)| self.conn.icon_of(w.id).map(|p| (w.id, p))).collect();
+        self.styled.retain(|(id, _)| self.windows.iter().any(|(w, _)| w.id == *id));
+        let fresh: Vec<(WindowInfo, String)> = self.windows.iter().filter(|(w, title)| !self.styled.iter().any(|(id, t)| *id == w.id && t == title)).cloned().collect();
+        for (info, title) in fresh {
+            self.apply_rule(&info, &title);
+            self.styled.retain(|(id, _)| *id != info.id);
+            self.styled.push((info.id, title));
+        }
+    }
+
+    fn apply_rule(&self, info: &WindowInfo, title: &str) {
+        let program = program_of(info.owner);
+        let rule = self.rules.find(title, &program);
+        let decoration = rule.map(|r| r.decoration).or(Some(self.rules.defaults.decoration).filter(|d| *d != Decoration::System));
+        self.conn.set_decoration(info.id, decoration);
+        match rule.and_then(|r| r.opacity) {
+            Some(o) => self.conn.set_opacity(info.id, o),
+            None => self.conn.clear_opacity(info.id),
+        }
+    }
+
+    /// Picks up edits of windows.conf (from Settings or by hand) without logging out.
+    pub fn poll_rules(&mut self, now: u64) {
+        if now < self.rules_checked + RULES_CHECK_MS {
+            return;
+        }
+        self.rules_checked = now;
+        let stamp = rt::config::active(windows::CONFIG_NAME);
+        if stamp == self.rules_stamp {
+            return;
+        }
+        self.rules_stamp = stamp;
+        self.rules = WindowRules::load();
+        self.conn.set_opacity(wire::WINDOW_DEFAULTS, self.rules.default_opacity());
+        self.styled.clear();
+        self.refresh_windows();
     }
 
     pub fn focused_title(&self) -> String {
@@ -144,7 +202,8 @@ impl Desktop {
     }
 
     pub fn wait(&mut self, timeout_ms: u64) -> Vec<Event> {
-        let events = self.conn.wait(timeout_ms);
+        let events = self.conn.wait(timeout_ms.min(RULES_CHECK_MS));
+        self.poll_rules(rt::time::now_ms());
         for e in &events {
             match e {
                 Event::State(s) => self.state = *s,

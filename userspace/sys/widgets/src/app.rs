@@ -56,21 +56,50 @@ pub fn app_tile(c: &mut Canvas, rect: Rect, icon: Icon, color: Color) {
     draw_icon(c, icon, rect.centered(s, s), Color::WHITE);
 }
 
-struct IconCache(UnsafeCell<Vec<(String, i32, Option<Box<Image>>)>>);
+struct CachedIcon {
+    path: String,
+    size: i32,
+    image: Option<Box<Image>>,
+    /// When a failed read may be tried again; 0 once the outcome is final.
+    retry_at: u64,
+}
+
+struct IconCache(UnsafeCell<Vec<CachedIcon>>);
 
 unsafe impl Sync for IconCache {}
 
 static ICONS: IconCache = IconCache(UnsafeCell::new(Vec::new()));
 
-/// Renders an SVG icon once per path and size; processes are single-threaded.
+/// A file that cannot be read yet (early in boot) is tried again after this.
+const ICON_RETRY_MS: u64 = 2000;
+
+/// Draws an SVG, or scales a bitmap (PNG, JPEG, QOI, BMP) to fit `size`.
+fn render_icon(bytes: &[u8], size: i32) -> Option<Image> {
+    if let Ok(img) = sys_wallpaper::decode::decode(bytes) {
+        let scale = |v: i32| (v as i64 * size as i64 / img.width.max(img.height) as i64).max(1) as i32;
+        return Some(sys_wallpaper::fit::resize(&img, scale(img.width), scale(img.height)));
+    }
+    core::str::from_utf8(bytes).ok().and_then(|t| vise::svg::render(t, size))
+}
+
+/// Renders an icon once per path and size; processes are single-threaded.
 pub fn svg_icon(path: &str, size: i32) -> Option<&'static Image> {
     let cache = unsafe { &mut *ICONS.0.get() };
-    if let Some((_, _, img)) = cache.iter().find(|(p, s, _)| p == path && *s == size) {
-        return img.as_deref().map(|i| unsafe { &*(i as *const Image) });
+    let now = rt::time::now_ms();
+    let at = cache.iter().position(|c| c.path == path && c.size == size);
+    if let Some(i) = at.filter(|&i| cache[i].retry_at == 0 || now < cache[i].retry_at) {
+        return cache[i].image.as_deref().map(|img| unsafe { &*(img as *const Image) });
     }
-    let img = rt::fs::read(path).ok().and_then(|bytes| core::str::from_utf8(&bytes).ok().and_then(|t| vise::svg::render(t, size))).map(Box::new);
-    let ptr = img.as_deref().map(|i| i as *const Image);
-    cache.push((path.into(), size, img));
+    let (image, retry_at) = match rt::fs::read(path) {
+        Ok(bytes) => (render_icon(&bytes, size).map(Box::new), 0),
+        Err(_) => (None, now + ICON_RETRY_MS),
+    };
+    let ptr = image.as_deref().map(|img| img as *const Image);
+    let entry = CachedIcon { path: path.into(), size, image, retry_at };
+    match at {
+        Some(i) => cache[i] = entry,
+        None => cache.push(entry),
+    }
     ptr.map(|p| unsafe { &*p })
 }
 

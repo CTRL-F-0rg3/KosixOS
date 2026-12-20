@@ -1,0 +1,273 @@
+diff --git a/make/autoconf/build-aux/autoconf-config.sub b/make/autoconf/build-aux/autoconf-config.sub
+index 4f2843dd1..dcabdaf55 100644
+--- a/make/autoconf/build-aux/autoconf-config.sub
++++ b/make/autoconf/build-aux/autoconf-config.sub
+@@ -1771,7 +1771,7 @@ case $os in
+ 	     | os9* | macos* | osx* | ios* | tvos* | watchos* \
+ 	     | mpw* | magic* | mmixware* | mon960* | lnews* \
+ 	     | amigaos* | amigados* | msdos* | newsos* | unicos* | aof* \
+-	     | aos* | aros* | cloudabi* | sortix* | twizzler* \
++	     | aos* | aros* | cloudabi* | sortix* | twizzler* | kosix* \
+ 	     | nindy* | vxsim* | vxworks* | ebmon* | hms* | mvs* \
+ 	     | clix* | riscos* | uniplus* | iris* | isc* | rtu* | xenix* \
+ 	     | mirbsd* | netbsd* | dicos* | openedition* | ose* \
+diff --git a/make/autoconf/flags-cflags.m4 b/make/autoconf/flags-cflags.m4
+index 423654cd5..1e179f06d 100644
+--- a/make/autoconf/flags-cflags.m4
++++ b/make/autoconf/flags-cflags.m4
+@@ -465,6 +465,9 @@ AC_DEFUN([FLAGS_SETUP_CFLAGS_HELPER],
+   if test "x$OPENJDK_TARGET_OS" = xlinux; then
+     CFLAGS_OS_DEF_JVM="-DLINUX -D_FILE_OFFSET_BITS=64"
+     CFLAGS_OS_DEF_JDK="-D_GNU_SOURCE -D_REENTRANT -D_FILE_OFFSET_BITS=64"
++  elif test "x$OPENJDK_TARGET_OS" = xkosix; then
++    CFLAGS_OS_DEF_JVM="-DKOSIX -D_GNU_SOURCE"
++    CFLAGS_OS_DEF_JDK="-D_GNU_SOURCE -D_REENTRANT"
+   elif test "x$OPENJDK_TARGET_OS" = xmacosx; then
+     CFLAGS_OS_DEF_JVM="-D_ALLBSD_SOURCE -D_DARWIN_C_SOURCE -D_XOPEN_SOURCE"
+     CFLAGS_OS_DEF_JDK="-D_ALLBSD_SOURCE -D_DARWIN_UNLIMITED_SELECT"
+diff --git a/make/autoconf/flags-ldflags.m4 b/make/autoconf/flags-ldflags.m4
+index ff1082873..6f8f67e09 100644
+--- a/make/autoconf/flags-ldflags.m4
++++ b/make/autoconf/flags-ldflags.m4
+@@ -116,7 +116,7 @@ AC_DEFUN([FLAGS_SETUP_LDFLAGS_HELPER],
+ 
+   # Setup debug level-dependent LDFLAGS
+   if test "x$TOOLCHAIN_TYPE" = xgcc; then
+-    if test "x$OPENJDK_TARGET_OS" = xlinux; then
++    if test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xkosix; then
+       if test x$DEBUG_LEVEL = xrelease; then
+         DEBUGLEVEL_LDFLAGS_JDK_ONLY="$DEBUGLEVEL_LDFLAGS_JDK_ONLY -Wl,-O1"
+       fi
+diff --git a/make/autoconf/lib-bundled.m4 b/make/autoconf/lib-bundled.m4
+index 7aa5fdf25..be6e7e0dd 100644
+--- a/make/autoconf/lib-bundled.m4
++++ b/make/autoconf/lib-bundled.m4
+@@ -267,7 +267,7 @@ AC_DEFUN_ONCE([LIB_SETUP_ZLIB],
+   LIBZ_LIBS=""
+   if test "x$USE_EXTERNAL_LIBZ" = "xfalse"; then
+     LIBZ_CFLAGS="$LIBZ_CFLAGS -I$TOPDIR/src/java.base/share/native/libzip/zlib"
+-    if test "x$OPENJDK_TARGET_OS" = xmacosx -o "x$OPENJDK_TARGET_OS" = xaix -o "x$OPENJDK_TARGET_OS" = xlinux; then
++    if test "x$OPENJDK_TARGET_OS" = xmacosx -o "x$OPENJDK_TARGET_OS" = xaix -o "x$OPENJDK_TARGET_OS" = xlinux -o "x$OPENJDK_TARGET_OS" = xkosix; then
+         LIBZ_CFLAGS="$LIBZ_CFLAGS -DHAVE_UNISTD_H=1 -DHAVE_STDARG_H=1"
+     fi
+   else
+diff --git a/make/autoconf/lib-std.m4 b/make/autoconf/lib-std.m4
+index e470cdbe6..6759f06cd 100644
+--- a/make/autoconf/lib-std.m4
++++ b/make/autoconf/lib-std.m4
+@@ -44,7 +44,7 @@ AC_DEFUN_ONCE([LIB_SETUP_STD_LIBS],
+       [with_stdc__lib=default]
+   )
+ 
+-  if test "x$OPENJDK_TARGET_OS" = xlinux; then
++  if test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xkosix; then
+     # Test if stdc++ can be linked statically.
+     AC_MSG_CHECKING([if static link of stdc++ is possible])
+     STATIC_STDCXX_FLAGS="-static-libstdc++ -static-libgcc"
+diff --git a/make/autoconf/platform.m4 b/make/autoconf/platform.m4
+index 90d5d7956..2642335b1 100644
+--- a/make/autoconf/platform.m4
++++ b/make/autoconf/platform.m4
+@@ -226,6 +226,10 @@ AC_DEFUN([PLATFORM_EXTRACT_VARS_FROM_OS],
+       VAR_OS=aix
+       VAR_OS_TYPE=unix
+       ;;
++    *kosix*)
++      VAR_OS=kosix
++      VAR_OS_TYPE=unix
++      ;;
+     *)
+       AC_MSG_ERROR([unsupported operating system $1])
+       ;;
+@@ -244,6 +248,9 @@ AC_DEFUN([PLATFORM_EXTRACT_VARS_FROM_LIBC],
+     *linux*-gnu)
+       VAR_LIBC=gnu
+       ;;
++    *kosix*)
++      VAR_LIBC=musl
++      ;;
+     *)
+       VAR_LIBC=default
+       ;;
+@@ -621,6 +628,9 @@ AC_DEFUN([PLATFORM_SET_RELEASE_FILE_OS_VALUES],
+   if test "x$OPENJDK_TARGET_OS" = "xaix"; then
+     RELEASE_FILE_OS_NAME="AIX"
+   fi
++  if test "x$OPENJDK_TARGET_OS" = "xkosix"; then
++    RELEASE_FILE_OS_NAME="KosixOS"
++  fi
+   RELEASE_FILE_OS_ARCH=${OPENJDK_TARGET_CPU}
+   RELEASE_FILE_LIBC=${OPENJDK_TARGET_LIBC}
+ 
+diff --git a/make/autoconf/toolchain.m4 b/make/autoconf/toolchain.m4
+index 8a08e86d5..dbe537e10 100644
+--- a/make/autoconf/toolchain.m4
++++ b/make/autoconf/toolchain.m4
+@@ -733,7 +733,7 @@ AC_DEFUN_ONCE([TOOLCHAIN_DETECT_TOOLCHAIN_EXTRA],
+ 
+   # objcopy is used for moving debug symbols to separate files when
+   # full debug symbols are enabled.
+-  if test "x$OPENJDK_TARGET_OS" = xlinux; then
++  if test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xkosix; then
+     UTIL_LOOKUP_TOOLCHAIN_PROGS(OBJCOPY, gobjcopy objcopy)
+   fi
+ 
+diff --git a/make/common/modules/LauncherCommon.gmk b/make/common/modules/LauncherCommon.gmk
+index 8d45142ef..c0fcfaf5a 100644
+--- a/make/common/modules/LauncherCommon.gmk
++++ b/make/common/modules/LauncherCommon.gmk
+@@ -183,6 +183,7 @@ define SetupBuildLauncherBody
+       LDFLAGS := $$($1_LDFLAGS), \
+       LDFLAGS_linux := $$(call SetExecutableOrigin,/../lib), \
+       LDFLAGS_macosx := $$(call SetExecutableOrigin,/../lib), \
++      LDFLAGS_kosix := $$(call SetExecutableOrigin,/../lib), \
+       LDFLAGS_FILTER_OUT := $$($1_LDFLAGS_FILTER_OUT), \
+       JDK_LIBS := $$($1_JDK_LIBS), \
+       JDK_LIBS_windows := $$($1_JDK_LIBS_windows), \
+diff --git a/make/hotspot/gensrc/GensrcAdlc.gmk b/make/hotspot/gensrc/GensrcAdlc.gmk
+index 14117421d..8a5937a6d 100644
+--- a/make/hotspot/gensrc/GensrcAdlc.gmk
++++ b/make/hotspot/gensrc/GensrcAdlc.gmk
+@@ -99,6 +99,8 @@ ifeq ($(call check-jvm-feature, compiler2), true)
+   # ADLC flags depending on target OS
+   ifeq ($(call isTargetOs, linux), true)
+     ADLCFLAGS += -DLINUX=1 -D_GNU_SOURCE=1
++  else ifeq ($(call isTargetOs, kosix), true)
++    ADLCFLAGS += -DKOSIX=1 -D_GNU_SOURCE=1
+   else ifeq ($(call isTargetOs, aix), true)
+     ADLCFLAGS += -DAIX=1
+   else ifeq ($(call isTargetOs, macosx), true)
+diff --git a/make/hotspot/lib/CompileJvm.gmk b/make/hotspot/lib/CompileJvm.gmk
+index 66ba18f27..e4886821e 100644
+--- a/make/hotspot/lib/CompileJvm.gmk
++++ b/make/hotspot/lib/CompileJvm.gmk
+@@ -167,7 +167,7 @@ ifeq ($(call isTargetOs, windows), true)
+   JVM_LDFLAGS += -def:$(WIN_EXPORT_FILE)
+ endif
+ 
+-ifeq ($(call isTargetOs, linux), true)
++ifeq ($(call isTargetOs, linux kosix), true)
+   HOTSPOT_VERSION_SCRIPT := $(TOPDIR)/make/data/hotspot-symbols/version-script-$(TOOLCHAIN_TYPE).txt
+ 
+   JVM_LDFLAGS += -Wl,-version-script=$(HOTSPOT_VERSION_SCRIPT)
+diff --git a/make/hotspot/lib/JvmOverrideFiles.gmk b/make/hotspot/lib/JvmOverrideFiles.gmk
+index 80f358204..f14b0abef 100644
+--- a/make/hotspot/lib/JvmOverrideFiles.gmk
++++ b/make/hotspot/lib/JvmOverrideFiles.gmk
+@@ -51,7 +51,7 @@ ifneq ($(FDLIBM_CFLAGS), )
+   LIBJVM_FDLIBM_COPY_OPT_FLAG := $(CXX_O_FLAG_NORM)
+ endif
+ 
+-ifeq ($(call isTargetOs, linux), true)
++ifeq ($(call isTargetOs, linux kosix), true)
+   BUILD_LIBJVM_sharedRuntimeTrig.cpp_CXXFLAGS := $(FDLIBM_CFLAGS) $(LIBJVM_FDLIBM_COPY_OPT_FLAG)
+   BUILD_LIBJVM_sharedRuntimeTrans.cpp_CXXFLAGS := $(FDLIBM_CFLAGS) $(LIBJVM_FDLIBM_COPY_OPT_FLAG)
+ 
+diff --git a/make/modules/java.desktop/Gensrc.gmk b/make/modules/java.desktop/Gensrc.gmk
+index ceeade7a9..b6a527b22 100644
+--- a/make/modules/java.desktop/Gensrc.gmk
++++ b/make/modules/java.desktop/Gensrc.gmk
+@@ -31,7 +31,7 @@ ifeq ($(call isTargetOs, windows), false)
+   include gensrc/GensrcIcons.gmk
+ endif
+ 
+-ifeq ($(call isTargetOs, linux aix), true)
++ifeq ($(call isTargetOs, linux aix kosix), true)
+   include gensrc/GensrcX11Wrappers.gmk
+ endif
+ 
+diff --git a/make/modules/java.desktop/Lib.gmk b/make/modules/java.desktop/Lib.gmk
+index 830e0553c..3b10dba16 100644
+--- a/make/modules/java.desktop/Lib.gmk
++++ b/make/modules/java.desktop/Lib.gmk
+@@ -37,7 +37,7 @@ $(call FillFindCache, $(wildcard $(TOPDIR)/src/java.desktop/*/native))
+ include lib/AwtLibraries.gmk
+ include lib/ClientLibraries.gmk
+ 
+-ifeq ($(call isTargetOs, aix), false)
++ifeq ($(call isTargetOs, aix kosix), false)
+   ##############################################################################
+   # Build libjsound
+   ##############################################################################
+diff --git a/make/modules/java.desktop/lib/AwtLibraries.gmk b/make/modules/java.desktop/lib/AwtLibraries.gmk
+index 887dfab01..2dd6a52e8 100644
+--- a/make/modules/java.desktop/lib/AwtLibraries.gmk
++++ b/make/modules/java.desktop/lib/AwtLibraries.gmk
+@@ -61,7 +61,7 @@ ifeq ($(call isTargetOs, windows), true)
+       #
+ endif
+ 
+-ifeq ($(call isTargetOs, linux macosx aix), true)
++ifeq ($(call isTargetOs, linux macosx aix kosix), true)
+   LIBAWT_EXCLUDE_FILES += awt_Font.c CUPSfuncs.c fontpath.c X11Color.c
+ endif
+ 
+@@ -425,7 +425,7 @@ endif
+ ifeq ($(call isTargetOs, linux)+$(ENABLE_HEADLESS_ONLY), true+true)
+   LIBJAWT_CFLAGS += -DHEADLESS
+ endif
+-ifeq ($(call isTargetOs, aix)+$(ENABLE_HEADLESS_ONLY), true+true)
++ifeq ($(call isTargetOs, aix kosix)+$(ENABLE_HEADLESS_ONLY), true+true)
+   LIBJAWT_CFLAGS += -DHEADLESS
+ endif
+ 
+diff --git a/make/modules/jdk.attach/Lib.gmk b/make/modules/jdk.attach/Lib.gmk
+index 78437d761..9115d3e4f 100644
+--- a/make/modules/jdk.attach/Lib.gmk
++++ b/make/modules/jdk.attach/Lib.gmk
+@@ -38,15 +38,17 @@ ifeq ($(call isTargetOs, windows), true)
+   LIBATTACH_CFLAGS := -DPSAPI_VERSION=1
+ endif
+ 
+-$(eval $(call SetupJdkLibrary, BUILD_LIBATTACH, \
+-    NAME := attach, \
+-    OPTIMIZATION := LOW, \
+-    CFLAGS := $(LIBATTACH_CFLAGS), \
+-    CFLAGS_windows := -Gy, \
+-    JDK_LIBS := java.base:libjava, \
+-    LIBS_windows := advapi32.lib psapi.lib, \
+-))
++ifeq ($(call isTargetOs, kosix), false)
++  $(eval $(call SetupJdkLibrary, BUILD_LIBATTACH, \
++      NAME := attach, \
++      OPTIMIZATION := LOW, \
++      CFLAGS := $(LIBATTACH_CFLAGS), \
++      CFLAGS_windows := -Gy, \
++      JDK_LIBS := java.base:libjava, \
++      LIBS_windows := advapi32.lib psapi.lib, \
++  ))
+ 
+-TARGETS += $(BUILD_LIBATTACH)
++  TARGETS += $(BUILD_LIBATTACH)
++endif
+ 
+ ################################################################################
+diff --git a/make/modules/jdk.net/Lib.gmk b/make/modules/jdk.net/Lib.gmk
+index 00d243a7f..48ec2ed02 100644
+--- a/make/modules/jdk.net/Lib.gmk
++++ b/make/modules/jdk.net/Lib.gmk
+@@ -31,14 +31,16 @@ include LibCommon.gmk
+ ## Build libextnet
+ ################################################################################
+ 
+-$(eval $(call SetupJdkLibrary, BUILD_LIBEXTNET, \
+-    NAME := extnet, \
+-    OPTIMIZATION := LOW, \
+-    EXTRA_HEADER_DIRS := java.base:libjvm, \
+-    JDK_LIBS := java.base:libjava, \
+-    LIBS_windows := ws2_32.lib, \
+-))
++ifeq ($(call isTargetOs, kosix), false)
++  $(eval $(call SetupJdkLibrary, BUILD_LIBEXTNET, \
++      NAME := extnet, \
++      OPTIMIZATION := LOW, \
++      EXTRA_HEADER_DIRS := java.base:libjvm, \
++      JDK_LIBS := java.base:libjava, \
++      LIBS_windows := ws2_32.lib, \
++  ))
+ 
+-TARGETS += $(BUILD_LIBEXTNET)
++  TARGETS += $(BUILD_LIBEXTNET)
++endif
+ 
+ ################################################################################

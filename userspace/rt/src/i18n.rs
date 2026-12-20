@@ -1,7 +1,7 @@
 //! Interface languages.
 //!
 //! Programs are written with Polish strings; `tr` swaps them for the
-//! translation from /usr/share/locale/<code>.txt. A catalogue is a list of
+//! translation from `/usr/share/locale/<code>.txt`. A catalogue is a list of
 //! blocks separated by blank lines: the Polish text, then its translation.
 //! `{}` in a text marks an argument filled in by `trf`.
 //!

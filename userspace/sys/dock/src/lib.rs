@@ -1,3 +1,5 @@
+//! The dock of the desktop: application tiles, pinned and running apps.
+
 #![no_std]
 
 extern crate alloc;
@@ -120,14 +122,16 @@ impl Dock {
     pub fn set_pinned(&mut self, apps: Vec<App>) {
         self.pinned = apps;
         let windows: Vec<(WindowInfo, String)> = Vec::new();
-        self.sync(&windows, |_| None);
+        self.sync(&windows, &[], |_| None);
     }
 
     pub fn items(&self) -> &[Item] {
         &self.items
     }
 
-    pub fn sync(&mut self, windows: &[(WindowInfo, String)], app_of: impl Fn(u64) -> Option<App>) {
+    /// `icons`: images windows chose for themselves (window id, path); they
+    /// stand in for apps the launcher did not start, or that have no image.
+    pub fn sync(&mut self, windows: &[(WindowInfo, String)], icons: &[(u64, String)], app_of: impl Fn(u64) -> Option<App>) {
         let mut items: Vec<Item> = self
             .pinned
             .iter()
@@ -135,7 +139,19 @@ impl Dock {
             .collect();
         let pinned = items.len();
         for (info, title) in windows {
-            let app = app_of(info.owner);
+            let icon = icons.iter().find(|(id, _)| *id == info.id).map(|(_, p)| p.clone());
+            let app = match (app_of(info.owner), icon) {
+                (Some(mut a), Some(path)) if a.image.is_none() => {
+                    a.image = Some(path);
+                    Some(a)
+                }
+                (None, Some(path)) => {
+                    let mut a = App::new(&alloc::format!("okno-{}", info.owner), title, "", Icon::Window, Color::hex(0x5B5F7A));
+                    a.image = Some(path);
+                    Some(a)
+                }
+                (app, _) => app,
+            };
             let slot = match &app {
                 Some(app) => items.iter().position(|i| i.app.as_ref().is_some_and(|a| a.id == app.id)),
                 None => items[pinned..].iter().position(|i| i.owner == Some(info.owner)).map(|p| p + pinned),

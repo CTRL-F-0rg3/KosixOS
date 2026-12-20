@@ -4,7 +4,9 @@ namespace sys {
 
 static const char *NAMES[] = {"terminal", "folder", "settings", "power", "apps", "search", "close", "minimize", "maximize", "plus", "wifi",
 			      "volume", "battery", "clock", "home", "image", "music", "code", "info", "check", "chevron-left", "chevron-right",
-			      "chevron-up", "chevron-down", "bell", "lock", "globe", "text", "monitor", "window", "trash", "game"};
+			      "chevron-up", "chevron-down", "bell", "lock", "globe", "text", "monitor", "window", "trash", "game",
+			      "play", "pause", "previous", "next", "bluetooth", "usb",
+			      "file", "volume-mute", "volume-low", "ethernet"};
 
 const char *icon_name(Icon icon) { return NAMES[(int)icon]; }
 
@@ -35,6 +37,11 @@ static void gear(Path &p)
 	p.circle(12, 12, 3, true);
 }
 
+static const Color APP_DOTS[] = {0x8B5CF6, 0x6366F1, 0x3B82F6, 0xD946EF, 0xA78BFA, 0x06B6D4, 0xF43F5E, 0xF59E0B, 0x10B981};
+static const int APP_DOT_COUNT = sizeof(APP_DOTS) / sizeof(APP_DOTS[0]);
+
+static Path &app_dot(Path &p, int i) { return p.circle(5 + (i % 3) * 7.0f, 5 + (i / 3) * 7.0f, 2.9f); }
+
 Path icon_path(Icon icon)
 {
 	const float W = 2;
@@ -57,7 +64,8 @@ Path icon_path(Icon icon)
 		p.arc(12, 13, 7.5f, W, 125, 415).stroke(12, 2.5f, 12, 11, W);
 		break;
 	case Icon::Apps:
-		p.rect(3, 3, 7.5f, 7.5f).rect(13.5f, 3, 7.5f, 7.5f).rect(3, 13.5f, 7.5f, 7.5f).rect(13.5f, 13.5f, 7.5f, 7.5f);
+		for (int i = 0; i < APP_DOT_COUNT; i++)
+			app_dot(p, i);
 		break;
 	case Icon::Search:
 		p.ring(10, 10, 6.5f, W).stroke(15, 15, 20.5f, 20.5f, 2.5f);
@@ -167,6 +175,53 @@ Path icon_path(Icon icon)
 		p.cubic(7.5f, 15.5f, 5.5f, 19.5f, 3.5f, 18.5f).cubic(1, 17, 3, 6, 7, 6).close();
 		p.rect(6, 9.6f, 5, 1.8f, true).rect(7.6f, 8, 1.8f, 5, true).circle(16.5f, 9.5f, 1.3f, true).circle(16.5f, 12.5f, 1.3f, true);
 		break;
+	case Icon::Play: {
+		float pts[] = {7, 4, 20, 12, 7, 20};
+		p.polygon(pts, 3);
+		break;
+	}
+	case Icon::Pause:
+		p.rect(6, 4, 4, 16).rect(14, 4, 4, 16);
+		break;
+	case Icon::Previous: {
+		float pts[] = {19, 5, 19, 19, 8.5f, 12};
+		p.rect(5, 5, 2.5f, 14).polygon(pts, 3);
+		break;
+	}
+	case Icon::Next: {
+		float pts[] = {5, 5, 15.5f, 12, 5, 19};
+		p.rect(16.5f, 5, 2.5f, 14).polygon(pts, 3);
+		break;
+	}
+	case Icon::Bluetooth: {
+		float pts[] = {7, 7.5f, 17, 16.5f, 12, 21, 12, 3, 17, 7.5f, 7, 16.5f};
+		p.polyline(pts, 6, W);
+		break;
+	}
+	case Icon::Usb: {
+		float head[] = {9, 6.5f, 12, 2, 15, 6.5f}, left[] = {12, 15, 7, 12, 7, 9.5f}, right[] = {12, 13, 17, 10, 17, 8.5f};
+		p.stroke(12, 5, 12, 18, W).polygon(head, 3).circle(12, 19.5f, 2.5f).polyline(left, 3, W).rect(5.5f, 6.5f, 3, 3);
+		p.polyline(right, 3, W).circle(17, 7, 1.8f);
+		break;
+	}
+	case Icon::File: {
+		float outer[] = {5, 2, 14, 2, 19, 7, 19, 22, 5, 22}, inner[] = {7, 4, 7, 20, 17, 20, 17, 9, 12, 9, 12, 4};
+		p.polygon(outer, 5).polygon(inner, 6);
+		break;
+	}
+	case Icon::VolumeMute:
+	case Icon::VolumeLow: {
+		float pts[] = {3, 9, 7, 9, 12, 4.5f, 12, 19.5f, 7, 15, 3, 15};
+		p.polygon(pts, 6);
+		if (icon == Icon::VolumeLow)
+			p.arc(12, 12, 4.5f, W, -50, 50);
+		else
+			p.stroke(15, 9, 21, 15, W).stroke(21, 9, 15, 15, W);
+		break;
+	}
+	case Icon::Ethernet:
+		p.rect(9, 2, 6, 5).rect(11, 7, 2, 4).rect(4, 11, 16, 2).rect(4, 13, 2, 4).rect(18, 13, 2, 4).rect(2, 17, 6, 5).rect(16, 17, 6, 5);
+		break;
 	default:
 		break;
 	}
@@ -181,9 +236,31 @@ struct CachedIcon {
 
 static Vec<CachedIcon> g_icons;
 
+static Vec<CachedIcon> g_app_dots;
+
+static void draw_app_dots(Canvas &c, int x, int y, int size, Color tint)
+{
+	for (int i = 0; i < APP_DOT_COUNT; i++) {
+		const Mask *mask = nullptr;
+		for (const CachedIcon &ci : g_app_dots)
+			if (ci.icon == (Icon)i && ci.size == size)
+				mask = &ci.mask;
+		if (!mask) {
+			Path p;
+			g_app_dots.push({(Icon)i, size, app_dot(p, i).rasterize(size, size, size / 24.0f)});
+			mask = &g_app_dots.back().mask;
+		}
+		c.draw_mask(*mask, x, y, with_alpha(APP_DOTS[i], tint >> 24));
+	}
+}
+
 void draw_icon(Canvas &c, Icon icon, Rect area, Color color)
 {
 	int size = max(min(area.w, area.h), 4);
+	if (icon == Icon::Apps) {
+		draw_app_dots(c, area.x + (area.w - size) / 2, area.y + (area.h - size) / 2, size, color);
+		return;
+	}
 	const Mask *mask = nullptr;
 	for (const CachedIcon &ci : g_icons)
 		if (ci.icon == icon && ci.size == size)

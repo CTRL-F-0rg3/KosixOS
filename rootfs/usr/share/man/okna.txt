@@ -1,0 +1,27 @@
+OKNA — dekoracje i przezroczystość
+
+  Plik: ~/.config/kosix/windows.conf  (systemowy: /etc/sys/windows.conf)
+  Edycja graficzna: Ustawienia → Okna. Zmiany działają od razu.
+
+FORMAT
+  <wzorzec> = <dekoracje> [aktywne% [nieaktywne%]]
+
+  wzorzec     * oznacza wszystkie okna; inaczej nazwa programu
+              (np. kterm) albo fragment tytułu okna (bez wielkości liter)
+  dekoracje   system   ramka i pasek tytułu rysowane przez kompozytor
+              client   aplikacja rysuje własny pasek (sys_app::title_bar)
+              none     brak dekoracji, bez cienia i zaokrągleń
+  procenty    krycie okna aktywnego i nieaktywnego (10–100)
+
+PRZYKŁAD
+  * = system 100 90
+  Terminal = none 92 80
+  muzyka = client
+
+DLA PROGRAMISTÓW
+  Aplikacja może poprosić o styl metodą App::style() (sys-app) albo
+  Conn::style() (wire): dekoracje, własne krycie, rozmycie tła pod
+  oknem (STYLE_BLUR_BEHIND), brak cienia (STYLE_NO_SHADOW).
+  Reguły środowiska mają pierwszeństwo przed prośbą aplikacji.
+  Okno z dekoracjami client przesuwa się przez Conn::begin_move(),
+  a minimalizuje, maksymalizuje i zamyka przez Conn::action().

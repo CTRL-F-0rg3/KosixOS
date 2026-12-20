@@ -134,6 +134,7 @@ impl Shell {
         if fs::stat(&sh.cwd).map(|s| !s.is_dir()).unwrap_or(true) {
             sh.cwd = String::from("/");
         }
+        rt::env::set_var("PWD", &sh.cwd);
         let user = me.as_ref().map(|u| u.name.clone()).unwrap_or_else(|| accounts::user_name(rt::cred::uid()));
         for (k, v) in [("PATH", DEFAULT_PATH), ("HOME", home.as_str()), ("TERM", "xterm-256color"), ("USER", user.as_str()), ("SHELL", "/bin/kosh")] {
             if rt::env::var(k).is_none() {

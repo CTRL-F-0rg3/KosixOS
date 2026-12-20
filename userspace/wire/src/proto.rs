@@ -18,6 +18,14 @@ pub const RQ_INFO: u64 = 12;
 pub const RQ_INPUT: u64 = 13;
 pub const RQ_WINDOWS: u64 = 14;
 pub const RQ_LOOK: u64 = 15;
+pub const RQ_STYLE: u64 = 16;
+pub const RQ_MOVE: u64 = 17;
+pub const RQ_ACTION: u64 = 18;
+pub const RQ_WINDOW_LOOK: u64 = 19;
+/// [surface, path...]: image file (SVG, PNG, QOI…) shown for the window in the dock.
+pub const RQ_ICON: u64 = 20;
+/// `[window]` -> path of the icon set with RQ_ICON, empty when none.
+pub const RQ_ICON_OF: u64 = 21;
 
 pub const EV_CONFIGURE: u64 = 1;
 pub const EV_POINTER: u64 = 2;
@@ -42,6 +50,14 @@ pub const PTR_DOWN: u64 = 1;
 pub const PTR_UP: u64 = 2;
 pub const PTR_SCROLL: u64 = 3;
 pub const PTR_LEAVE: u64 = 4;
+pub const PTR_RELATIVE: u64 = 5;
+
+pub const GRAB_NONE: u64 = 0;
+pub const GRAB_INPUT: u64 = 1;
+pub const GRAB_LOCK: u64 = 2;
+/// Pointer locked to the window: the cursor hides and the app gets raw
+/// movement (Pointer::Relative). Super gives the pointer back.
+pub const GRAB_RELATIVE: u64 = 3;
 
 pub const PTR_DOUBLE: u64 = 1;
 pub const PTR_HELD: u64 = 2;
@@ -77,6 +93,8 @@ pub const WM_TILING: u64 = 10;
 pub const WM_FOCUS_DIR: u64 = 11;
 pub const WM_SNAP: u64 = 12;
 pub const WM_CYCLE: u64 = 13;
+pub const WM_OPACITY: u64 = 14;
+pub const WM_DECORATION: u64 = 15;
 
 pub const DIR_LEFT: u64 = 0;
 pub const DIR_RIGHT: u64 = 1;
@@ -92,6 +110,95 @@ pub const CURSOR_HAND: u64 = 1;
 pub const CURSOR_TEXT: u64 = 2;
 
 pub const BIND_CLEAR: u64 = u64::MAX;
+
+pub const ACTION_MINIMIZE: u64 = 1;
+pub const ACTION_MAXIMIZE: u64 = 2;
+pub const ACTION_CLOSE: u64 = 3;
+
+/// Who draws a window's title bar and frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Decoration {
+    #[default]
+    System,
+    Client,
+    None,
+}
+
+impl Decoration {
+    pub fn code(self) -> u64 {
+        match self {
+            Decoration::System => 0,
+            Decoration::Client => 1,
+            Decoration::None => 2,
+        }
+    }
+
+    pub fn from_code(code: u64) -> Decoration {
+        match code {
+            1 => Decoration::Client,
+            2 => Decoration::None,
+            _ => Decoration::System,
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Decoration> {
+        match s.trim() {
+            "system" | "systemowe" => Some(Decoration::System),
+            "client" | "własne" | "wlasne" => Some(Decoration::Client),
+            "none" | "brak" => Some(Decoration::None),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Decoration::System => "system",
+            Decoration::Client => "client",
+            Decoration::None => "none",
+        }
+    }
+}
+
+pub const STYLE_BLUR_BEHIND: u64 = 1;
+pub const STYLE_NO_SHADOW: u64 = 2;
+
+/// What an application asks for its own window. The environment can
+/// still override decoration and opacity through `WM_DECORATION` and
+/// `WM_OPACITY`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowStyle {
+    pub decoration: Decoration,
+    pub opacity: u8,
+    pub flags: u64,
+}
+
+impl Default for WindowStyle {
+    fn default() -> Self {
+        WindowStyle { decoration: Decoration::System, opacity: 255, flags: 0 }
+    }
+}
+
+/// Opacity of a window while focused and while in the background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Opacity {
+    pub active: u8,
+    pub inactive: u8,
+}
+
+impl Opacity {
+    pub const OPAQUE: Opacity = Opacity { active: 255, inactive: 255 };
+
+    pub fn pack(self) -> u64 {
+        self.active as u64 | (self.inactive as u64) << 8
+    }
+
+    pub fn unpack(v: u64) -> Opacity {
+        Opacity { active: v as u8, inactive: (v >> 8) as u8 }
+    }
+}
+
+pub const WINDOW_DEFAULTS: u64 = 0;
+pub const OVERRIDE_CLEAR: u64 = u64::MAX;
 
 pub const TITLE_BYTES: usize = 40;
 
@@ -287,9 +394,12 @@ impl WindowInfo {
 pub enum Pointer {
     Move { x: i32, y: i32, held: bool },
     Down { x: i32, y: i32, button: u8, double: bool },
-    Up { x: i32, y: i32 },
-    Scroll { x: i32, y: i32, dy: i32 },
+    Up { x: i32, y: i32, button: u8 },
+    /// Wheel steps, positive towards the end: dy > 0 scrolls down, dx > 0
+    /// scrolls right (two-finger swipe sideways).
+    Scroll { x: i32, y: i32, dy: i32, dx: i32 },
     Leave,
+    Relative { dx: i32, dy: i32 },
 }
 
 impl Pointer {
@@ -298,9 +408,10 @@ impl Pointer {
         match *self {
             Pointer::Move { x, y, held } => [PTR_MOVE, c(x), c(y), 0, if held { PTR_HELD } else { 0 }],
             Pointer::Down { x, y, button, double } => [PTR_DOWN, c(x), c(y), button as u64, if double { PTR_DOUBLE } else { 0 }],
-            Pointer::Up { x, y } => [PTR_UP, c(x), c(y), 0, 0],
-            Pointer::Scroll { x, y, dy } => [PTR_SCROLL, c(x), c(y), c(dy), 0],
+            Pointer::Up { x, y, button } => [PTR_UP, c(x), c(y), button as u64, 0],
+            Pointer::Scroll { x, y, dy, dx } => [PTR_SCROLL, c(x), c(y), c(dy), c(dx)],
             Pointer::Leave => [PTR_LEAVE, 0, 0, 0, 0],
+            Pointer::Relative { dx, dy } => [PTR_RELATIVE, c(dx), c(dy), 0, 0],
         }
     }
 
@@ -308,9 +419,10 @@ impl Pointer {
         let (x, y, arg, flags) = (r[1] as u32 as i32, r[2] as u32 as i32, r[3], r[4]);
         match r[0] {
             PTR_DOWN => Pointer::Down { x, y, button: arg as u8, double: flags & PTR_DOUBLE != 0 },
-            PTR_UP => Pointer::Up { x, y },
-            PTR_SCROLL => Pointer::Scroll { x, y, dy: arg as u32 as i32 },
+            PTR_UP => Pointer::Up { x, y, button: arg as u8 },
+            PTR_SCROLL => Pointer::Scroll { x, y, dy: arg as u32 as i32, dx: flags as u32 as i32 },
             PTR_LEAVE => Pointer::Leave,
+            PTR_RELATIVE => Pointer::Relative { dx: x, dy: y },
             _ => Pointer::Move { x, y, held: flags & PTR_HELD != 0 },
         }
     }

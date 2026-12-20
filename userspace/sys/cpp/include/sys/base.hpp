@@ -6,11 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef SYS_HOSTED
 #include <new>
-#else
-inline void *operator new(size_t, void *where) noexcept { return where; }
-#endif
 
 namespace sys {
 

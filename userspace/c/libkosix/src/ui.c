@@ -1,5 +1,7 @@
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "kosix/sys.h"
 #include "kosix/ui.h"
@@ -12,6 +14,8 @@ enum {
 	RQ_COMMIT = 3,
 	RQ_TITLE = 4,
 	RQ_DESTROY = 5,
+	RQ_GRAB = 6,
+	RQ_ICON = 20,
 };
 
 enum {
@@ -26,6 +30,8 @@ enum {
 	PTR_DOWN = 1,
 	PTR_UP = 2,
 	PTR_SCROLL = 3,
+	PTR_LEAVE = 4,
+	PTR_RELATIVE = 5,
 };
 
 #define REPLY_OK 0
@@ -66,7 +72,8 @@ bool kx_ui_connect(void)
 	if (conn.server != 0)
 		return true;
 	char name[32];
-	snprintf(name, sizeof name, "wc%ld", kx_pid());
+	/* the window server finds this endpoint by the id of the calling thread */
+	snprintf(name, sizeof name, "wc%ld", kx_tid());
 	conn.events = kx_endpoint_create(name);
 	if (conn.events == 0)
 		return false;
@@ -132,11 +139,59 @@ void kx_window_set_title(struct kx_window *w, const char *title)
 	request(RQ_TITLE, regs, 1 + TITLE_REGS, NULL);
 }
 
+void kx_window_set_icon(struct kx_window *w, const char *path)
+{
+	uint64_t regs[1 + TITLE_REGS] = {w->surface};
+	size_t len = strlen(path);
+	if (len > TITLE_REGS * 8)
+		return;
+	memcpy(&regs[1], path, len);
+	request(RQ_ICON, regs, 1 + TITLE_REGS, NULL);
+}
+
+/* QOI with every pixel as a literal RGBA op: no compression, a few lines. */
+static bool write_qoi(const char *path, const uint32_t *argb, int width, int height)
+{
+	FILE *f = fopen(path, "wb");
+	if (!f)
+		return false;
+	unsigned char head[14] = {'q', 'o', 'i', 'f',
+				  (unsigned char)(width >> 24), (unsigned char)(width >> 16), (unsigned char)(width >> 8), (unsigned char)width,
+				  (unsigned char)(height >> 24), (unsigned char)(height >> 16), (unsigned char)(height >> 8), (unsigned char)height,
+				  4, 0};
+	fwrite(head, 1, sizeof(head), f);
+	for (long i = 0; i < (long)width * height; i++) {
+		uint32_t c = argb[i];
+		unsigned char op[5] = {0xFF, (unsigned char)(c >> 16), (unsigned char)(c >> 8), (unsigned char)c, (unsigned char)(c >> 24)};
+		fwrite(op, 1, sizeof(op), f);
+	}
+	static const unsigned char end[8] = {0, 0, 0, 0, 0, 0, 0, 1};
+	fwrite(end, 1, sizeof(end), f);
+	return fclose(f) == 0;
+}
+
+void kx_window_set_icon_pixels(struct kx_window *w, const uint32_t *argb, int width, int height)
+{
+	if (width <= 0 || height <= 0 || width > 1024 || height > 1024)
+		return;
+	char path[40];
+	mkdir("/tmp/ikony", 0777);
+	snprintf(path, sizeof(path), "/tmp/ikony/%d-%llu.qoi", (int)getpid(), (unsigned long long)w->surface);
+	if (write_qoi(path, argb, width, height))
+		kx_window_set_icon(w, path);
+}
+
 void kx_window_present_rect(struct kx_window *w, int x, int y, int width, int height)
 {
 	uint64_t regs[6] = {w->surface, (uint64_t)x, (uint64_t)y, (uint64_t)width, (uint64_t)height,
 			    pack_pair(w->canvas.width, w->canvas.height)};
 	request(RQ_COMMIT, regs, 6, NULL);
+}
+
+void kx_window_grab(struct kx_window *w, enum kx_grab mode)
+{
+	uint64_t regs[2] = {w->surface, (uint64_t)mode};
+	request(RQ_GRAB, regs, 2, NULL);
 }
 
 void kx_window_present(struct kx_window *w)
@@ -155,10 +210,15 @@ static void decode_pointer(const struct kx_msg *m, struct kx_event *ev)
 		break;
 	case PTR_UP:
 		ev->type = KX_EVENT_POINTER_UP;
+		ev->button = (int)m->regs[4];
 		break;
 	case PTR_SCROLL:
 		ev->type = KX_EVENT_SCROLL;
 		ev->scroll = (int32_t)m->regs[4];
+		ev->scroll_x = (int32_t)m->regs[5];
+		break;
+	case PTR_RELATIVE:
+		ev->type = KX_EVENT_POINTER_RELATIVE;
 		break;
 	case PTR_MOVE:
 		ev->type = KX_EVENT_POINTER_MOVE;

@@ -1,7 +1,15 @@
+//! The runtime under every KosixOS program: system calls, files and schemes,
+//! processes, IPC endpoints, time, configuration, credentials and i18n.
+//!
+//! Programs without std start with [`entry!`] and print with [`println!`];
+//! drivers reach hardware through [`hw`] and [`dev`], services implement
+//! [`scheme::Scheme`]. std programs enable the `hosted` feature.
+
 #![no_std]
 
 extern crate alloc;
 
+pub mod config;
 pub mod cred;
 pub mod dev;
 pub mod env;

@@ -41,6 +41,7 @@ struct trapframe *trap_dispatch(struct trapframe *tf) {
     this_cpu()->trap_nolock++;
     return tf;
   }
+  smp_poll_ipis();
   /* TLB shootdowns and NMIs must not wait for the BKL: the CPU that sent
      them may be holding it. */
   if (vec == 2 || vec == VEC_TLB || vec == VEC_HALT) {

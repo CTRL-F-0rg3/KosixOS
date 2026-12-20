@@ -1,3 +1,5 @@
+//! A small Lua interpreter for configuration files.
+
 #![no_std]
 
 extern crate alloc;

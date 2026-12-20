@@ -34,7 +34,7 @@ fn set_rate(ctl: &Controller, rate: u8) -> bool {
 }
 
 impl Mouse {
-    fn reset(ctl: &Controller) -> Result<(), String> {
+    pub fn reset(ctl: &Controller) -> Result<(), String> {
         match ctl.send(true, RESET) {
             Some(ACK) => {}
             other => return Err(format!("reset: brak ACK ({})", byte(other))),

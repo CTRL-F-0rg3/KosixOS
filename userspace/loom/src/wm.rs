@@ -5,6 +5,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use vise::Rect;
 use vise::anim::{ease_out_cubic, progress};
+use wire::{Decoration, Opacity, WindowLook, WindowStyle};
 
 pub const TITLE_H: i32 = 38;
 pub const WORKSPACES: usize = 4;
@@ -31,6 +32,7 @@ pub struct Window {
     pub id: WinId,
     pub owner: u64,
     pub title: String,
+    pub icon: String,
     pub size: (i32, i32),
     pub min: (i32, i32),
     pub workspace: usize,
@@ -45,9 +47,27 @@ pub struct Window {
     pub opened: u64,
     pub closing: Option<u64>,
     pub dragging: bool,
+    pub style: WindowStyle,
+    pub decoration_override: Option<Decoration>,
+    pub opacity_override: Option<Opacity>,
+    pub look: Option<WindowLook>,
 }
 
 impl Window {
+    pub fn decoration(&self) -> Decoration {
+        self.decoration_override.unwrap_or(self.style.decoration)
+    }
+
+    pub fn header(&self) -> i32 {
+        if self.decoration() == Decoration::System { TITLE_H } else { 0 }
+    }
+
+    pub fn opacity(&self, focused: bool, defaults: Opacity) -> u8 {
+        let o = self.opacity_override.unwrap_or(defaults);
+        let environment = if focused { o.active } else { o.inactive };
+        ((environment as u32 * self.style.opacity as u32 + 127) / 255) as u8
+    }
+
     pub fn alpha(&self, now: u64) -> u8 {
         if let Some(t) = self.closing {
             return (255 - progress(t, now, ms(CLOSE_MS)) * 255 / 1024) as u8;
@@ -56,7 +76,8 @@ impl Window {
     }
 
     pub fn content(&self) -> Rect {
-        Rect::new(self.rect.x, self.rect.y + TITLE_H, self.rect.w, self.rect.h - TITLE_H)
+        let header = self.header();
+        Rect::new(self.rect.x, self.rect.y + header, self.rect.w, self.rect.h - header)
     }
 
     pub fn buttons(&self) -> [(i32, i32); 3] {
@@ -320,6 +341,7 @@ impl Wm {
             id,
             owner,
             title: String::new(),
+            icon: String::new(),
             size,
             min,
             workspace: self.current,
@@ -334,6 +356,10 @@ impl Wm {
             opened: now,
             closing: None,
             dragging: false,
+            style: WindowStyle::default(),
+            decoration_override: None,
+            opacity_override: None,
+            look: None,
         });
         self.order.push(id);
         let ws = &mut self.workspaces[self.current];
@@ -404,6 +430,20 @@ impl Wm {
             };
             w.retarget(target, now, animate);
         }
+    }
+
+    /// Applies a style change; the window keeps its content size when the
+    /// title bar appears or disappears.
+    pub fn restyle(&mut self, id: WinId, now: u64, change: impl FnOnce(&mut Window)) {
+        let Some(w) = self.get_mut(id) else { return };
+        let before = w.header();
+        change(w);
+        let delta = w.header() - before;
+        if delta != 0 {
+            w.float_rect.h += delta;
+            w.min.1 = (w.min.1 + delta).max(1);
+        }
+        self.relayout(now, false);
     }
 
     pub fn place(&mut self, id: WinId, r: Rect) {
@@ -626,12 +666,16 @@ impl Wm {
             if !r.contains(x, y) {
                 continue;
             }
+            let header = w.header();
+            if header == 0 {
+                return Some(Hit::Content(id));
+            }
             for (i, (bx, by)) in w.buttons().iter().enumerate() {
                 if (x - bx).abs() <= 8 && (y - by).abs() <= 8 {
                     return Some([Hit::Close(id), Hit::Minimize(id), Hit::Maximize(id)][i]);
                 }
             }
-            if y < r.y + TITLE_H {
+            if y < r.y + header {
                 return Some(Hit::Title(id));
             }
             return Some(Hit::Content(id));

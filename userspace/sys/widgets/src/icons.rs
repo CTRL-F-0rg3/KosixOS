@@ -40,9 +40,21 @@ pub enum Icon {
     Window,
     Trash,
     Game,
+    Play,
+    Pause,
+    Previous,
+    Next,
+    Bluetooth,
+    Usb,
+    File,
+    VolumeMute,
+    VolumeLow,
+    Ethernet,
+    Refresh,
+    Calculator,
 }
 
-pub const ALL: [Icon; 32] = [
+pub const ALL: [Icon; 44] = [
     Icon::Terminal,
     Icon::Folder,
     Icon::Settings,
@@ -75,12 +87,25 @@ pub const ALL: [Icon; 32] = [
     Icon::Window,
     Icon::Trash,
     Icon::Game,
+    Icon::Play,
+    Icon::Pause,
+    Icon::Previous,
+    Icon::Next,
+    Icon::Bluetooth,
+    Icon::Usb,
+    Icon::File,
+    Icon::VolumeMute,
+    Icon::VolumeLow,
+    Icon::Ethernet,
+    Icon::Refresh,
+    Icon::Calculator,
 ];
 
-const NAMES: [&str; 32] = [
+const NAMES: [&str; 44] = [
     "terminal", "folder", "settings", "power", "apps", "search", "close", "minimize", "maximize", "plus", "wifi", "volume", "battery", "clock",
     "home", "image", "music", "code", "info", "check", "chevron-left", "chevron-right", "chevron-up", "chevron-down", "bell", "lock", "globe",
-    "text", "monitor", "window", "trash", "game",
+    "text", "monitor", "window", "trash", "game", "play", "pause", "previous", "next", "bluetooth", "usb",
+    "file", "volume-mute", "volume-low", "ethernet", "refresh", "calculator",
 ];
 
 impl Icon {
@@ -163,7 +188,7 @@ pub fn path(icon: Icon) -> Path {
         Icon::Folder => Path::polygon(&[(2.0, 5.0), (9.0, 5.0), (11.0, 7.5), (22.0, 7.5), (22.0, 19.5), (2.0, 19.5)]),
         Icon::Settings => gear(),
         Icon::Power => arc(12.0, 13.0, 7.5, W, 125.0, 415.0).append(line(12.0, 2.5, 12.0, 11.0, W)),
-        Icon::Apps => rect(3.0, 3.0, 7.5, 7.5).append(rect(13.5, 3.0, 7.5, 7.5)).append(rect(3.0, 13.5, 7.5, 7.5)).append(rect(13.5, 13.5, 7.5, 7.5)),
+        Icon::Apps => (0..APP_DOTS.len()).fold(Path::new(), |p, i| p.append(app_dot(i))),
         Icon::Search => Path::ring(10.0, 10.0, 6.5, W).append(line(15.0, 15.0, 20.5, 20.5, 2.5)),
         Icon::Close => line(6.0, 6.0, 18.0, 18.0, W).append(line(18.0, 6.0, 6.0, 18.0, W)),
         Icon::Minimize => line(6.0, 12.0, 18.0, 12.0, W),
@@ -173,7 +198,7 @@ pub fn path(icon: Icon) -> Path {
             .append(arc(12.0, 19.0, 10.0, W, 50.0, 130.0))
             .append(arc(12.0, 19.0, 5.0, W, 50.0, 130.0))
             .append(Path::circle(12.0, 19.0, 1.6)),
-        Icon::Volume => Path::polygon(&[(3.0, 9.0), (7.0, 9.0), (12.0, 4.5), (12.0, 19.5), (7.0, 15.0), (3.0, 15.0)])
+        Icon::Volume => speaker()
             .append(arc(12.0, 12.0, 4.5, W, -50.0, 50.0))
             .append(arc(12.0, 12.0, 8.5, W, -50.0, 50.0)),
         Icon::Battery => frame(2.0, 7.0, 18.0, 10.0, W).append(rect(20.0, 10.0, 2.0, 4.0)).append(rect(5.0, 10.0, 9.0, 4.0)),
@@ -217,6 +242,17 @@ pub fn path(icon: Icon) -> Path {
             .append(line(8.0, 16.0, 13.0, 16.0, 1.6)),
         Icon::Monitor => frame(2.0, 3.0, 20.0, 14.0, W).append(rect(11.0, 17.0, 2.0, 3.0)).append(rect(7.0, 19.5, 10.0, 2.0)),
         Icon::Window => frame(2.0, 4.0, 20.0, 16.0, W).append(rect(2.0, 4.0, 20.0, 5.0)),
+        Icon::Calculator => frame(4.0, 2.0, 16.0, 20.0, W)
+            .append(rect(7.0, 5.0, 10.0, 3.5))
+            .append(rect(7.0, 11.0, 2.4, 2.2))
+            .append(rect(11.0, 11.0, 2.4, 2.2))
+            .append(rect(15.0, 11.0, 2.4, 2.2))
+            .append(rect(7.0, 14.3, 2.4, 2.2))
+            .append(rect(11.0, 14.3, 2.4, 2.2))
+            .append(rect(15.0, 14.3, 2.4, 2.2))
+            .append(rect(7.0, 17.6, 2.4, 2.2))
+            .append(rect(11.0, 17.6, 2.4, 2.2))
+            .append(rect(15.0, 17.6, 2.4, 2.2)),
         Icon::Trash => rect(3.5, 5.0, 17.0, 2.0)
             .append(rect(9.0, 2.5, 6.0, 2.5))
             .append(Path::polygon(&[(5.5, 8.5), (18.5, 8.5), (17.0, 21.5), (7.0, 21.5)]))
@@ -235,7 +271,39 @@ pub fn path(icon: Icon) -> Path {
             .append(rect_rev(7.6, 8.0, 1.8, 5.0))
             .append(Path::circle_rev(16.5, 9.5, 1.3))
             .append(Path::circle_rev(16.5, 12.5, 1.3)),
+        Icon::Play => Path::polygon(&[(7.0, 4.0), (20.0, 12.0), (7.0, 20.0)]),
+        Icon::Pause => rect(6.0, 4.0, 4.0, 16.0).append(rect(14.0, 4.0, 4.0, 16.0)),
+        Icon::Previous => rect(5.0, 5.0, 2.5, 14.0).append(Path::polygon(&[(19.0, 5.0), (19.0, 19.0), (8.5, 12.0)])),
+        Icon::Next => rect(16.5, 5.0, 2.5, 14.0).append(Path::polygon(&[(5.0, 5.0), (15.5, 12.0), (5.0, 19.0)])),
+        Icon::Bluetooth => polyline(&[(7.0, 7.5), (17.0, 16.5), (12.0, 21.0), (12.0, 3.0), (17.0, 7.5), (7.0, 16.5)], W),
+        Icon::Usb => line(12.0, 5.0, 12.0, 18.0, W)
+            .append(Path::polygon(&[(9.0, 6.5), (12.0, 2.0), (15.0, 6.5)]))
+            .append(Path::circle(12.0, 19.5, 2.5))
+            .append(polyline(&[(12.0, 15.0), (7.0, 12.0), (7.0, 9.5)], W))
+            .append(rect(5.5, 6.5, 3.0, 3.0))
+            .append(polyline(&[(12.0, 13.0), (17.0, 10.0), (17.0, 8.5)], W))
+            .append(Path::circle(17.0, 7.0, 1.8)),
+        Icon::File => Path::polygon(&[(5.0, 2.0), (14.0, 2.0), (19.0, 7.0), (19.0, 22.0), (5.0, 22.0)])
+            .append(Path::polygon(&[(7.0, 4.0), (7.0, 20.0), (17.0, 20.0), (17.0, 9.0), (12.0, 9.0), (12.0, 4.0)])),
+        Icon::VolumeMute => speaker().append(line(15.0, 9.0, 21.0, 15.0, W)).append(line(21.0, 9.0, 15.0, 15.0, W)),
+        Icon::VolumeLow => speaker().append(arc(12.0, 12.0, 4.5, W, -50.0, 50.0)),
+        Icon::Refresh => {
+            let arc: Vec<(f32, f32)> = (0..=14).map(|i| point(12.0, 12.0, 7.5, 70.0 + i as f32 * 20.0)).collect();
+            let (x, y) = point(12.0, 12.0, 7.5, 70.0);
+            polyline(&arc, W).append(Path::polygon(&[(x - 4.5, y - 2.5), (x + 2.5, y - 4.5), (x + 0.5, y + 2.5)]))
+        }
+        Icon::Ethernet => rect(9.0, 2.0, 6.0, 5.0)
+            .append(rect(11.0, 7.0, 2.0, 4.0))
+            .append(rect(4.0, 11.0, 16.0, 2.0))
+            .append(rect(4.0, 13.0, 2.0, 4.0))
+            .append(rect(18.0, 13.0, 2.0, 4.0))
+            .append(rect(2.0, 17.0, 6.0, 5.0))
+            .append(rect(16.0, 17.0, 6.0, 5.0)),
     }
+}
+
+fn speaker() -> Path {
+    Path::polygon(&[(3.0, 9.0), (7.0, 9.0), (12.0, 4.5), (12.0, 19.5), (7.0, 15.0), (3.0, 15.0)])
 }
 
 static MASKS: Global<BTreeMap<(Icon, i32), Mask>> = Global::new();
@@ -245,8 +313,30 @@ pub fn mask(icon: Icon, size: i32) -> &'static Mask {
     MASKS.get_or_init(BTreeMap::new).entry((icon, size)).or_insert_with(|| path(icon).rasterize(size, size, size as f32 / GRID))
 }
 
+/// The launcher icon is a 3×3 grid of dots in the KosixOS spectrum, so it
+/// reads as "all apps" without resembling any other system's logo.
+const APP_DOTS: [u32; 9] = [0x8B5CF6, 0x6366F1, 0x3B82F6, 0xD946EF, 0xA78BFA, 0x06B6D4, 0xF43F5E, 0xF59E0B, 0x10B981];
+
+fn app_dot(i: usize) -> Path {
+    let (col, row) = ((i % 3) as f32, (i / 3) as f32);
+    Path::circle(5.0 + col * 7.0, 5.0 + row * 7.0, 2.9)
+}
+
+static DOT_MASKS: Global<BTreeMap<(usize, i32), Mask>> = Global::new();
+
+fn draw_app_dots(c: &mut Canvas, x: i32, y: i32, size: i32, tint: Color) {
+    for (i, &hex) in APP_DOTS.iter().enumerate() {
+        let m = DOT_MASKS.get_or_init(BTreeMap::new).entry((i, size)).or_insert_with(|| app_dot(i).rasterize(size, size, size as f32 / GRID));
+        c.draw_mask(m, x, y, Color::hex(hex).with_alpha(tint.a()));
+    }
+}
+
 pub fn draw_icon(c: &mut Canvas, icon: Icon, area: Rect, color: Color) {
-    let size = area.w.min(area.h);
-    let m = mask(icon, size);
-    c.draw_mask(m, area.x + (area.w - size) / 2, area.y + (area.h - size) / 2, color);
+    let size = area.w.min(area.h).max(4);
+    let (x, y) = (area.x + (area.w - size) / 2, area.y + (area.h - size) / 2);
+    if icon == Icon::Apps {
+        draw_app_dots(c, x, y, size, color);
+        return;
+    }
+    c.draw_mask(mask(icon, size), x, y, color);
 }
