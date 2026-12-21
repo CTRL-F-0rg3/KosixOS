@@ -69,6 +69,7 @@ void bkl_trap_exit(void); /* called by trap_return */
 void smp_resched(unsigned index);
 /* Makes sure no CPU still caches a translation of `space` (0 = any). */
 void smp_tlb_shootdown(uint64_t space);
+void smp_poll_ipis(void);
 /* Stops every other CPU; used by panic(). */
 void smp_halt_others(void);
 /* Handles VEC_TLB / VEC_HALT; true when the vector was one of them. */

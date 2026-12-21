@@ -15,6 +15,7 @@
 
 #define KSTACK_PAGES 4
 #define MSR_FS_BASE 0xC0000100U
+#define MSR_GS_BASE 0xC0000101U
 #define SPAWN_BLOCK_MAX 65536ULL
 #define AT_NULL 0
 #define AT_PHDR 3
@@ -314,6 +315,10 @@ int proc_spawn_user(const char *name, const void *image, size_t size, const stru
   if (p == NULL) return -1;
   p->cred = parent->spawn_cred_set ? parent->spawn_cred : parent->cred;
   parent->spawn_cred_set = false;
+  if (parent->spawn_caps_set) {
+    p->caps = parent->spawn_caps;
+    parent->spawn_caps_set = false;
+  }
   uint64_t sp = setup_stack(p->space, args, &info, &p->cred);
   if (sp == 0) {
     vmm_space_destroy(p->space);
@@ -364,6 +369,7 @@ int proc_fork(void) {
   child->tf = tf;
   fpu_save(child->fpu);
   child->fs_base = self->fs_base;
+  child->gs_base = self->gs_base;
   child->fault_entry = leader->fault_entry;
   child->foreign_entry = leader->foreign_entry;
   child->caps = leader->caps;
@@ -408,6 +414,7 @@ int proc_exec(const char *name, const void *image, size_t size, const struct spa
   fpu_reset(p->fpu);
   fpu_restore(p->fpu);
   proc_set_fs_base(0);
+  proc_set_gs_base(0);
   p->mmap_next = PROC_MMAP_BASE;
   p->clear_tid = 0;
   p->fault_entry = 0;
@@ -428,6 +435,7 @@ int proc_spawn_thread(uint64_t entry, uint64_t stack, uint64_t tls, uint64_t cle
   t->caps = leader->caps;
   t->vt_mask = leader->vt_mask;
   t->fs_base = tls;
+  t->gs_base = 0;
   t->clear_tid = clear_tid;
   memcpy(t->name, leader->name, sizeof(t->name));
 
@@ -504,6 +512,7 @@ static void release_thread(proc_t *t) {
   t->space = 0;
   t->released = true;
   t->state = P_FREE;
+  leader->exited_exec += t->se.sum_exec;
   leader->threads--;
   if (leader->threads > 0) return;
   if (leader->state == P_BLOCKED && leader->wait == W_PARKED) {
@@ -511,6 +520,15 @@ static void release_thread(proc_t *t) {
   } else if (leader->state == P_ZOMBIE && !leader->released && !on_cpu(leader)) {
     release(leader);
   }
+}
+
+uint64_t proc_cpu_ns(const proc_t *leader) {
+  uint64_t ns = leader->exited_exec;
+  for (int i = 0; i < PROC_MAX; i++) {
+    const proc_t *t = &g_procs[i];
+    if (t->state != P_FREE && t->group == leader) ns += t->se.sum_exec;
+  }
+  return ns;
 }
 
 static void release(proc_t *p) {
@@ -669,6 +687,11 @@ void proc_set_fs_base(uint64_t base) {
   wrmsr(MSR_FS_BASE, base);
 }
 
+void proc_set_gs_base(uint64_t base) {
+  g_current->gs_base = base;
+  wrmsr(MSR_GS_BASE, base);
+}
+
 void proc_poke(proc_t *p) {
   p->poked = true;
   if (p->state == P_BLOCKED && (p->wait == W_INPUT || p->wait == W_IPC_RECV)) proc_wake(p);
@@ -732,6 +755,7 @@ struct trapframe *proc_schedule(struct trapframe *tf) {
   arch_set_kernel_stack(next->kstack_top);
   if ((read_cr3() & 0x000FFFFFFFFFF000ULL) != next->space) write_cr3(next->space);
   if (prev->fs_base != next->fs_base) wrmsr(MSR_FS_BASE, next->fs_base);
+  if (prev->gs_base != next->gs_base) wrmsr(MSR_GS_BASE, next->gs_base);
   if (prev->state == P_ZOMBIE && !prev->released) release(prev);
   return next->tf;
 }

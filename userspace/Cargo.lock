@@ -174,6 +174,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gesture"
+version = "0.1.0"
+dependencies = [
+ "rt",
+]
+
+[[package]]
 name = "greeter"
 version = "0.1.0"
 dependencies = [
@@ -210,6 +217,7 @@ dependencies = [
 name = "i2chidd"
 version = "0.1.0"
 dependencies = [
+ "gesture",
  "rt",
 ]
 
@@ -223,7 +231,43 @@ dependencies = [
 ]
 
 [[package]]
-name = "intel-gpu"
+name = "intel-arc"
+version = "0.1.0"
+dependencies = [
+ "display",
+ "intel-gfx",
+ "rt",
+]
+
+[[package]]
+name = "intel-gen12"
+version = "0.1.0"
+dependencies = [
+ "display",
+ "intel-gfx",
+ "rt",
+]
+
+[[package]]
+name = "intel-gen7"
+version = "0.1.0"
+dependencies = [
+ "display",
+ "intel-gfx",
+ "rt",
+]
+
+[[package]]
+name = "intel-gen9"
+version = "0.1.0"
+dependencies = [
+ "display",
+ "intel-gfx",
+ "rt",
+]
+
+[[package]]
+name = "intel-gfx"
 version = "0.1.0"
 dependencies = [
  "display",
@@ -356,6 +400,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcspkr"
+version = "0.1.0"
+dependencies = [
+ "rt",
+]
+
+[[package]]
 name = "piped"
 version = "0.1.0"
 dependencies = [
@@ -384,6 +435,7 @@ dependencies = [
 name = "ps2d"
 version = "0.1.0"
 dependencies = [
+ "gesture",
  "rt",
 ]
 
@@ -573,6 +625,7 @@ dependencies = [
  "libm",
  "rt",
  "sys-theme",
+ "sys-wallpaper",
  "vise",
  "wire",
 ]

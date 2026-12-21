@@ -1,30 +1,30 @@
+CROSS=$ROOT/build/cross
+
+# Short names used by the port recipes: x86_64-kosix-gcc links statically,
+# x86_64-kosix-dynamic-gcc against ld-musl. Both run the real x86_64-kosix
+# compiler from ports/gcc.
 build() {
-	local gcc_inc gcc_lib bin=$TOOLS/bin
-	gcc_inc=$(gcc -print-file-name=include)
-	gcc_lib=$(dirname "$(gcc -print-libgcc-file-name)")
-	mkdir -p "$bin" "$TOOLS/lib"
-	sed -e "s|@SYSROOT@|$SYSROOT|g" -e "s|@GCCINC@|$gcc_inc|g" -e "s|@GCCLIB@|$gcc_lib|g" \
-		"$PORTS/toolchain/kosix.specs.in" > "$TOOLS/lib/kosix.specs"
-	sed -e "s|@SYSROOT@|$SYSROOT|g" -e "s|@GCCINC@|$gcc_inc|g" -e "s|@GCCLIB@|$gcc_lib|g" \
-		"$PORTS/toolchain/kosix-dynamic.specs.in" > "$TOOLS/lib/kosix-dynamic.specs"
-	sed -e "s|@SYSROOT@|$SYSROOT|g" -e "s|@TOOLS@|$TOOLS|g" \
+	local bin=$TOOLS/bin tool real
+	[ -x "$CROSS/bin/$TARGET-gcc" ] || { log "najpierw: ports/build.sh binutils gcc"; exit 1; }
+	mkdir -p "$bin" "$TOOLS/lib/cmake"
+	rm -f "$TOOLS/lib/kosix.specs" "$TOOLS/lib/kosix-dynamic.specs"
+	for tool in gcc cc g++ c++; do
+		real=$TARGET-gcc
+		case $tool in g++|c++) real=$TARGET-g++ ;; esac
+		wrapper "$bin/$TARGET-$tool" "$CROSS/bin/$real" -static
+		wrapper "$bin/$TARGET-dynamic-$tool" "$CROSS/bin/$real"
+	done
+	for tool in ar ranlib strip nm objcopy objdump readelf ld as; do
+		ln -sf "$CROSS/bin/$TARGET-$tool" "$bin/$TARGET-$tool"
+	done
+	cp "$("$CROSS/bin/$TARGET-gcc" -print-file-name=libgcc_eh.a)" "$SYSROOT/usr/lib/libunwind.a"
+	sed -e "s|@SYSROOT@|$SYSROOT|g" -e "s|@TOOLS@|$TOOLS|g" -e "s|@CROSS@|$CROSS|g" \
 		"$PORTS/toolchain/kosix.cmake.in" > "$TOOLS/lib/kosix.cmake"
-	for tool in gcc cc c++ g++; do
-		local real=gcc
-		case $tool in c++|g++) real=g++ ;; esac
-		cat > "$bin/$TARGET-$tool" <<SH
-#!/bin/sh
-exec $real -specs "$TOOLS/lib/kosix.specs" -D__kosix__ -static -no-pie -fno-pie "\$@"
-SH
-		chmod +x "$bin/$TARGET-$tool"
-		cat > "$bin/$TARGET-dynamic-$tool" <<SH
-#!/bin/sh
-exec $real -specs "$TOOLS/lib/kosix-dynamic.specs" -D__kosix__ -no-pie -fno-pie "\$@"
-SH
-		chmod +x "$bin/$TARGET-dynamic-$tool"
-	done
-	cp "$(gcc -print-file-name=libgcc_eh.a)" "$SYSROOT/usr/lib/libunwind.a"
-	for tool in ar ranlib strip nm objcopy objdump readelf ld; do
-		ln -sf "$(command -v $tool)" "$bin/$TARGET-$tool"
-	done
+	cp -r "$PORTS/toolchain/cmake/." "$TOOLS/lib/cmake/"
+}
+
+wrapper() {
+	local path=$1 compiler=$2 mode=${3:-}
+	printf '#!/bin/sh\nexec %s %s "$@"\n' "$compiler" "$mode" > "$path"
+	chmod +x "$path"
 }

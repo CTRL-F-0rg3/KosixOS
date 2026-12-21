@@ -1,0 +1,417 @@
+diff --git a/src/java.base/share/classes/jdk/internal/util/OperatingSystem.java b/src/java.base/share/classes/jdk/internal/util/OperatingSystem.java
+index 927ab682c..0919bd55b 100644
+--- a/src/java.base/share/classes/jdk/internal/util/OperatingSystem.java
++++ b/src/java.base/share/classes/jdk/internal/util/OperatingSystem.java
+@@ -81,6 +81,10 @@ public enum OperatingSystem {
+      * The AIX Operating system.
+      */
+     AIX,
++    /**
++     * The KosixOS operating system.
++     */
++    KOSIX,
+     ;
+ 
+     // The current OperatingSystem
+@@ -118,6 +122,14 @@ public static boolean isAix() {
+         return PlatformProps.TARGET_OS_IS_AIX;
+     }
+ 
++    /**
++     * {@return {@code true} if built for the KosixOS operating system}
++     */
++    @ForceInline
++    public static boolean isKosix() {
++        return PlatformProps.TARGET_OS_IS_KOSIX;
++    }
++
+     /**
+      * {@return the current operating system}
+      */
+diff --git a/src/java.base/share/classes/jdk/internal/util/PlatformProps.java.template b/src/java.base/share/classes/jdk/internal/util/PlatformProps.java.template
+index 9c2a2c845..68fecf1bd 100644
+--- a/src/java.base/share/classes/jdk/internal/util/PlatformProps.java.template
++++ b/src/java.base/share/classes/jdk/internal/util/PlatformProps.java.template
+@@ -39,6 +39,7 @@ class PlatformProps {
+     static final boolean TARGET_OS_IS_MACOS   = "@@OPENJDK_TARGET_OS@@" == "macos";
+     static final boolean TARGET_OS_IS_WINDOWS = "@@OPENJDK_TARGET_OS@@" == "windows";
+     static final boolean TARGET_OS_IS_AIX     = "@@OPENJDK_TARGET_OS@@" == "aix";
++    static final boolean TARGET_OS_IS_KOSIX   = "@@OPENJDK_TARGET_OS@@" == "kosix";
+ 
+     // The Architecture value for the current architecture
+     static final String CURRENT_ARCH_STRING = "@@OPENJDK_TARGET_CPU@@";
+diff --git a/src/java.base/unix/classes/java/lang/ProcessImpl.java b/src/java.base/unix/classes/java/lang/ProcessImpl.java
+index d9a454784..86fbb40fe 100644
+--- a/src/java.base/unix/classes/java/lang/ProcessImpl.java
++++ b/src/java.base/unix/classes/java/lang/ProcessImpl.java
+@@ -312,6 +312,7 @@ void initStreams(int[] fds, boolean forceNullOutputStream) throws IOException {
+         switch (OperatingSystem.current()) {
+             case LINUX:
+             case MACOS:
++            case KOSIX:
+                 stdin = (fds[0] == -1) ?
+                         ProcessBuilder.NullOutputStream.INSTANCE :
+                         new ProcessPipeOutputStream(fds[0]);
+@@ -445,6 +446,7 @@ private void destroy(boolean force) {
+             case LINUX:
+             case MACOS:
+             case AIX:
++            case KOSIX:
+                 // There is a risk that pid will be recycled, causing us to
+                 // kill the wrong process!  So we only terminate processes
+                 // that appear to still be running.  Even with this check,
+diff --git a/src/java.base/unix/classes/sun/net/PortConfig.java b/src/java.base/unix/classes/sun/net/PortConfig.java
+index e0130ac2a..096ee7e6b 100644
+--- a/src/java.base/unix/classes/sun/net/PortConfig.java
++++ b/src/java.base/unix/classes/sun/net/PortConfig.java
+@@ -49,6 +49,8 @@ private PortConfig() {}
+                 defaultUpper = 61000;
+                 break;
+             case MACOS:
++            case KOSIX:
++                // KosixOS netd hands out ephemeral ports from 49152 up.
+                 defaultLower = 49152;
+                 defaultUpper = 65535;
+                 break;
+diff --git a/src/java.base/unix/native/libjava/TimeZone_md.c b/src/java.base/unix/native/libjava/TimeZone_md.c
+index bc2ed500d..5f7cc3bbb 100644
+--- a/src/java.base/unix/native/libjava/TimeZone_md.c
++++ b/src/java.base/unix/native/libjava/TimeZone_md.c
+@@ -45,7 +45,7 @@
+ #define filegets        fgets
+ #define fileclose       fclose
+ 
+-#if defined(__linux__) || defined(_ALLBSD_SOURCE)
++#if defined(__linux__) || defined(_ALLBSD_SOURCE) || defined(__kosix__)
+ static const char *ZONEINFO_DIR = "/usr/share/zoneinfo";
+ static const char *DEFAULT_ZONEINFO_FILE = "/etc/localtime";
+ #else
+@@ -56,7 +56,7 @@ static const char *DEFAULT_ZONEINFO_FILE = "/usr/share/lib/zoneinfo/localtime";
+ 
+ static const char popularZones[][4] = {"UTC", "GMT"};
+ 
+-#if defined(__linux__) || defined(MACOSX)
++#if defined(__linux__) || defined(MACOSX) || defined(__kosix__)
+ static char *isFileIdentical(char* buf, size_t size, char *pathname);
+ 
+ /*
+diff --git a/src/java.base/unix/native/libjava/childproc.c b/src/java.base/unix/native/libjava/childproc.c
+index 6bc15dfb4..d499bf7e7 100644
+--- a/src/java.base/unix/native/libjava/childproc.c
++++ b/src/java.base/unix/native/libjava/childproc.c
+@@ -33,6 +33,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/stat.h>
++#include <sys/resource.h>
+ #include <unistd.h>
+ #include <limits.h>
+ 
+@@ -106,7 +107,7 @@ markCloseOnExec(int fd)
+     return 0;
+ }
+ 
+-#if !defined(_AIX)
++#if !defined(_AIX) && !defined(__kosix__)
+   /* The /proc file system on AIX does not contain open system files
+    * like /dev/random. Therefore we use a different approach and do
+    * not need isAsciiDigit() or FD_DIR */
+@@ -138,6 +139,19 @@ markDescriptorsCloseOnExec(void)
+         (markCloseOnExec(FAIL_FILENO) == -1 && errno != EBADF)) {
+         return -1;
+     }
++#elif defined(__kosix__)
++    /* KosixOS has no /proc/self/fd; its descriptor table is small
++     * (RLIMIT_NOFILE), so every slot is checked. */
++    struct rlimit limit;
++    int fd_max = 256;
++    if (getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY) {
++        fd_max = (int) limit.rlim_cur;
++    }
++    for (int fd = STDERR_FILENO + 1; fd < fd_max; fd++) {
++        if (markCloseOnExec(fd) == -1 && errno != EBADF) {
++            return -1;
++        }
++    }
+ #else
+     DIR *dp;
+     struct dirent *dirp;
+diff --git a/src/java.base/unix/native/libjava/io_util_md.c b/src/java.base/unix/native/libjava/io_util_md.c
+index bcac33419..d34471c52 100644
+--- a/src/java.base/unix/native/libjava/io_util_md.c
++++ b/src/java.base/unix/native/libjava/io_util_md.c
+@@ -31,7 +31,7 @@
+ #include <string.h>
+ #include <unistd.h>
+ 
+-#if defined(__linux__) || defined(_ALLBSD_SOURCE) || defined(_AIX)
++#if defined(__linux__) || defined(_ALLBSD_SOURCE) || defined(_AIX) || defined(__kosix__)
+ #include <sys/ioctl.h>
+ #endif
+ 
+diff --git a/src/java.base/unix/native/libjava/java_props_md.c b/src/java.base/unix/native/libjava/java_props_md.c
+index 1cbc3665e..6283bd1b6 100644
+--- a/src/java.base/unix/native/libjava/java_props_md.c
++++ b/src/java.base/unix/native/libjava/java_props_md.c
+@@ -23,7 +23,7 @@
+  * questions.
+  */
+ 
+-#if defined(__linux__) || defined(_ALLBSD_SOURCE)
++#if defined(__linux__) || defined(_ALLBSD_SOURCE) || defined(__kosix__)
+ #include <stdio.h>
+ #include <ctype.h>
+ #endif
+@@ -487,8 +487,8 @@ GetJavaProperties(JNIEnv *env)
+      sprops.unicode_encoding = "UnicodeBig";
+  #endif
+ #else /* !_ALLBSD_SOURCE */
+-#ifdef __linux__
+-#if __BYTE_ORDER == __LITTLE_ENDIAN
++#if defined(__linux__) || defined(__kosix__)
++#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+     sprops.unicode_encoding = "UnicodeLittle";
+ #else
+     sprops.unicode_encoding = "UnicodeBig";
+diff --git a/src/java.base/unix/native/libjli/java_md.c b/src/java.base/unix/native/libjli/java_md.c
+index a75795af5..d5f834146 100644
+--- a/src/java.base/unix/native/libjli/java_md.c
++++ b/src/java.base/unix/native/libjli/java_md.c
+@@ -576,7 +576,7 @@ const char*
+ SetExecname(char **argv)
+ {
+     char* exec_path = NULL;
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__kosix__)
+     {
+         const char* self = "/proc/self/exe";
+         char buf[PATH_MAX+1];
+diff --git a/src/java.base/unix/native/libnet/NetworkInterface.c b/src/java.base/unix/native/libnet/NetworkInterface.c
+index 5ed99f256..c03258f22 100644
+--- a/src/java.base/unix/native/libnet/NetworkInterface.c
++++ b/src/java.base/unix/native/libnet/NetworkInterface.c
+@@ -27,6 +27,7 @@
+ #include <net/if.h>
+ #include <net/if_arp.h>
+ #include <stdlib.h>
++#include <stdio.h>
+ #include <string.h>
+ #include <sys/ioctl.h>
+ 
+@@ -1868,3 +1869,168 @@ static int getFlags(int sock, const char *ifname, int *flags) {
+     return 0;
+ }
+ #endif /* _ALLBSD_SOURCE */
++
++/** KosixOS **/
++#if defined(__kosix__)
++
++/*
++ * netd describes every interface in net:/interfaces, one line each:
++ * name, driver, model, MAC, link, IPv4 address and prefix length,
++ * separated by two spaces. There are no interface ioctls.
++ */
++
++#define KOSIX_IFACES "net:/interfaces"
++#define KOSIX_IF_FIELDS 7
++#define KOSIX_MTU 1500
++#define KOSIX_LO_MTU 65536
++
++typedef struct {
++    char name[IFNAMSIZ];
++    char mac[18];
++    int up;
++    struct in_addr addr;
++    int has_addr;
++    int prefix;
++} kosix_iface;
++
++static int kosixSplit(char *line, char **fields, int max) {
++    int n = 0;
++    char *p = line;
++    while (n < max && *p) {
++        while (*p == ' ') p++;
++        if (!*p) break;
++        fields[n++] = p;
++        char *end = strstr(p, "  ");
++        if (!end) break;
++        *end = '\0';
++        p = end + 2;
++    }
++    return n;
++}
++
++static int kosixIfaces(kosix_iface *out, int max) {
++    FILE *f = fopen(KOSIX_IFACES, "r");
++    char line[256];
++    int n = 0;
++    if (f == NULL) {
++        return -1;
++    }
++    while (n < max && fgets(line, sizeof(line), f) != NULL) {
++        char *fields[KOSIX_IF_FIELDS];
++        line[strcspn(line, "\n")] = '\0';
++        int count = kosixSplit(line, fields, KOSIX_IF_FIELDS);
++        if (count < 6 || strlen(fields[0]) >= IFNAMSIZ) {
++            continue;
++        }
++        kosix_iface *i = &out[n++];
++        memset(i, 0, sizeof(*i));
++        strcpy(i->name, fields[0]);
++        snprintf(i->mac, sizeof(i->mac), "%s", fields[3]);
++        i->up = strstr(fields[4], "up") != NULL;
++        i->has_addr = inet_pton(AF_INET, fields[5], &i->addr) == 1;
++        i->prefix = count > 6 ? atoi(fields[6]) : 0;
++    }
++    fclose(f);
++    return n;
++}
++
++#define KOSIX_MAX_IFACES 16
++
++static int kosixFind(const char *name, kosix_iface *found) {
++    kosix_iface all[KOSIX_MAX_IFACES];
++    int n = kosixIfaces(all, KOSIX_MAX_IFACES);
++    for (int i = 0; i < n; i++) {
++        if (strcmp(all[i].name, name) == 0) {
++            *found = all[i];
++            return i + 1;
++        }
++    }
++    return -1;
++}
++
++static int openSocketWithFallback(JNIEnv *env, const char *ifname) {
++    int sock = socket(AF_INET, SOCK_DGRAM, 0);
++    if (sock < 0) {
++        JNU_ThrowByNameWithMessageAndLastError
++            (env, JNU_JAVANETPKG "SocketException", "IPV4 Socket creation failed");
++    }
++    return sock;
++}
++
++static netif *enumIPv4Interfaces(JNIEnv *env, int sock, netif *ifs) {
++    kosix_iface all[KOSIX_MAX_IFACES];
++    int n = kosixIfaces(all, KOSIX_MAX_IFACES);
++    for (int i = 0; i < n; i++) {
++        struct sockaddr_in addr, brd, *brdP = NULL;
++        if (!all[i].has_addr) {
++            continue;
++        }
++        memset(&addr, 0, sizeof(addr));
++        addr.sin_family = AF_INET;
++        addr.sin_addr = all[i].addr;
++        if (strcmp(all[i].name, "lo") != 0 && all[i].prefix > 0 && all[i].prefix < 32) {
++            uint32_t mask = htonl(0xffffffffu << (32 - all[i].prefix));
++            brd = addr;
++            brd.sin_addr.s_addr = addr.sin_addr.s_addr | ~mask;
++            brdP = &brd;
++        }
++        ifs = addif(env, sock, all[i].name, ifs, (struct sockaddr *)&addr,
++                    (struct sockaddr *)brdP, AF_INET, (short)all[i].prefix);
++        if ((*env)->ExceptionCheck(env)) {
++            freeif(ifs);
++            return NULL;
++        }
++    }
++    return ifs;
++}
++
++static netif *enumIPv6Interfaces(JNIEnv *env, int sock, netif *ifs) {
++    return ifs;
++}
++
++static int getIndex(int sock, const char *name) {
++    kosix_iface i;
++    return kosixFind(name, &i);
++}
++
++static int getMacAddress
++  (JNIEnv *env, const char *ifname, const struct in_addr *addr,
++   unsigned char *buf)
++{
++    kosix_iface i;
++    unsigned int b[6];
++    if (kosixFind(ifname, &i) < 0 ||
++        sscanf(i.mac, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) {
++        return -1;
++    }
++    int nonzero = 0;
++    for (int k = 0; k < 6; k++) {
++        buf[k] = (unsigned char)b[k];
++        nonzero |= b[k];
++    }
++    return nonzero ? 6 : -1;
++}
++
++static int getMTU(JNIEnv *env, int sock, const char *ifname) {
++    kosix_iface i;
++    if (kosixFind(ifname, &i) < 0) {
++        JNU_ThrowByName(env, JNU_JAVANETPKG "SocketException", "no such interface");
++        return -1;
++    }
++    return strcmp(ifname, "lo") == 0 ? KOSIX_LO_MTU : KOSIX_MTU;
++}
++
++static int getFlags(int sock, const char *ifname, int *flags) {
++    kosix_iface i;
++    if (kosixFind(ifname, &i) < 0) {
++        return -1;
++    }
++    if (strcmp(ifname, "lo") == 0) {
++        *flags = IFF_UP | IFF_RUNNING | IFF_LOOPBACK;
++    } else {
++        *flags = IFF_BROADCAST | (i.up ? IFF_UP | IFF_RUNNING : 0);
++    }
++    return 0;
++}
++
++#endif /* __kosix__ */
+diff --git a/src/java.base/unix/native/libnio/ch/DatagramChannelImpl.c b/src/java.base/unix/native/libnio/ch/DatagramChannelImpl.c
+index 902a81641..99e84a5b2 100644
+--- a/src/java.base/unix/native/libnio/ch/DatagramChannelImpl.c
++++ b/src/java.base/unix/native/libnio/ch/DatagramChannelImpl.c
+@@ -30,7 +30,7 @@
+ #include <string.h>
+ #include <errno.h>
+ 
+-#if defined(__linux__) || defined(_ALLBSD_SOURCE)
++#if defined(__linux__) || defined(_ALLBSD_SOURCE) || defined(__kosix__)
+ #include <netinet/in.h>
+ #endif
+ 
+@@ -74,7 +74,7 @@ Java_sun_nio_ch_DatagramChannelImpl_disconnect0(JNIEnv *env, jclass clazz,
+     // which isn't expected to return this error code.
+     if (rv < 0 && errno == EADDRNOTAVAIL)
+         rv = errno = 0;
+-#elif defined(_AIX)
++#elif defined(_AIX) || defined(__kosix__)
+     /* See W. Richard Stevens, "UNIX Network Programming, Volume 1", p. 254:
+      * 'Setting the address family to AF_UNSPEC might return EAFNOSUPPORT
+      * but that is acceptable.
+diff --git a/src/java.base/unix/native/libnio/ch/NativeThread.c b/src/java.base/unix/native/libnio/ch/NativeThread.c
+index d6d31b2b1..eb0ec41f4 100644
+--- a/src/java.base/unix/native/libnio/ch/NativeThread.c
++++ b/src/java.base/unix/native/libnio/ch/NativeThread.c
+@@ -43,6 +43,8 @@
+ #elif defined(_ALLBSD_SOURCE)
+   /* Also defined in net/bsd_close.c */
+   #define INTERRUPT_SIGNAL SIGIO
++#elif defined(__kosix__)
++  #define INTERRUPT_SIGNAL (SIGRTMAX - 2)
+ #else
+   #error "missing platform-specific definition here"
+ #endif
+diff --git a/src/java.base/unix/native/libnio/fs/UnixNativeDispatcher.c b/src/java.base/unix/native/libnio/fs/UnixNativeDispatcher.c
+index 4b5cfabeb..64d8220b5 100644
+--- a/src/java.base/unix/native/libnio/fs/UnixNativeDispatcher.c
++++ b/src/java.base/unix/native/libnio/fs/UnixNativeDispatcher.c
+@@ -344,7 +344,7 @@ Java_sun_nio_fs_UnixNativeDispatcher_init(JNIEnv* env, jclass this)
+     my_openat_func = (openat_func*) dlsym(RTLD_DEFAULT, "open64at");
+     my_fstatat_func = (fstatat_func*) dlsym(RTLD_DEFAULT, "stat64at");
+     my_fdopendir_func = (fdopendir_func*) dlsym(RTLD_DEFAULT, "fdopendir64");
+-#elif defined(_ALLBSD_SOURCE)
++#elif defined(_ALLBSD_SOURCE) || defined(__kosix__)
+     my_openat_func = (openat_func*) openat;
+     my_fstatat_func = (fstatat_func*) fstatat;
+     my_fdopendir_func = (fdopendir_func*) fdopendir;

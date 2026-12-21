@@ -21,6 +21,23 @@ pub fn spawn(image: &[u8], args: &[&str], env: &[&str], stdio: Option<[i32; 3]>)
     if r < 0 { Err(Error::from_code(r)) } else { Ok(r as usize) }
 }
 
+/// Hardware access rights a process holds (kernel `CAP_*`).
+pub const CAP_FB: u32 = 1 << 0;
+pub const CAP_INPUT: u32 = 1 << 1;
+pub const CAP_BLK: u32 = 1 << 2;
+pub const CAP_POWER: u32 = 1 << 3;
+pub const CAP_DEV: u32 = 1 << 4;
+
+/// Like [`spawn`], but the child gets `caps`, which must be a subset of
+/// the caller's own (a driver manager starting a driver).
+pub fn spawn_with_caps(image: &[u8], args: &[&str], env: &[&str], caps: u32) -> Result<usize> {
+    let r = call1(SYS_SPAWN_CAPS, caps as usize);
+    if r < 0 {
+        return Err(Error::from_code(r));
+    }
+    spawn(image, args, env, None)
+}
+
 pub fn wait(pid: Option<usize>, nonblock: bool) -> Result<Option<Exit>> {
     let mut code: i32 = 0;
     let target = pid.unwrap_or(usize::MAX);

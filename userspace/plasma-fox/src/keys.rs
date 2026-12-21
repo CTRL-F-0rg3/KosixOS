@@ -1,22 +1,42 @@
-use servo::{Key, NamedKey};
-use sys_app::wire;
+use eframe::egui;
+use servo::{Key, Modifiers, NamedKey};
 
-pub fn translate(key: &wire::Key) -> Option<Key> {
-    let named = match key.usage {
-        0x28 | 0x58 => NamedKey::Enter,
-        0x29 => NamedKey::Escape,
-        0x2A => NamedKey::Backspace,
-        0x2B => NamedKey::Tab,
-        0x4A => NamedKey::Home,
-        0x4B => NamedKey::PageUp,
-        0x4C => NamedKey::Delete,
-        0x4D => NamedKey::End,
-        0x4E => NamedKey::PageDown,
-        0x4F => NamedKey::ArrowRight,
-        0x50 => NamedKey::ArrowLeft,
-        0x51 => NamedKey::ArrowDown,
-        0x52 => NamedKey::ArrowUp,
-        _ => return key.text.filter(|c| !c.is_control()).map(|c| Key::Character(c.to_string())),
+/// Keys that have no text of their own; text arrives as `egui::Event::Text`.
+pub fn named(key: egui::Key) -> Option<Key> {
+    use egui::Key as K;
+    let named = match key {
+        K::Enter => NamedKey::Enter,
+        K::Escape => NamedKey::Escape,
+        K::Backspace => NamedKey::Backspace,
+        K::Tab => NamedKey::Tab,
+        K::Insert => NamedKey::Insert,
+        K::Delete => NamedKey::Delete,
+        K::Home => NamedKey::Home,
+        K::End => NamedKey::End,
+        K::PageUp => NamedKey::PageUp,
+        K::PageDown => NamedKey::PageDown,
+        K::ArrowLeft => NamedKey::ArrowLeft,
+        K::ArrowRight => NamedKey::ArrowRight,
+        K::ArrowUp => NamedKey::ArrowUp,
+        K::ArrowDown => NamedKey::ArrowDown,
+        _ => return None,
     };
     Some(Key::Named(named))
+}
+
+/// Ctrl+letter produces no text event, so the letter is rebuilt for pages
+/// (Ctrl+A, Ctrl+C, Ctrl+V in forms).
+pub fn letter(key: egui::Key) -> Option<Key> {
+    use egui::Key as K;
+    const LETTERS: [egui::Key; 26] = [K::A, K::B, K::C, K::D, K::E, K::F, K::G, K::H, K::I, K::J, K::K, K::L, K::M, K::N, K::O, K::P, K::Q, K::R, K::S, K::T, K::U, K::V, K::W, K::X, K::Y, K::Z];
+    let i = LETTERS.iter().position(|&k| k == key)?;
+    Some(Key::Character(((b'a' + i as u8) as char).to_string()))
+}
+
+pub fn modifiers(m: egui::Modifiers) -> Modifiers {
+    let mut out = Modifiers::empty();
+    out.set(Modifiers::CONTROL, m.ctrl);
+    out.set(Modifiers::SHIFT, m.shift);
+    out.set(Modifiers::ALT, m.alt);
+    out
 }

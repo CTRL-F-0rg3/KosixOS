@@ -691,7 +691,7 @@ impl Files {
         }
         let total = self.shown.len() as i32 * ROW_H;
         if !blocked && body.contains(ui.input.x, ui.input.y) {
-            self.scroll -= ui.input.scroll * ROW_H * 2;
+            self.scroll += ui.input.scroll * ROW_H * 2;
         }
         self.scroll = self.scroll.clamp(0, (total - body.h).max(0));
         let clip = ui.canvas.push_clip(body);

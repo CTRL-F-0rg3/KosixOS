@@ -1,3 +1,5 @@
+//! FAT12/16/32 over a [`BlockDevice`], used for the `boot:` partition.
+
 #![no_std]
 
 extern crate alloc;

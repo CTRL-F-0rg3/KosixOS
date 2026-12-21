@@ -36,6 +36,7 @@ probe <bus> <adres>        sprawdź jeden adres i podłącz, jeśli to HID
 read <bus> <adres> <rej> <n>   zapis 2-bajtowego rejestru, odczyt n bajtów
 recv <bus> <adres> <n>     sam odczyt n bajtów
 send <bus> <adres> <bajty...>  sam zapis
+gesture left|right|up|down  wyślij gest trzech palców (test kompozytora)
 (adresy, rejestry i bajty szesnastkowo, bus/n/kHz/MHz dziesiętnie)
 ";
 
@@ -175,6 +176,17 @@ impl Daemon {
         let words: Vec<&str> = line.split_whitespace().collect();
         let arg = |i: usize, parse: fn(&str) -> Option<u32>| words.get(i).and_then(|s| parse(s));
         match words.as_slice() {
+            ["gesture", dir] => {
+                let code = match *dir {
+                    "left" => rt::dev::GESTURE_SWIPE_LEFT,
+                    "right" => rt::dev::GESTURE_SWIPE_RIGHT,
+                    "up" => rt::dev::GESTURE_SWIPE_UP,
+                    "down" => rt::dev::GESTURE_SWIPE_DOWN,
+                    _ => return String::from("kierunek: left, right, up albo down\n"),
+                };
+                trace::input(rt::dev::INPUT_GESTURE, code, 3);
+                String::from("ok\n")
+            }
             ["rescan"] => {
                 self.search();
                 self.status()

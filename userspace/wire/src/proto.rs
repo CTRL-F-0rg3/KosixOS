@@ -22,6 +22,10 @@ pub const RQ_STYLE: u64 = 16;
 pub const RQ_MOVE: u64 = 17;
 pub const RQ_ACTION: u64 = 18;
 pub const RQ_WINDOW_LOOK: u64 = 19;
+/// [surface, path...]: image file (SVG, PNG, QOI…) shown for the window in the dock.
+pub const RQ_ICON: u64 = 20;
+/// `[window]` -> path of the icon set with RQ_ICON, empty when none.
+pub const RQ_ICON_OF: u64 = 21;
 
 pub const EV_CONFIGURE: u64 = 1;
 pub const EV_POINTER: u64 = 2;
@@ -46,6 +50,14 @@ pub const PTR_DOWN: u64 = 1;
 pub const PTR_UP: u64 = 2;
 pub const PTR_SCROLL: u64 = 3;
 pub const PTR_LEAVE: u64 = 4;
+pub const PTR_RELATIVE: u64 = 5;
+
+pub const GRAB_NONE: u64 = 0;
+pub const GRAB_INPUT: u64 = 1;
+pub const GRAB_LOCK: u64 = 2;
+/// Pointer locked to the window: the cursor hides and the app gets raw
+/// movement (Pointer::Relative). Super gives the pointer back.
+pub const GRAB_RELATIVE: u64 = 3;
 
 pub const PTR_DOUBLE: u64 = 1;
 pub const PTR_HELD: u64 = 2;
@@ -382,9 +394,12 @@ impl WindowInfo {
 pub enum Pointer {
     Move { x: i32, y: i32, held: bool },
     Down { x: i32, y: i32, button: u8, double: bool },
-    Up { x: i32, y: i32 },
-    Scroll { x: i32, y: i32, dy: i32 },
+    Up { x: i32, y: i32, button: u8 },
+    /// Wheel steps, positive towards the end: dy > 0 scrolls down, dx > 0
+    /// scrolls right (two-finger swipe sideways).
+    Scroll { x: i32, y: i32, dy: i32, dx: i32 },
     Leave,
+    Relative { dx: i32, dy: i32 },
 }
 
 impl Pointer {
@@ -393,9 +408,10 @@ impl Pointer {
         match *self {
             Pointer::Move { x, y, held } => [PTR_MOVE, c(x), c(y), 0, if held { PTR_HELD } else { 0 }],
             Pointer::Down { x, y, button, double } => [PTR_DOWN, c(x), c(y), button as u64, if double { PTR_DOUBLE } else { 0 }],
-            Pointer::Up { x, y } => [PTR_UP, c(x), c(y), 0, 0],
-            Pointer::Scroll { x, y, dy } => [PTR_SCROLL, c(x), c(y), c(dy), 0],
+            Pointer::Up { x, y, button } => [PTR_UP, c(x), c(y), button as u64, 0],
+            Pointer::Scroll { x, y, dy, dx } => [PTR_SCROLL, c(x), c(y), c(dy), c(dx)],
             Pointer::Leave => [PTR_LEAVE, 0, 0, 0, 0],
+            Pointer::Relative { dx, dy } => [PTR_RELATIVE, c(dx), c(dy), 0, 0],
         }
     }
 
@@ -403,9 +419,10 @@ impl Pointer {
         let (x, y, arg, flags) = (r[1] as u32 as i32, r[2] as u32 as i32, r[3], r[4]);
         match r[0] {
             PTR_DOWN => Pointer::Down { x, y, button: arg as u8, double: flags & PTR_DOUBLE != 0 },
-            PTR_UP => Pointer::Up { x, y },
-            PTR_SCROLL => Pointer::Scroll { x, y, dy: arg as u32 as i32 },
+            PTR_UP => Pointer::Up { x, y, button: arg as u8 },
+            PTR_SCROLL => Pointer::Scroll { x, y, dy: arg as u32 as i32, dx: flags as u32 as i32 },
             PTR_LEAVE => Pointer::Leave,
+            PTR_RELATIVE => Pointer::Relative { dx: x, dy: y },
             _ => Pointer::Move { x, y, held: flags & PTR_HELD != 0 },
         }
     }

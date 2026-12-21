@@ -1,0 +1,184 @@
+diff --git a/src/hotspot/cpu/x86/globalDefinitions_x86.hpp b/src/hotspot/cpu/x86/globalDefinitions_x86.hpp
+index abbeb66a1..5a3c52bdb 100644
+--- a/src/hotspot/cpu/x86/globalDefinitions_x86.hpp
++++ b/src/hotspot/cpu/x86/globalDefinitions_x86.hpp
+@@ -46,7 +46,7 @@ const bool CCallingConventionRequiresIntsAsLongs = false;
+ // hardware. If not, DEFAULT_CACHE_LINE_SIZE might as well suffice.
+ #define DEFAULT_PADDING_SIZE (DEFAULT_CACHE_LINE_SIZE*2)
+ 
+-#if defined(LINUX) || defined(__APPLE__)
++#if defined(LINUX) || defined(__APPLE__) || defined(KOSIX)
+ #define SUPPORT_RESERVED_STACK_AREA
+ #endif
+ 
+diff --git a/src/hotspot/os/posix/os_posix.cpp b/src/hotspot/os/posix/os_posix.cpp
+index 1eee76b46..e9bafbe7c 100644
+--- a/src/hotspot/os/posix/os_posix.cpp
++++ b/src/hotspot/os/posix/os_posix.cpp
+@@ -98,7 +98,7 @@
+ #endif
+ 
+ /* Input/Output types for mincore(2) */
+-typedef LINUX_ONLY(unsigned) char mincore_vec_t;
++typedef LINUX_ONLY(unsigned) KOSIX_ONLY(unsigned) char mincore_vec_t;
+ 
+ static jlong initial_time_count = 0;
+ 
+diff --git a/src/hotspot/os/posix/signals_posix.cpp b/src/hotspot/os/posix/signals_posix.cpp
+index bdce5c40f..4cf129412 100644
+--- a/src/hotspot/os/posix/signals_posix.cpp
++++ b/src/hotspot/os/posix/signals_posix.cpp
+@@ -548,6 +548,8 @@ void PosixSignals::unblock_error_signals() {
+ #define JVM_HANDLE_XXX_SIGNAL JVM_handle_aix_signal
+ #elif defined(LINUX)
+ #define JVM_HANDLE_XXX_SIGNAL JVM_handle_linux_signal
++#elif defined(KOSIX)
++#define JVM_HANDLE_XXX_SIGNAL JVM_handle_kosix_signal
+ #else
+ #error who are you?
+ #endif
+diff --git a/src/hotspot/share/adlc/adlc.hpp b/src/hotspot/share/adlc/adlc.hpp
+index fbc941f4c..81509d1b5 100644
+--- a/src/hotspot/share/adlc/adlc.hpp
++++ b/src/hotspot/share/adlc/adlc.hpp
+@@ -65,7 +65,7 @@ typedef unsigned __int64 uintptr_t;
+ 
+ #endif // _WIN32
+ 
+-#if defined(LINUX) || defined(_ALLBSD_SOURCE)
++#if defined(LINUX) || defined(_ALLBSD_SOURCE) || defined(KOSIX)
+   #include <inttypes.h>
+ #endif // LINUX || _ALLBSD_SOURCE
+ 
+diff --git a/src/hotspot/share/runtime/mutex.hpp b/src/hotspot/share/runtime/mutex.hpp
+index 4d30a320c..230659590 100644
+--- a/src/hotspot/share/runtime/mutex.hpp
++++ b/src/hotspot/share/runtime/mutex.hpp
+@@ -29,7 +29,7 @@
+ #include "runtime/atomicAccess.hpp"
+ #include "runtime/semaphore.hpp"
+ 
+-#if defined(LINUX) || defined(AIX) || defined(BSD)
++#if defined(LINUX) || defined(AIX) || defined(BSD) || defined(KOSIX)
+ # include "mutex_posix.hpp"
+ #else
+ # include OS_HEADER(mutex)
+diff --git a/src/hotspot/share/runtime/os.hpp b/src/hotspot/share/runtime/os.hpp
+index 10a8dd6f8..e4a71a614 100644
+--- a/src/hotspot/share/runtime/os.hpp
++++ b/src/hotspot/share/runtime/os.hpp
+@@ -1093,6 +1093,8 @@ class os: AllStatic {
+   class Bsd;
+ #elif defined(LINUX)
+   class Linux;
++#elif defined(KOSIX)
++  class Kosix;
+ #elif defined(_WINDOWS)
+   class win32;
+ #endif
+diff --git a/src/hotspot/share/runtime/park.hpp b/src/hotspot/share/runtime/park.hpp
+index 4406a66da..639b92a44 100644
+--- a/src/hotspot/share/runtime/park.hpp
++++ b/src/hotspot/share/runtime/park.hpp
+@@ -28,7 +28,7 @@
+ #include "utilities/debug.hpp"
+ #include "utilities/globalDefinitions.hpp"
+ 
+-#if defined(LINUX) || defined(AIX) || defined(BSD)
++#if defined(LINUX) || defined(AIX) || defined(BSD) || defined(KOSIX)
+ # include "park_posix.hpp"
+ #else
+ # include OS_HEADER(park)
+diff --git a/src/hotspot/share/runtime/semaphore.hpp b/src/hotspot/share/runtime/semaphore.hpp
+index df96da549..63f8fae31 100644
+--- a/src/hotspot/share/runtime/semaphore.hpp
++++ b/src/hotspot/share/runtime/semaphore.hpp
+@@ -28,7 +28,7 @@
+ #include "memory/allocation.hpp"
+ #include "utilities/globalDefinitions.hpp"
+ 
+-#if defined(LINUX) || defined(AIX)
++#if defined(LINUX) || defined(AIX) || defined(KOSIX)
+ # include "semaphore_posix.hpp"
+ #else
+ # include OS_HEADER(semaphore)
+diff --git a/src/hotspot/share/runtime/threadCrashProtection.hpp b/src/hotspot/share/runtime/threadCrashProtection.hpp
+index e375567d7..b45401e2c 100644
+--- a/src/hotspot/share/runtime/threadCrashProtection.hpp
++++ b/src/hotspot/share/runtime/threadCrashProtection.hpp
+@@ -27,7 +27,7 @@
+ #define SHARE_RUNTIME_THREADCRASHPROTECTION_HPP
+ 
+ #include "memory/allocation.hpp"
+-#if defined(LINUX) || defined(AIX) || defined(BSD)
++#if defined(LINUX) || defined(AIX) || defined(BSD) || defined(KOSIX)
+ # include "threadCrashProtection_posix.hpp"
+ #else
+ # include OS_HEADER(threadCrashProtection)
+diff --git a/src/hotspot/share/utilities/globalDefinitions_gcc.hpp b/src/hotspot/share/utilities/globalDefinitions_gcc.hpp
+index 302a62de6..86cbb8683 100644
+--- a/src/hotspot/share/utilities/globalDefinitions_gcc.hpp
++++ b/src/hotspot/share/utilities/globalDefinitions_gcc.hpp
+@@ -50,7 +50,7 @@
+ #include <time.h>
+ #include <wchar.h>
+ 
+-#if defined(LINUX) || defined(_ALLBSD_SOURCE) || defined(_AIX)
++#if defined(LINUX) || defined(_ALLBSD_SOURCE) || defined(_AIX) || defined(KOSIX)
+ #include <signal.h>
+ #ifndef __OpenBSD__
+ #include <ucontext.h>
+@@ -65,7 +65,7 @@
+ // checking for nanness
+ #if defined(__APPLE__)
+ inline int g_isnan(double f) { return isnan(f); }
+-#elif defined(LINUX) || defined(_ALLBSD_SOURCE) || defined(_AIX)
++#elif defined(LINUX) || defined(_ALLBSD_SOURCE) || defined(_AIX) || defined(KOSIX)
+ inline int g_isnan(float  f) { return isnan(f); }
+ inline int g_isnan(double f) { return isnan(f); }
+ #else
+diff --git a/src/hotspot/share/utilities/macros.hpp b/src/hotspot/share/utilities/macros.hpp
+index 09b67a131..4b6d60cfe 100644
+--- a/src/hotspot/share/utilities/macros.hpp
++++ b/src/hotspot/share/utilities/macros.hpp
+@@ -370,6 +370,14 @@
+ #define NOT_LINUX(code) code
+ #endif
+ 
++#ifdef KOSIX
++#define KOSIX_ONLY(code) code
++#define NOT_KOSIX(code)
++#else
++#define KOSIX_ONLY(code)
++#define NOT_KOSIX(code) code
++#endif
++
+ #ifdef __APPLE__
+ #define MACOS_ONLY(code) code
+ #define NOT_MACOS(code)
+diff --git a/src/hotspot/share/utilities/ostream.cpp b/src/hotspot/share/utilities/ostream.cpp
+index f052431d5..0fc85d098 100644
+--- a/src/hotspot/share/utilities/ostream.cpp
++++ b/src/hotspot/share/utilities/ostream.cpp
+@@ -1075,7 +1075,7 @@ bufferedStream::~bufferedStream() {
+ 
+ #ifndef PRODUCT
+ 
+-#if defined(LINUX) || defined(AIX) || defined(_ALLBSD_SOURCE)
++#if defined(LINUX) || defined(AIX) || defined(_ALLBSD_SOURCE) || defined(KOSIX)
+ #include <arpa/inet.h>
+ #include <netdb.h>
+ #include <netinet/in.h>
+diff --git a/src/hotspot/share/utilities/vmError.cpp b/src/hotspot/share/utilities/vmError.cpp
+index 045fcc23d..776d9bd39 100644
+--- a/src/hotspot/share/utilities/vmError.cpp
++++ b/src/hotspot/share/utilities/vmError.cpp
+@@ -1952,7 +1952,7 @@ void VMError::report_and_die(int id, const char* message, const char* detail_fmt
+     const char* ptr = OnError;
+     while ((cmd = next_OnError_command(buffer, sizeof(buffer), &ptr)) != nullptr){
+       out.print_raw   ("#   Executing ");
+-#if defined(LINUX) || defined(_ALLBSD_SOURCE)
++#if defined(LINUX) || defined(_ALLBSD_SOURCE) || defined(KOSIX)
+       out.print_raw   ("/bin/sh -c ");
+ #elif defined(_WINDOWS)
+       out.print_raw   ("cmd /C ");

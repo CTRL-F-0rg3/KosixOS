@@ -4,7 +4,7 @@ SHA256=2f79bd82c93b3c5f6423ccc8f5865ca3c9f5068b1b72c378245cbf23644d7313
 STAGE=$ROOT/build/root
 
 tcc_configure() {
-	./configure --prefix=/usr --cpu=x86_64 --config-musl --config-predefs=no --config-bcheck=no --config-backtrace=no \
+	./configure --prefix=/usr --cpu=x86_64 --targetos=Kosix --config-musl --config-predefs=no --config-bcheck=no --config-backtrace=no \
 		--sysincludepaths={B}/include:/usr/include --libpaths={B}:/usr/lib --crtprefix=/usr/lib \
 		--elfinterp=/lib/ld-musl-x86_64.so.1 --tcc-switches=-static "$@" >/dev/null
 }

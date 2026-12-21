@@ -115,6 +115,11 @@ pub fn route(ifaces: &[Iface], to: Option<Ipv4Addr>) -> Option<usize> {
     {
         return ifaces.iter().position(|i| i.loopback);
     }
+    // a neighbour or the DNS server of one interface (a phone sharing its
+    // connection) is only reachable through that interface
+    if let Some(i) = to.and_then(|ip| ifaces.iter().position(|i| !i.loopback && i.reaches(ip))) {
+        return Some(i);
+    }
     ifaces.iter().position(|i| i.configured() && !i.loopback).or_else(|| ifaces.iter().position(|i| i.loopback))
 }
 
@@ -346,6 +351,9 @@ pub fn send_to(sock: &mut Socket, ifaces: &mut [Iface], ports: &mut Ports, ip: I
     if sock.bound.is_none() && bind_udp(sock, ifaces, ports, 0) != 0 {
         return Err(Error::Io);
     }
+    if let Some(i) = route(ifaces, Some(ip)) {
+        move_udp(sock, ifaces, i);
+    }
     let b = sock.bound.ok_or(Error::Io)?;
     let target = IpEndpoint::new(IpAddress::Ipv4(ip), port);
     match udp_state(ifaces, b).send_slice(payload, target) {
@@ -353,6 +361,21 @@ pub fn send_to(sock: &mut Socket, ifaces: &mut [Iface], ports: &mut Ports, ip: I
         Err(udp::SendError::BufferFull) => Err(Error::Busy),
         Err(_) => Err(Error::Io),
     }
+}
+
+/// A UDP socket bound before its first datagram (the resolver binds port 0
+/// first) follows the destination to the interface that reaches it.
+fn move_udp(sock: &mut Socket, ifaces: &mut [Iface], to: usize) {
+    let Some((from, handle)) = sock.bound else { return };
+    if from == to {
+        return;
+    }
+    let mut moved = udp_socket();
+    if moved.bind(IpListenEndpoint { addr: None, port: sock.local_port }).is_err() {
+        return;
+    }
+    ifaces[from].sockets.remove(handle);
+    sock.bound = Some((to, ifaces[to].sockets.add(moved)));
 }
 
 pub fn local_name(sock: &Socket, ifaces: &[Iface]) -> [u8; 7] {

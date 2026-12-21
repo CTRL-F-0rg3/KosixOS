@@ -1,6 +1,7 @@
 //! Synopsys DesignWare I2C master, as found in Intel LPSS / Serial IO
 //! controllers (PCI class 0C/80, BAR0: DesignWare core at 0, LPSS private
-//! registers at 0x200). Polled, no interrupts, no DMA.
+//! registers at 0x200) and AMD FCH / ACPI-mode controllers found through
+//! ACPI. Polled, no interrupts, no DMA.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -100,7 +101,8 @@ fn bump(c: &Cell<u32>) {
 
 pub struct Controller {
     regs: Mmio,
-    pci: PciDev,
+    ids: String,
+    lpss: bool,
     tx_depth: usize,
     rx_depth: usize,
     firmware_counts: (u32, u32),
@@ -196,34 +198,49 @@ pub fn find_all() -> Vec<Controller> {
             say!("{} {:04x}:{:04x}: nie I2C (typ rdzenia {:08x}, resets {:x})", dev.location(), dev.vendor, dev.device, comp_type, resets);
             continue;
         }
+        let ids = alloc::format!("{:04x}:{:04x}", dev.vendor, dev.device);
+        out.push(Controller::attach(regs, dev.location(), ids, true, DEFAULT_CLOCK_MHZ));
+    }
+    for a in crate::acpi::dw_controllers() {
+        let Some(regs) = rt::hw::map_phys(a.base & !0xFFF, 0x1000) else {
+            say!("{} @ {:#x}: jądro nie pozwoliło zmapować", a.id, a.base);
+            continue;
+        };
+        let comp_type = regs.read32(IC_COMP_TYPE);
+        if comp_type != DW_COMP_TYPE {
+            say!("{} @ {:#x}: nie DesignWare (typ {:08x})", a.id, a.base, comp_type);
+            continue;
+        }
+        let amd = a.id.starts_with("AMD");
+        let name = alloc::format!("{}@{:x}", a.id, a.base);
+        // AMD FCH feeds the core 150 MHz, Intel LPSS in ACPI mode 100 MHz
+        out.push(Controller::attach(regs, name, a.id.clone(), !amd, if amd { 150 } else { 100 }));
+    }
+    out
+}
+
+impl Controller {
+    fn attach(regs: Mmio, name: String, ids: String, lpss: bool, clock_mhz: u32) -> Controller {
         let param = regs.read32(IC_COMP_PARAM_1);
         let tx_depth = (((param >> 16) & 0xFF) as usize + 1).clamp(2, 256);
         let rx_depth = (((param >> 8) & 0xFF) as usize + 1).clamp(2, 256);
         let firmware_counts = (regs.read32(IC_SS_SCL_HCNT), regs.read32(IC_SS_SCL_LCNT));
-        say!(
-            "{} {:04x}:{:04x}: DesignWare I2C, FIFO tx {tx_depth} rx {rx_depth}, SS hcnt/lcnt {}/{}, resets {:x}",
-            dev.location(),
-            dev.vendor,
-            dev.device,
-            firmware_counts.0,
-            firmware_counts.1,
-            resets
-        );
+        say!("{name} {ids}: DesignWare I2C, FIFO tx {tx_depth} rx {rx_depth}, SS hcnt/lcnt {}/{}", firmware_counts.0, firmware_counts.1);
         let mut c = Controller {
             regs,
-            pci: dev,
+            ids,
+            lpss,
             tx_depth,
             rx_depth,
             firmware_counts,
-            clock_mhz: DEFAULT_CLOCK_MHZ,
+            clock_mhz,
             speed: Speed::Firmware,
             stats: Stats::default(),
-            name: dev.location(),
+            name,
         };
         c.init();
-        out.push(c);
+        c
     }
-    out
 }
 
 fn pm_state(dev: &PciDev) -> Option<u32> {
@@ -345,10 +362,9 @@ impl Controller {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "{} {:04x}:{:04x} fifo {}/{} ~{} kHz (zegar {} MHz, {:?})",
+            "{} {} fifo {}/{} ~{} kHz (zegar {} MHz, {:?})",
             self.name,
-            self.pci.vendor,
-            self.pci.device,
+            self.ids,
             self.tx_depth,
             self.rx_depth,
             self.bus_khz(),
@@ -371,9 +387,9 @@ impl Controller {
         let _ = writeln!(
             out,
             "  lpss clk={:#x} resets={:#x} caps={:#x}  transfery ok={} nack={} timeout={} abort={} (ostatni {:#x})",
-            r(LPSS_CLOCK_PARAMS),
-            r(LPSS_RESETS),
-            r(LPSS_CAPS),
+            if self.lpss { r(LPSS_CLOCK_PARAMS) } else { 0 },
+            if self.lpss { r(LPSS_RESETS) } else { 0 },
+            if self.lpss { r(LPSS_CAPS) } else { 0 },
             s.ok.get(),
             s.nack.get(),
             s.timeout.get(),

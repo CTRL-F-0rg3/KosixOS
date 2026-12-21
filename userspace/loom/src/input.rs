@@ -1,14 +1,17 @@
 use alloc::vec::Vec;
 
-use rt::dev::{INPUT_ABS, INPUT_BTN, INPUT_KEY, INPUT_REL, InputEvent};
+use rt::dev::{AXIS_HWHEEL, INPUT_ABS, INPUT_BTN, INPUT_GESTURE, INPUT_KEY, INPUT_REL, InputEvent};
 
 pub use term::keys::{Key, KeyEvent, Keyboard};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
     Motion { x: i32, y: i32 },
+    /// Raw movement while an app holds the pointer (games); the cursor stays put.
+    Relative { dx: i32, dy: i32 },
     Button { button: u8, pressed: bool },
-    Scroll { dy: i32 },
+    Scroll { dy: i32, dx: i32 },
+    Gesture { kind: u16 },
     Key(KeyEvent),
 }
 
@@ -17,10 +20,12 @@ pub struct Input {
     pub y: i32,
     pub buttons: u8,
     pub kb: Keyboard,
+    pub relative: bool,
     width: i32,
     height: i32,
     events: Vec<Event>,
     abs_x: Option<i32>,
+    last_abs: Option<(i32, i32)>,
     speed: i32,
     natural: bool,
     carry: (i32, i32),
@@ -33,10 +38,12 @@ impl Input {
             y: height / 2,
             buttons: 0,
             kb: Keyboard::new(),
+            relative: false,
             width,
             height,
             events: Vec::new(),
             abs_x: None,
+            last_abs: None,
             speed: 100,
             natural: false,
             carry: (0, 0),
@@ -68,24 +75,31 @@ impl Input {
             INPUT_REL => match ev.code {
                 0 => {
                     let dx = self.scaled(ev.value, false);
-                    self.motion(self.x + dx, self.y)
+                    self.moved(dx, 0)
                 }
                 1 => {
                     let dy = self.scaled(ev.value, true);
-                    self.motion(self.x, self.y + dy)
+                    self.moved(0, dy)
                 }
-                _ => self.events.push(Event::Scroll { dy: if self.natural { ev.value } else { -ev.value } }),
+                code => {
+                    // devices report wheel up and pan right as positive,
+                    // clients get dy > 0 and dx > 0 as "towards the end"
+                    let v = if self.natural { -ev.value } else { ev.value };
+                    let (dy, dx) = if code == AXIS_HWHEEL { (0, v) } else { (-v, 0) };
+                    self.events.push(Event::Scroll { dy, dx })
+                }
             },
+            INPUT_GESTURE => self.events.push(Event::Gesture { kind: ev.code }),
             INPUT_ABS => match ev.code {
                 0 => self.abs_x = Some(ev.value * (self.width - 1) / 32767),
                 _ => {
                     let x = self.abs_x.take().unwrap_or(self.x);
-                    self.motion(x, ev.value * (self.height - 1) / 32767);
+                    self.absolute(x, ev.value * (self.height - 1) / 32767);
                 }
             },
             INPUT_BTN => {
                 if let Some(x) = self.abs_x.take() {
-                    self.motion(x, self.y);
+                    self.absolute(x, self.y);
                 }
                 let bit = 1u8 << ev.code.min(7);
                 if ev.value != 0 {
@@ -96,6 +110,29 @@ impl Input {
                 self.events.push(Event::Button { button: ev.code as u8, pressed: ev.value != 0 });
             }
             _ => {}
+        }
+    }
+
+    fn moved(&mut self, dx: i32, dy: i32) {
+        if self.relative {
+            if (dx, dy) != (0, 0) {
+                self.events.push(Event::Relative { dx, dy });
+            }
+        } else {
+            self.motion(self.x + dx, self.y + dy);
+        }
+    }
+
+    /// Tablets report positions; in relative mode the change since the last
+    /// report is the movement.
+    fn absolute(&mut self, x: i32, y: i32) {
+        let last = self.last_abs.replace((x, y));
+        if !self.relative {
+            self.motion(x, y);
+        } else if let Some((lx, ly)) = last
+            && (x, y) != (lx, ly)
+        {
+            self.events.push(Event::Relative { dx: x - lx, dy: y - ly });
         }
     }
 
@@ -110,7 +147,7 @@ impl Input {
 
     pub fn flush_pending(&mut self) {
         if let Some(x) = self.abs_x.take() {
-            self.motion(x, self.y);
+            self.absolute(x, self.y);
         }
     }
 

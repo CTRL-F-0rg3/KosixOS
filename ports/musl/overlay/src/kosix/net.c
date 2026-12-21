@@ -75,6 +75,7 @@ static long status_call(int fd, long req, void *buf, size_t len)
 long __kosix_socket(int domain, int type, int protocol)
 {
 	(void)protocol;
+	if (domain == AF_UNIX) return __kosix_unix_socket(type);
 	if (domain != AF_INET) return -EAFNOSUPPORT;
 	const char *path;
 	switch (type & 0xf) {
@@ -92,6 +93,7 @@ long __kosix_socket(int domain, int type, int protocol)
 
 long __kosix_connect(int fd, const struct sockaddr *sa, socklen_t len)
 {
+	if (sa && sa->sa_family == AF_UNIX) return __kosix_unix_connect(fd, sa, len);
 	unsigned char req[ENDPOINT + 4] = {0};
 	int r = to_endpoint(sa, len, req);
 	if (r) return r;
@@ -101,6 +103,7 @@ long __kosix_connect(int fd, const struct sockaddr *sa, socklen_t len)
 
 long __kosix_bind(int fd, const struct sockaddr *sa, socklen_t len)
 {
+	if (sa && sa->sa_family == AF_UNIX) return __kosix_unix_bind(fd, sa, len);
 	unsigned char req[ENDPOINT + 4] = {0};
 	int r = to_endpoint(sa, len, req);
 	if (r) return r;
@@ -109,6 +112,7 @@ long __kosix_bind(int fd, const struct sockaddr *sa, socklen_t len)
 
 long __kosix_listen(int fd, int backlog)
 {
+	if (__kosix_is_pipe(fd)) return __kosix_unix_listen(fd);
 	int32_t req = backlog;
 	return status_call(fd, CALL_LISTEN, &req, sizeof req);
 }
@@ -121,6 +125,7 @@ struct accepted {
 
 long __kosix_accept(int fd, struct sockaddr *sa, socklen_t *salen, int flags)
 {
+	if (__kosix_is_pipe(fd)) return __kosix_unix_accept(fd, sa, salen, flags);
 	struct accepted a = {0};
 	unsigned char *req = (unsigned char *)&a;
 	req[0] = __kosix_is_nonblock(fd) ? CONNECT_NONBLOCK : 0;
@@ -207,6 +212,7 @@ static size_t iov_total(const struct msghdr *msg)
 
 long __kosix_sendmsg(int fd, const struct msghdr *msg, int flags)
 {
+	if (__kosix_is_pipe(fd)) return __kosix_unix_sendmsg(fd, msg, flags);
 	size_t total = iov_total(msg);
 	char *flat = malloc(total ? total : 1);
 	if (!flat) return -ENOMEM;
@@ -222,6 +228,7 @@ long __kosix_sendmsg(int fd, const struct msghdr *msg, int flags)
 
 long __kosix_recvmsg(int fd, struct msghdr *msg, int flags)
 {
+	if (__kosix_is_pipe(fd)) return __kosix_unix_recvmsg(fd, msg, flags);
 	size_t total = iov_total(msg);
 	char *flat = malloc(total ? total : 1);
 	if (!flat) return -ENOMEM;
@@ -238,8 +245,17 @@ long __kosix_recvmsg(int fd, struct msghdr *msg, int flags)
 	return r;
 }
 
+static long unix_name(int fd, struct sockaddr *sa, socklen_t *len)
+{
+	if (!__kosix_is_pipe(fd)) return 1;
+	if (sa && len && *len >= sizeof(sa_family_t)) sa->sa_family = AF_UNIX;
+	if (len) *len = sizeof(sa_family_t);
+	return 0;
+}
+
 long __kosix_getsockname(int fd, struct sockaddr *sa, socklen_t *len)
 {
+	if (!unix_name(fd, sa, len)) return 0;
 	struct name n;
 	long r = call(fd, CALL_SOCKNAME, &n, sizeof n);
 	if (r < 0) return r == -2 ? -ENOTSOCK : __kosix_errno(r, 1);
@@ -249,6 +265,7 @@ long __kosix_getsockname(int fd, struct sockaddr *sa, socklen_t *len)
 
 long __kosix_getpeername(int fd, struct sockaddr *sa, socklen_t *len)
 {
+	if (!unix_name(fd, sa, len)) return 0;
 	unsigned char peer[ENDPOINT];
 	long r = call(fd, CALL_PEERNAME, peer, sizeof peer);
 	if (r < 0) return r == -2 ? -ENOTSOCK : -ENOTCONN;

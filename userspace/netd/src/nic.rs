@@ -51,43 +51,13 @@ const RTL8139_MSR_LINKB: u8 = 1 << 2;
 const RTL8139_MSR_SPEED10: u8 = 1 << 3;
 const RTL8169_PHY_STATUS: usize = 0x6C;
 
-const E1000_IDS: [(u16, &str); 36] = [
-    (0x100E, "82540EM"),
-    (0x100F, "82545EM"),
-    (0x10D3, "82574L"),
-    (0x10EA, "82577LM"),
-    (0x1502, "82579LM"),
-    (0x1503, "82579V"),
-    (0x153A, "I217-LM"),
-    (0x15A3, "I218-V"),
-    (0x156F, "I219-LM"),
-    (0x15B8, "I219-V"),
-    (0x0D4F, "I219-V"),
+const IGB_IDS: [(u16, &str); 6] = [
     (0x1533, "I210"),
     (0x1539, "I211"),
+    (0x15F2, "I225-LM"),
     (0x15F3, "I225-V"),
-    (0x10D3, "82574L"),
-    (0x153B, "I217-V"),
-    (0x155A, "I218-LM"),
-    (0x1559, "I218-V"),
-    (0x15A0, "I218-LM"),
-    (0x15A1, "I218-V"),
-    (0x15A2, "I218-LM"),
-    (0x15B7, "I219-LM"),
-    (0x15B9, "I219-LM"),
-    (0x15D7, "I219-LM"),
-    (0x15D8, "I219-V"),
-    (0x15E3, "I219-LM"),
-    (0x15D6, "I219-V"),
-    (0x15BB, "I219-LM"),
-    (0x15BC, "I219-V"),
-    (0x15BD, "I219-LM"),
-    (0x15BE, "I219-V"),
-    (0x15BF, "I219-LM"),
-    (0x15C0, "I219-V"),
-    (0x0D4E, "I219-LM"),
-    (0x0D4C, "I219-LM"),
-    (0x0D4D, "I219-V"),
+    (0x125B, "I226-LM"),
+    (0x125C, "I226-V"),
 ];
 
 fn mac_from(bytes: &[u8]) -> Option<[u8; 6]> {
@@ -96,7 +66,7 @@ fn mac_from(bytes: &[u8]) -> Option<[u8; 6]> {
 }
 
 fn e1000(dev: &PciDev, model: &str) -> Nic {
-    let driver = if dev.device == 0x1533 || dev.device == 0x1539 || dev.device == 0x15F3 { "igb/igc" } else { "e1000" };
+    let driver = if IGB_IDS.iter().any(|e| e.0 == dev.device) { "igb/igc" } else { "e1000" };
     let mut nic = Nic { driver, model: format!("Intel {model}"), mac: None, link: None };
     dev.enable(true, false, false);
     let Some(mmio) = dev.map(0) else { return nic };
@@ -177,7 +147,7 @@ fn rtl8169(dev: &PciDev) -> Nic {
 
 pub fn probe(dev: &PciDev) -> Option<Nic> {
     match (dev.vendor, dev.device) {
-        (0x8086, d) => E1000_IDS.iter().find(|e| e.0 == d).map(|e| e1000(dev, e.1)),
+        (0x8086, d) => crate::e1000::lookup(d).map(|e| e.0).or_else(|| IGB_IDS.iter().find(|e| e.0 == d).map(|e| e.1)).map(|m| e1000(dev, m)),
         (0x1AF4, 0x1000 | 0x1041) => Some(virtio(dev)),
         (0x10EC, 0x8139) => Some(rtl8139(dev)),
         (0x10EC, 0x8161 | 0x8168 | 0x8169 | 0x8136) => Some(rtl8169(dev)),
@@ -188,9 +158,7 @@ pub fn probe(dev: &PciDev) -> Option<Nic> {
 /// Bring up a driver that can actually transmit and receive.
 pub fn open(dev: &PciDev) -> Option<Box<dyn Driver>> {
     match (dev.vendor, dev.device) {
-        (0x8086, 0x1533 | 0x1539 | 0x15F3) => None,
-        (0x8086, 0x100E | 0x100F) => Some(Box::new(crate::e1000::E1000::new(dev, false)?)),
-        (0x8086, d) if E1000_IDS.iter().any(|e| e.0 == d) => Some(Box::new(crate::e1000::E1000::new(dev, true)?)),
+        (0x8086, d) => Some(Box::new(crate::e1000::E1000::new(dev, crate::e1000::lookup(d)?.1)?)),
         (0x10EC, 0x8161 | 0x8168 | 0x8169 | 0x8136) => Some(Box::new(crate::rtl8169::Rtl8169::new(dev)?)),
         _ => None,
     }

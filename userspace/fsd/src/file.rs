@@ -32,6 +32,8 @@ pub struct FileScheme {
     volume: Option<Volume>,
     handles: Handles<Open>,
     model: String,
+    /// Unlinked while open: freed when the last handle closes.
+    orphans: Vec<u32>,
 }
 
 fn map(e: kosixfs::Error) -> Error {
@@ -60,13 +62,17 @@ fn parent_of(path: &str) -> &str {
 }
 
 impl FileScheme {
+    fn is_open(&mut self, inode: u32) -> bool {
+        self.handles.iter_mut().any(|h| h.inode == inode)
+    }
+
     /// The mounted file system, for the installer.
     pub fn volume_fs(&mut self) -> Option<&mut Fs<Disk>> {
         self.volume.as_mut().map(|v| &mut v.fs)
     }
 
     pub fn new(volume: Option<Volume>, model: String) -> Self {
-        FileScheme { volume, handles: Handles::default(), model }
+        FileScheme { volume, handles: Handles::default(), model, orphans: Vec::new() }
     }
 
     pub fn mounted(&self) -> bool {
@@ -280,7 +286,13 @@ impl Scheme for FileScheme {
     }
 
     fn close(&mut self, id: usize) -> Result<()> {
-        if self.handles.remove(id)?.dirty {
+        let h = self.handles.remove(id)?;
+        if h.dirty {
+            self.sync()?;
+        }
+        if self.orphans.contains(&h.inode) && !self.is_open(h.inode) {
+            self.orphans.retain(|&i| i != h.inode);
+            self.fs()?.release_inode(h.inode).map_err(map)?;
             self.sync()?;
         }
         Ok(())
@@ -329,7 +341,13 @@ impl Scheme for FileScheme {
         }
         let (_, c) = caller();
         self.may_remove(&path, &c)?;
-        self.fs()?.unlink(&path).map_err(map)?;
+        let ino = self.fs()?.lookup(&path).map_err(map)?;
+        if self.is_open(ino) {
+            self.fs()?.unlink_entry(&path).map_err(map)?;
+            self.orphans.push(ino);
+        } else {
+            self.fs()?.unlink(&path).map_err(map)?;
+        }
         self.sync()
     }
 

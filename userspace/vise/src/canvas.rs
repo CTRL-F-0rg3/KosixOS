@@ -310,6 +310,43 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Draws the `src` part of `img` scaled into `dst` (nearest neighbour), multiplied by `tint`.
+    pub fn draw_image(&mut self, img: &Image, src: Rect, dst: Rect, tint: Color) {
+        let area = dst.intersect(&self.clip);
+        if area.is_empty() || src.is_empty() || img.width <= 0 || img.height <= 0 {
+            return;
+        }
+        let plain = tint == Color::WHITE;
+        if plain && src.w == dst.w && src.h == dst.h {
+            for py in area.y..area.bottom() {
+                let (sy, base) = (src.y + py - dst.y, (py * self.width) as usize);
+                if sy < 0 || sy >= img.height {
+                    continue;
+                }
+                for px in area.x..area.right() {
+                    let sx = src.x + px - dst.x;
+                    if (0..img.width).contains(&sx) {
+                        self.put(base + px as usize, img.at(sx, sy), 255);
+                    }
+                }
+            }
+            return;
+        }
+        let mul = |c: u32, s: u32, t: u8| (((c >> s) & 0xFF) * t as u32 / 255) << s;
+        for py in area.y..area.bottom() {
+            let sy = (src.y + ((py - dst.y) as i64 * src.h as i64 / dst.h as i64) as i32).clamp(0, img.height - 1);
+            let base = (py * self.width) as usize;
+            for px in area.x..area.right() {
+                let sx = (src.x + ((px - dst.x) as i64 * src.w as i64 / dst.w as i64) as i32).clamp(0, img.width - 1);
+                let mut c = img.at(sx, sy);
+                if !plain {
+                    c = mul(c, 24, tint.a()) | mul(c, 16, tint.r()) | mul(c, 8, tint.g()) | mul(c, 0, tint.b());
+                }
+                self.put(base + px as usize, c, 255);
+            }
+        }
+    }
+
     pub fn blit_region(&mut self, img: &Image, region: Rect) {
         let area = region.intersect(&self.clip).intersect(&Rect::new(0, 0, img.width, img.height));
         if self.alpha == 255 {

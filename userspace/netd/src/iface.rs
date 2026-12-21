@@ -10,7 +10,9 @@ use smoltcp::iface::{Config, Interface, PollResult, SocketHandle, SocketSet};
 use smoltcp::phy::ChecksumCapabilities;
 use smoltcp::socket::{dhcpv4, icmp};
 use smoltcp::time::Instant;
-use smoltcp::wire::{EthernetAddress, HardwareAddress, Icmpv4Packet, Icmpv4Repr, IpAddress, IpCidr};
+use smoltcp::wire::{
+    ArpOperation, ArpPacket, ArpRepr, EthernetAddress, EthernetFrame, EthernetProtocol, EthernetRepr, HardwareAddress, Icmpv4Packet, Icmpv4Repr, IpAddress, IpCidr,
+};
 
 use crate::device::NicDevice;
 use crate::nic::{Driver, Loopback, mac_text};
@@ -18,6 +20,9 @@ use crate::nic::{Driver, Loopback, mac_text};
 const RESOLV_CONF: &str = "/etc/resolv.conf";
 const PING_IDENT: u16 = 0x4B58;
 const PING_TIMEOUT_MS: u64 = 1000;
+/// smoltcp forgets a neighbour after 60 s and asks for at most one address
+/// per second, so the gateway and DNS server are asked for ahead of time.
+const ARP_REFRESH_MS: u64 = 30_000;
 
 pub fn now() -> Instant {
     Instant::from_millis(time::now_ms() as i64)
@@ -42,6 +47,7 @@ pub struct Iface {
     /// Set when the link went down; the owner clears it.
     pub lost_link: bool,
     ping_seq: u16,
+    next_arp: u64,
 }
 
 impl Iface {
@@ -53,7 +59,7 @@ impl Iface {
         let net = Interface::new(config, &mut dev, now());
         let mut sockets = SocketSet::new(Vec::new());
         let dhcp = Some(sockets.add(dhcpv4::Socket::new()));
-        Iface { name, model, driver_name, mac, dev, net, sockets, dhcp, loopback: false, interrupts: false, gateway: None, dns: None, resolv_written: false, was_up: false, lost_link: false, ping_seq: 0 }
+        Iface { name, model, driver_name, mac, dev, net, sockets, dhcp, loopback: false, interrupts: false, gateway: None, dns: None, resolv_written: false, was_up: false, lost_link: false, ping_seq: 0, next_arp: 0 }
     }
 
     pub fn loopback() -> Iface {
@@ -75,6 +81,11 @@ impl Iface {
 
     pub fn configured(&self) -> bool {
         self.ip().is_some()
+    }
+
+    /// The address is on this interface's network or is its DNS server.
+    pub fn reaches(&self, ip: Ipv4Addr) -> bool {
+        self.configured() && (self.dns == Some(ip) || self.net.ip_addrs().iter().any(|c| c.contains_addr(&IpAddress::Ipv4(ip))))
     }
 
     pub fn link_text(&self) -> String {
@@ -104,6 +115,7 @@ impl Iface {
         }
         let changed = self.net.poll(now(), &mut self.dev, &mut self.sockets) == PollResult::SocketStateChanged;
         self.write_resolv();
+        self.refresh_neighbors();
         let Some(dhcp) = self.dhcp else { return changed };
         let event = self.sockets.get_mut::<dhcpv4::Socket>(dhcp).poll();
         match event {
@@ -144,9 +156,26 @@ impl Iface {
         }
         self.gateway = router;
         self.dns = dns;
+        self.next_arp = 0;
         rt::println!("[netd] {}: {} brama {} DNS {}", self.name, address, opt_ip(router), opt_ip(dns));
         self.resolv_written = false;
         self.write_resolv();
+    }
+
+    fn refresh_neighbors(&mut self) {
+        let Some(ip) = self.ip() else { return };
+        let now = time::now_ms();
+        if self.loopback || now < self.next_arp {
+            return;
+        }
+        self.next_arp = now + ARP_REFRESH_MS;
+        let on_link = |a: &Ipv4Addr| self.net.ip_addrs().iter().any(|c| c.contains_addr(&IpAddress::Ipv4(*a)));
+        let mut targets: Vec<Ipv4Addr> = [self.gateway, self.dns].into_iter().flatten().filter(on_link).collect();
+        targets.dedup();
+        for target in targets {
+            let frame = arp_request(self.mac, ip, target);
+            self.dev.nic.send(&frame);
+        }
     }
 
     /// Another interface lost its DNS server: offer ours again.
@@ -191,7 +220,8 @@ impl Iface {
 
     pub fn summary(&self) -> String {
         let ip = self.ip().map_or_else(|| String::from("brak IP"), |ip| format!("{ip}"));
-        format!("{}  {}  {}  {}  {}  {}", self.name, self.driver_name, self.model, mac_text(&self.mac), self.link_text(), ip)
+        let prefix = self.net.ip_addrs().first().map_or(0, IpCidr::prefix_len);
+        format!("{}  {}  {}  {}  {}  {}  {}", self.name, self.driver_name, self.model, mac_text(&self.mac), self.link_text(), ip, prefix)
     }
 
     pub fn routes(&self) -> String {
@@ -274,4 +304,20 @@ impl Iface {
 
 fn opt_ip(ip: Option<Ipv4Addr>) -> String {
     ip.map_or_else(|| String::from("-"), |ip| format!("{ip}"))
+}
+
+fn arp_request(mac: [u8; 6], ip: Ipv4Addr, target: Ipv4Addr) -> Vec<u8> {
+    let arp = ArpRepr::EthernetIpv4 {
+        operation: ArpOperation::Request,
+        source_hardware_addr: EthernetAddress(mac),
+        source_protocol_addr: ip,
+        target_hardware_addr: EthernetAddress([0; 6]),
+        target_protocol_addr: target,
+    };
+    let eth = EthernetRepr { src_addr: EthernetAddress(mac), dst_addr: EthernetAddress::BROADCAST, ethertype: EthernetProtocol::Arp };
+    let mut frame = vec![0; eth.buffer_len() + arp.buffer_len()];
+    let mut packet = EthernetFrame::new_unchecked(&mut frame[..]);
+    eth.emit(&mut packet);
+    arp.emit(&mut ArpPacket::new_unchecked(packet.payload_mut()));
+    frame
 }

@@ -12,8 +12,14 @@ build_library() {
 	for src in "$LIBKOSIX"/src/*.c; do
 		$TARGET-gcc $CFLAGS_COMMON -c "$src" -o "$out/$(basename "$src" .c).o"
 	done
-	$TARGET-g++ $CXXFLAGS_COMMON -c "$LIBKOSIX/src/cxxrt.cpp" -o "$out/cxxrt.o"
 	ar rcs "$out/libkosix.a" "$out"/*.o
+	# shared copy for languages that call C through an FFI (Java FFM)
+	mkdir -p "$out/pic"
+	for src in "$LIBKOSIX"/src/*.c; do
+		$TARGET-dynamic-gcc $CFLAGS_COMMON -fPIC -c "$src" -o "$out/pic/$(basename "$src" .c).o"
+	done
+	$TARGET-dynamic-gcc -shared "$out"/pic/*.o -o "$out/libkosix.so"
+	install -Dm755 "$out/libkosix.so" "$STAGE/usr/lib/libkosix.so"
 	for dest in "$SYSROOT" "$STAGE"; do
 		install -Dm644 "$out/libkosix.a" "$dest/usr/lib/libkosix.a"
 		mkdir -p "$dest/usr/include/kosix"
@@ -28,7 +34,7 @@ build_cxx_program() {
 	for src in "$dir"/*.cpp; do
 		$TARGET-g++ $CXXFLAGS_COMMON -c "$src" -o "$out/$(basename "$src" .cpp).o"
 	done
-	$TARGET-g++ -nostdlib++ "$out"/*.o -o "$out/$name" -lkosix -lm
+	$TARGET-g++ "$out"/*.o -o "$out/$name" -lkosix -lm
 	install -Dm755 "$out/$name" "$STAGE/usr/bin/$name"
 }
 
@@ -37,6 +43,15 @@ build_c_test() {
 	mkdir -p "$out"
 	$TARGET-gcc -O2 -Wall -Wextra "$TESTS/$name.c" -o "$out/test-$name" -lpthread
 	install -Dm755 "$out/test-$name" "$STAGE/usr/bin/test-$name"
+}
+
+build_cxx_test() {
+	local out=$WORK/tests
+	mkdir -p "$out"
+	$TARGET-g++ -O2 -Wall -Wextra -std=c++20 "$TESTS/cxx.cpp" -o "$out/test-cxx" -pthread
+	$TARGET-dynamic-g++ -O2 -Wall -Wextra -std=c++20 "$TESTS/cxx.cpp" -o "$out/test-cxx-dynamic" -pthread
+	install -Dm755 "$out/test-cxx" "$STAGE/usr/bin/test-cxx"
+	install -Dm755 "$out/test-cxx-dynamic" "$STAGE/usr/bin/test-cxx-dynamic"
 }
 
 build_dynamic_test() {
@@ -58,5 +73,7 @@ build() {
 	build_c_test fork
 	build_c_test signals
 	build_c_test net
+	build_c_test cputime
 	build_dynamic_test
+	build_cxx_test
 }

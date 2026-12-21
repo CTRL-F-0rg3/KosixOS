@@ -50,9 +50,11 @@ pub enum Icon {
     VolumeMute,
     VolumeLow,
     Ethernet,
+    Refresh,
+    Calculator,
 }
 
-pub const ALL: [Icon; 42] = [
+pub const ALL: [Icon; 44] = [
     Icon::Terminal,
     Icon::Folder,
     Icon::Settings,
@@ -95,13 +97,15 @@ pub const ALL: [Icon; 42] = [
     Icon::VolumeMute,
     Icon::VolumeLow,
     Icon::Ethernet,
+    Icon::Refresh,
+    Icon::Calculator,
 ];
 
-const NAMES: [&str; 42] = [
+const NAMES: [&str; 44] = [
     "terminal", "folder", "settings", "power", "apps", "search", "close", "minimize", "maximize", "plus", "wifi", "volume", "battery", "clock",
     "home", "image", "music", "code", "info", "check", "chevron-left", "chevron-right", "chevron-up", "chevron-down", "bell", "lock", "globe",
     "text", "monitor", "window", "trash", "game", "play", "pause", "previous", "next", "bluetooth", "usb",
-    "file", "volume-mute", "volume-low", "ethernet",
+    "file", "volume-mute", "volume-low", "ethernet", "refresh", "calculator",
 ];
 
 impl Icon {
@@ -238,6 +242,17 @@ pub fn path(icon: Icon) -> Path {
             .append(line(8.0, 16.0, 13.0, 16.0, 1.6)),
         Icon::Monitor => frame(2.0, 3.0, 20.0, 14.0, W).append(rect(11.0, 17.0, 2.0, 3.0)).append(rect(7.0, 19.5, 10.0, 2.0)),
         Icon::Window => frame(2.0, 4.0, 20.0, 16.0, W).append(rect(2.0, 4.0, 20.0, 5.0)),
+        Icon::Calculator => frame(4.0, 2.0, 16.0, 20.0, W)
+            .append(rect(7.0, 5.0, 10.0, 3.5))
+            .append(rect(7.0, 11.0, 2.4, 2.2))
+            .append(rect(11.0, 11.0, 2.4, 2.2))
+            .append(rect(15.0, 11.0, 2.4, 2.2))
+            .append(rect(7.0, 14.3, 2.4, 2.2))
+            .append(rect(11.0, 14.3, 2.4, 2.2))
+            .append(rect(15.0, 14.3, 2.4, 2.2))
+            .append(rect(7.0, 17.6, 2.4, 2.2))
+            .append(rect(11.0, 17.6, 2.4, 2.2))
+            .append(rect(15.0, 17.6, 2.4, 2.2)),
         Icon::Trash => rect(3.5, 5.0, 17.0, 2.0)
             .append(rect(9.0, 2.5, 6.0, 2.5))
             .append(Path::polygon(&[(5.5, 8.5), (18.5, 8.5), (17.0, 21.5), (7.0, 21.5)]))
@@ -272,6 +287,11 @@ pub fn path(icon: Icon) -> Path {
             .append(Path::polygon(&[(7.0, 4.0), (7.0, 20.0), (17.0, 20.0), (17.0, 9.0), (12.0, 9.0), (12.0, 4.0)])),
         Icon::VolumeMute => speaker().append(line(15.0, 9.0, 21.0, 15.0, W)).append(line(21.0, 9.0, 15.0, 15.0, W)),
         Icon::VolumeLow => speaker().append(arc(12.0, 12.0, 4.5, W, -50.0, 50.0)),
+        Icon::Refresh => {
+            let arc: Vec<(f32, f32)> = (0..=14).map(|i| point(12.0, 12.0, 7.5, 70.0 + i as f32 * 20.0)).collect();
+            let (x, y) = point(12.0, 12.0, 7.5, 70.0);
+            polyline(&arc, W).append(Path::polygon(&[(x - 4.5, y - 2.5), (x + 2.5, y - 4.5), (x + 0.5, y + 2.5)]))
+        }
         Icon::Ethernet => rect(9.0, 2.0, 6.0, 5.0)
             .append(rect(11.0, 7.0, 2.0, 4.0))
             .append(rect(4.0, 11.0, 16.0, 2.0))

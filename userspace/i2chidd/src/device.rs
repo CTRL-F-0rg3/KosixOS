@@ -92,6 +92,9 @@ pub enum Mode {
 pub enum Driver {
     Touchpad(Touchpad),
     Mouse(Mouse),
+    /// Touch mode could not be confirmed: decode whichever reports arrive,
+    /// multi-touch ones still get gestures.
+    Both(Touchpad, Mouse),
     Ignored(String),
 }
 
@@ -207,6 +210,7 @@ impl Device {
             (Some(t), _, Mode::Touch) => Driver::Touchpad(t),
             (Some(t), None, Mode::Auto) => Driver::Touchpad(t),
             (Some(t), Some(_), Mode::Auto) if self.touch_mode_ok == Some(true) => Driver::Touchpad(t),
+            (Some(t), Some(m), Mode::Auto) if t.report_id() != m.report_id() => Driver::Both(t, m),
             (_, Some(m), _) => Driver::Mouse(m),
             (Some(_), None, Mode::Mouse) => Driver::Ignored("tryb myszy wymuszony, a urządzenie nie ma kolekcji Mouse".into()),
             (None, None, _) => {
@@ -289,6 +293,10 @@ impl Device {
         match &mut self.driver {
             Driver::Touchpad(t) => t.report(report),
             Driver::Mouse(m) => m.report(report),
+            Driver::Both(t, m) => {
+                t.report(report);
+                m.report(report);
+            }
             Driver::Ignored(_) => {}
         }
     }
@@ -297,6 +305,7 @@ impl Device {
         match &self.driver {
             Driver::Touchpad(t) => t.describe(),
             Driver::Mouse(m) => m.describe(),
+            Driver::Both(t, m) => alloc::format!("{}; {}", t.describe(), m.describe()),
             Driver::Ignored(why) => alloc::format!("pominięte: {why}"),
         }
     }

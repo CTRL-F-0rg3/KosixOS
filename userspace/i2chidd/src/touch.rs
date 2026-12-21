@@ -1,15 +1,15 @@
 //! Turns HID reports into pointer events.
 //!
 //! Precision touchpads (Windows PTP: digitizer "Touch Pad" collection with
-//! per-finger contacts) are driven in multi-touch mode with our own
-//! gestures: one finger moves, two fingers scroll, taps click (1 = left,
-//! 2 = right, 3 = middle), clicking the pad with two fingers is a right
-//! click. Anything else that has a mouse collection is read as a mouse.
+//! per-finger contacts) are driven in multi-touch mode, the gestures come
+//! from the shared `gesture` crate. Anything else that has a mouse
+//! collection is read as a mouse.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
+use gesture::Gestures;
 use rt::dev::{INPUT_BTN, INPUT_REL};
 use rt::time;
 
@@ -19,13 +19,6 @@ use crate::trace;
 const AXIS_X: u16 = 0;
 const AXIS_Y: u16 = 1;
 const AXIS_WHEEL: u16 = 2;
-const BTN_LEFT: u16 = 0;
-const BTN_RIGHT: u16 = 1;
-const BTN_MIDDLE: u16 = 2;
-
-/// Pointer travel for a swipe across the whole pad, in pixels.
-const PAD_WIDTH_PX: i64 = 1100;
-const TAP_MS: u64 = 180;
 
 pub struct Mouse {
     id: u8,
@@ -52,6 +45,10 @@ impl Mouse {
             .collect();
         let wheel = desc.find(Kind::Input, a, PAGE_DESKTOP, USAGE_WHEEL).cloned();
         Some(Mouse { id: x.report_id, buttons, x, y, wheel, pressed: 0 })
+    }
+
+    pub fn report_id(&self) -> u8 {
+        self.id
     }
 
     pub fn describe(&self) -> String {
@@ -112,21 +109,9 @@ pub struct Touchpad {
     fingers: Vec<FingerFields>,
     count: Option<Field>,
     button: Option<Field>,
-    x_range: i64,
-    y_range: i64,
     contacts: Vec<Contact>,
     expected: usize,
-    // gesture state
-    track: Option<(i32, i32, i32)>, // contact id, last x, last y
-    scroll_last: Option<i32>,
-    acc_x: i64,
-    acc_y: i64,
-    acc_scroll: i64,
-    touch_start: u64,
-    touch_max: usize,
-    touch_moved: i64,
-    clicked: bool,
-    button_down: Option<u16>,
+    gestures: Gestures,
 }
 
 impl Touchpad {
@@ -158,21 +143,14 @@ impl Touchpad {
             fingers,
             count,
             button,
-            x_range,
-            y_range,
             contacts: Vec::new(),
             expected: 0,
-            track: None,
-            scroll_last: None,
-            acc_x: 0,
-            acc_y: 0,
-            acc_scroll: 0,
-            touch_start: 0,
-            touch_max: 0,
-            touch_moved: 0,
-            clicked: false,
-            button_down: None,
+            gestures: Gestures::new(x_range, y_range),
         })
+    }
+
+    pub fn report_id(&self) -> u8 {
+        self.id
     }
 
     pub fn report(&mut self, r: &[u8]) {
@@ -240,99 +218,8 @@ impl Touchpad {
         )
     }
 
-    fn scale(&self, d: i64) -> i64 {
-        // fixed point (x256) pixels, with a little acceleration
-        let px = d * PAD_WIDTH_PX * 256 / self.x_range;
-        if px.abs() > 12 * 256 { px * 3 / 2 } else { px }
-    }
-
     fn frame(&mut self, button: bool) {
-        let now = time::now_ms();
-        let n = self.contacts.len();
-
-        // touch session bookkeeping for taps
-        if n > 0 && self.touch_max == 0 {
-            self.touch_start = now;
-            self.touch_moved = 0;
-            self.clicked = false;
-        }
-        self.touch_max = self.touch_max.max(n);
-
-        // physical click of a clickpad
-        if button && self.button_down.is_none() {
-            let b = if n >= 3 { BTN_MIDDLE } else if n == 2 { BTN_RIGHT } else { BTN_LEFT };
-            trace::input(INPUT_BTN, b, 1);
-            self.button_down = Some(b);
-            self.clicked = true;
-        } else if !button {
-            if let Some(b) = self.button_down.take() {
-                trace::input(INPUT_BTN, b, 0);
-            }
-        }
-
-        match n {
-            1 => {
-                let c = self.contacts[0];
-                self.scroll_last = None;
-                if let Some((id, lx, ly)) = self.track {
-                    if id == c.id {
-                        let (dx, dy) = ((c.x - lx) as i64, (c.y - ly) as i64);
-                        self.touch_moved += dx.abs() + dy.abs();
-                        self.acc_x += self.scale(dx);
-                        self.acc_y += self.scale(dy);
-                        let (ox, oy) = (self.acc_x / 256, self.acc_y / 256);
-                        self.acc_x -= ox * 256;
-                        self.acc_y -= oy * 256;
-                        if ox != 0 {
-                            trace::input(INPUT_REL, AXIS_X, ox as i32);
-                        }
-                        if oy != 0 {
-                            trace::input(INPUT_REL, AXIS_Y, oy as i32);
-                        }
-                    }
-                }
-                self.track = Some((c.id, c.x, c.y));
-            }
-            2 => {
-                self.track = None;
-                let y = (self.contacts[0].y + self.contacts[1].y) / 2;
-                if let Some(last) = self.scroll_last {
-                    let dy = (y - last) as i64;
-                    self.touch_moved += dy.abs();
-                    self.acc_scroll += dy;
-                    let step = (self.y_range / 30).max(1);
-                    let ticks = self.acc_scroll / step;
-                    if ticks != 0 {
-                        self.acc_scroll -= ticks * step;
-                        // content follows the fingers
-                        trace::input(INPUT_REL, AXIS_WHEEL, ticks as i32);
-                    }
-                }
-                self.scroll_last = Some(y);
-            }
-            0 => {
-                self.track = None;
-                self.scroll_last = None;
-                self.acc_scroll = 0;
-                if self.touch_max > 0 {
-                    let short = now.saturating_sub(self.touch_start) <= TAP_MS;
-                    let still = self.touch_moved * 40 < self.x_range;
-                    if short && still && !self.clicked {
-                        let b = match self.touch_max {
-                            1 => BTN_LEFT,
-                            2 => BTN_RIGHT,
-                            _ => BTN_MIDDLE,
-                        };
-                        trace::input(INPUT_BTN, b, 1);
-                        trace::input(INPUT_BTN, b, 0);
-                    }
-                    self.touch_max = 0;
-                }
-            }
-            _ => {
-                self.track = None;
-                self.scroll_last = None;
-            }
-        }
+        let fingers: Vec<gesture::Contact> = self.contacts.iter().map(|c| gesture::Contact { id: c.id, x: c.x, y: c.y }).collect();
+        self.gestures.frame(&fingers, button, time::now_ms(), &mut trace::input);
     }
 }

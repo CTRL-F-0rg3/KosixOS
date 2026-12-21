@@ -34,6 +34,15 @@ pub const INPUT_REL: u8 = 2;
 pub const INPUT_ABS: u8 = 3;
 pub const INPUT_BTN: u8 = 4;
 pub const INPUT_VT: u8 = 5;
+/// A touchpad gesture: code is one of GESTURE_*, value the finger count.
+pub const INPUT_GESTURE: u8 = 6;
+
+pub const AXIS_HWHEEL: u16 = 3;
+
+pub const GESTURE_SWIPE_LEFT: u16 = 0;
+pub const GESTURE_SWIPE_RIGHT: u16 = 1;
+pub const GESTURE_SWIPE_UP: u16 = 2;
+pub const GESTURE_SWIPE_DOWN: u16 = 3;
 
 pub const VT_FIRST: usize = 1;
 pub const VT_GRAPHICS: usize = 7;

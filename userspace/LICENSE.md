@@ -47,7 +47,7 @@ the bundled applications.
 | Component | Path |
 |---|---|
 | Services | `fsd/`, `sysd/`, `netd/`, `piped/`, `authd/`, `ttyd/` |
-| Drivers | `ps2d/`, `seriald/`, `i2chidd/`, `displayd/`, `vgpu/`, `intel-gpu/`, `amd-gpu/`, `alsa/` |
+| Drivers | `ps2d/`, `seriald/`, `i2chidd/`, `displayd/`, `vgpu/`, `intel/gfx/`, `intel/gen7/`, `intel/gen9/`, `intel/gen12/`, `intel/arc/`, `amd-gpu/`, `alsa/` |
 | Compositor | `loom/` |
 | Login and accounts | `greeter/`, `accounts/` |
 | Shell and terminal | `kosh/`, `kterm/` |

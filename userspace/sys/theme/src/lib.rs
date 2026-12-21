@@ -1,3 +1,6 @@
+//! The system theme (`theme.conf`: colours, accent, radii, glass) and the
+//! window rules (`windows.conf`) shared by the desktop and applications.
+
 #![no_std]
 
 extern crate alloc;

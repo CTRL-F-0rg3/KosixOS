@@ -21,7 +21,7 @@ struct Display {
     info: FbInfo,
     fb: usize,
     clients: BTreeMap<u64, Client>,
-    /// GPU driver offering accelerated present (intel-gpu on Gen12)
+    /// GPU driver offering accelerated present (intel-gen7 / intel-gen12)
     accel: Option<Endpoint>,
     accel_checked_ms: u64,
     /// set for good once the GPU path misbehaved

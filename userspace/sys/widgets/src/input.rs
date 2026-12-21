@@ -30,12 +30,12 @@ impl Input {
                 self.double = double;
                 self.button = button;
             }
-            Pointer::Up { x, y } => {
+            Pointer::Up { x, y, .. } => {
                 (self.x, self.y) = (x, y);
                 self.down = false;
                 self.released = true;
             }
-            Pointer::Scroll { x, y, dy } => {
+            Pointer::Scroll { x, y, dy, .. } => {
                 (self.x, self.y, self.inside) = (x, y, true);
                 self.scroll += dy;
             }
@@ -46,6 +46,7 @@ impl Input {
                     self.released = true;
                 }
             }
+            Pointer::Relative { .. } => {}
         }
     }
 
