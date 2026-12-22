@@ -1,7 +1,0 @@
-[package]
-name = "xore_link"
-description = "Tworzenie plików wykonywalnych: linker systemowy, .elf bez systemu, obraz .bin"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]

@@ -640,6 +640,7 @@ pub const SOL_UDP: i32 = 17;
     target_os = "dragonfly",
     target_os = "freebsd",
     target_os = "fuchsia",
+    target_os = "kosix",
     target_os = "linux",
     target_os = "netbsd",
     target_os = "openbsd",

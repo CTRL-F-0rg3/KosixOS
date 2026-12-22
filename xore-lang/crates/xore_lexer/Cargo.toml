@@ -1,9 +1,0 @@
-[package]
-name = "xore_lexer"
-description = "Lekser: tekst .xro/.xore/.xrh -> tokeny"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-xore_span.workspace = true
-xore_diagnostics.workspace = true

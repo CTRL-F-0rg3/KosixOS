@@ -1,1 +1,0 @@
-public fn radius() -> f64 = 1.0;

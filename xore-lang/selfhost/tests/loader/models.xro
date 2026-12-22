@@ -1,2 +1,0 @@
-use crate::utils::math;
-public struct User { age : i32 }

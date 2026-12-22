@@ -1,0 +1,98 @@
+// kosix::sys — wywołania systemowe. Numery są te same co w userspace/rt/src/sys.rs.
+// Rejestry jak w jądrze: numer w rax, argumenty w rdi, rsi, rdx, r10, r8; wynik w rax
+// (ujemny to błąd).
+
+public const EXIT : usize = 0;
+public const YIELD : usize = 1;
+public const DEBUG_WRITE : usize = 2;
+public const GETPID : usize = 3;
+public const SLEEP_NS : usize = 5;
+public const TIME_NS : usize = 6;
+public const VM_MAP : usize = 7;
+public const VM_UNMAP : usize = 8;
+public const CLOCK_REALTIME : usize = 38;
+public const SYSINFO : usize = 39;
+public const OPEN : usize = 48;
+public const READ : usize = 49;
+public const WRITE : usize = 50;
+public const CLOSE : usize = 52;
+public const GETPPID : usize = 89;
+
+public fn call0(number : usize) -> isize {
+    let mut result : isize = number as isize;
+    fasm {
+        mov rax, {result}
+        syscall
+        mov {result}, rax
+    }
+    result
+}
+
+public fn call1(number : usize, a0 : usize) -> isize {
+    let mut result : isize = number as isize;
+    fasm {
+        mov rax, {result}
+        mov rdi, {a0}
+        syscall
+        mov {result}, rax
+    }
+    result
+}
+
+public fn call2(number : usize, a0 : usize, a1 : usize) -> isize {
+    let mut result : isize = number as isize;
+    fasm {
+        mov rax, {result}
+        mov rdi, {a0}
+        mov rsi, {a1}
+        syscall
+        mov {result}, rax
+    }
+    result
+}
+
+public fn call3(number : usize, a0 : usize, a1 : usize, a2 : usize) -> isize {
+    let mut result : isize = number as isize;
+    fasm {
+        mov rax, {result}
+        mov rdi, {a0}
+        mov rsi, {a1}
+        mov rdx, {a2}
+        syscall
+        mov {result}, rax
+    }
+    result
+}
+
+public fn call4(number : usize, a0 : usize, a1 : usize, a2 : usize, a3 : usize) -> isize {
+    let mut result : isize = number as isize;
+    fasm {
+        mov rax, {result}
+        mov rdi, {a0}
+        mov rsi, {a1}
+        mov rdx, {a2}
+        mov r10, {a3}
+        syscall
+        mov {result}, rax
+    }
+    result
+}
+
+public fn call5(number : usize, a0 : usize, a1 : usize, a2 : usize, a3 : usize, a4 : usize) -> isize {
+    let mut result : isize = number as isize;
+    fasm {
+        mov rax, {result}
+        mov rdi, {a0}
+        mov rsi, {a1}
+        mov rdx, {a2}
+        mov r10, {a3}
+        mov r8, {a4}
+        syscall
+        mov {result}, rax
+    }
+    result
+}
+
+public fn exit(code : i32) -> unit {
+    call1(EXIT, code as usize);
+}

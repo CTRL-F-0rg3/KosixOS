@@ -1,0 +1,39 @@
+// kosix::mem — pamięć prosto od jądra, w stronach po 4 KiB.
+
+use import kosix::sys;
+
+public const PAGE : usize = 4096;
+const READ_WRITE : usize = 3;
+
+// Adres nowego, wyzerowanego obszaru; 0, gdy jądro odmówiło.
+public fn map(length : usize) -> usize {
+    let result : isize = sys::call3(sys::VM_MAP, 0, round_up(length), READ_WRITE);
+    if result <= 0 { 0 } else { result as usize }
+}
+
+public fn unmap(address : usize, length : usize) -> unit {
+    sys::call2(sys::VM_UNMAP, address, round_up(length));
+}
+
+public pure fn round_up(length : usize) -> usize = (length + PAGE - 1) / PAGE * PAGE;
+
+public fn read_u64(address : usize) -> u64 {
+    unsafe {
+        let p : *u64 = address as *u64;
+        p[0]
+    }
+}
+
+public fn read_byte(address : usize) -> u8 {
+    unsafe {
+        let p : *u8 = address as *u8;
+        p[0]
+    }
+}
+
+public fn write_byte(address : usize, value : u8) -> unit {
+    unsafe {
+        let p : *u8 = address as *u8;
+        p[0] = value;
+    }
+}

@@ -1,3 +1,0 @@
-fn main(args : str) -> f64 {
-    1.0
-}

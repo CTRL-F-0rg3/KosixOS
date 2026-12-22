@@ -1,1 +1,0 @@
-fn puts(text : str) -> i32;

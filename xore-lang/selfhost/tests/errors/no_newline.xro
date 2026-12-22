@@ -1,4 +1,0 @@
-// Plik bez znaku nowej linii na końcu: ostatni operator kończy tekst.
-fn main() -> unit {
-    let x : i32 = 1 << 2;
-}

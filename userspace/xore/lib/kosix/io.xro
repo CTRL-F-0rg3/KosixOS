@@ -1,0 +1,117 @@
+// kosix::io — wypisywanie przez `write` jądra, z buforem w pamięci od `kosix::mem`.
+
+use import kosix::sys;
+use import kosix::mem;
+
+extern fn xore_kosix_address(text : str) -> usize;
+
+public const STDIN : usize = 0;
+public const STDOUT : usize = 1;
+public const STDERR : usize = 2;
+
+const BUFFER : usize = 4096;
+const DIGITS : str = "0123456789";
+
+// Kawałek pamięci: adres i długość (np. argument programu).
+public struct Bytes {
+    public address : usize,
+    public length  : usize,
+}
+
+impl Bytes {
+    public fn at(self, index : usize) -> u8 = mem::read_byte(self.address + index);
+
+    public fn equals(self, text : str) -> bool {
+        if self.length != text.len() {
+            return false;
+        }
+        for index in 0..self.length {
+            if self.at(index) != text[index] {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+public fn address_of(text : str) -> usize = xore_kosix_address(text);
+
+public fn write(fd : usize, address : usize, length : usize) -> isize = sys::call3(sys::WRITE, fd, address, length);
+
+public fn write_str(fd : usize, text : str) -> unit {
+    write(fd, address_of(text), text.len());
+}
+
+public struct Writer {
+    fd      : usize,
+    address : usize,
+    used    : usize,
+}
+
+public fn writer(fd : usize) -> Writer = Writer { fd, address: mem::map(BUFFER), used: 0 };
+
+impl Writer {
+    public fn byte(mut self, value : u8) -> unit {
+        if self.address == 0 {
+            return;
+        }
+        if self.used == BUFFER {
+            self.flush();
+        }
+        mem::write_byte(self.address + self.used, value);
+        self.used += 1;
+    }
+
+    public fn text(mut self, text : str) -> unit {
+        for index in 0..text.len() {
+            self.byte(text[index]);
+        }
+    }
+
+    public fn bytes(mut self, bytes : Bytes) -> unit {
+        for index in 0..bytes.length {
+            self.byte(bytes.at(index));
+        }
+    }
+
+    public fn line(mut self, text : str) -> unit {
+        self.text(text);
+        self.byte('\n' as u8);
+    }
+
+    public fn unsigned(mut self, value : u64) -> unit {
+        if value >= 10 {
+            self.unsigned(value / 10);
+        }
+        self.byte(DIGITS[(value % 10) as usize]);
+    }
+
+    public fn signed(mut self, value : i64) -> unit {
+        if value < 0 {
+            self.byte('-' as u8);
+            self.unsigned((0 - (value + 1)) as u64 + 1);
+        } else {
+            self.unsigned(value as u64);
+        }
+    }
+
+    public fn flush(mut self) -> unit {
+        let mut done : usize = 0;
+        while done < self.used {
+            let written : isize = write(self.fd, self.address + done, self.used - done);
+            if written <= 0 {
+                break;
+            }
+            done += written as usize;
+        }
+        self.used = 0;
+    }
+
+    public fn close(mut self) -> unit {
+        self.flush();
+        if self.address != 0 {
+            mem::unmap(self.address, BUFFER);
+            self.address = 0;
+        }
+    }
+}

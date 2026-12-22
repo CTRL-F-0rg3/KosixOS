@@ -1,0 +1,27 @@
+// test-xore — program xore z `std` (przez bibliotekę C KosixOS): argumenty, listy,
+// napisy, liczby zmiennoprzecinkowe, pliki i błędy z `main`.
+
+use import core::math;
+use import std::env;
+use import std::fs;
+
+fn check(name : str, ok : bool) -> unit ! str {
+    if not ok {
+        fail f"{name}: FAIL";
+    }
+    print(f"{name}: ok");
+}
+
+fn main() -> unit ! str {
+    let mut squares : [i64] = [];
+    for i in 0..10 as i64 {
+        squares.push(i * i);
+    }
+    check("lists", squares.len() == 10 and squares[9] == 81)?;
+    check("strings", f"{squares[3]}-{env::arg_count()}".len() >= 3)?;
+    check("floats", math::abs(math::sqrt(2.0) * math::sqrt(2.0) - 2.0) < 0.000001)?;
+    check("args", env::arg(0).len() > 0)?;
+    check("env", match env::var("PATH") { some(_) => true, none => false })?;
+    check("files", fs::is_file("/etc/kosix-version"))?;
+    print("test-xore: all ok");
+}

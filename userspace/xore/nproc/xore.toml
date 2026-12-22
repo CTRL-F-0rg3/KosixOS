@@ -1,0 +1,9 @@
+[package]
+name = "nproc"
+version = "0.1.0"
+main = "main.xore"
+
+[build]
+emit = ["elf"]
+opt-level = 2
+target = "x86_64-unknown-kosix"

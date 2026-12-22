@@ -134,7 +134,7 @@ ports-base: ports-toolchain
 # Lists optional ports missing from build/root (they are not part of the git tree).
 ports-check:
     @missing=""; \
-    for f in lib/ld-musl-x86_64.so.1:musl usr/bin/nvim:nvim usr/bin/vim:vim usr/bin/tcc:tinycc usr/bin/sysgallery:sys usr/bin/rustc:rust usr/bin/cargo:rust usr/bin/java:java usr/bin/vlc:"ffmpeg vlc-kosix"; do \
+    for f in lib/ld-musl-x86_64.so.1:musl usr/bin/nvim:nvim usr/bin/vim:vim usr/bin/tcc:tinycc usr/bin/sysgallery:sys usr/bin/rustc:rust usr/bin/cargo:rust usr/bin/java:java usr/bin/rustpython:rustpython usr/bin/vlc:"ffmpeg vlc-kosix"; do \
         [ -e "{{build_dir}}/root/${f%%:*}" ] || missing="$missing ${f##*:}"; \
     done; \
     if [ -n "$missing" ]; then \
@@ -159,18 +159,44 @@ minecraft-gra wersja="najnowsza":
     bash ports/build.sh java
     java -Duser.home={{build_dir}}/root/home/kosix -cp {{build_dir}}/root/usr/share/java/minecraft.jar Minecraft pobierz {{wersja}}
 
+# Rust toolchain "kosix" (rustup): std and libc patched for target_os = "kosix" (ports/rust-kosix).
+# Rebuilt when the port or the target spec changes; cargo does not track std sources, so the
+# std workspace's target directory is cleared then.
+rust-kosix:
+    @stamp=build/rust-kosix/.built; \
+    if ! rustup toolchain list | grep -q '^kosix' || [ ! -f $stamp ] || [ -n "$(find ports/rust-kosix userspace/std/x86_64-unknown-kosix.json -newer $stamp)" ]; then \
+        bash ports/build.sh rust-kosix && touch $stamp && rm -rf userspace/std/target/x86_64-unknown-kosix; \
+    fi
+
 # Rust programs using std (target x86_64-unknown-kosix): egui apps, hello-std.
-std: ports-toolchain
-    rustup component list --installed | grep -q '^rust-src' || rustup component add rust-src
+std: ports-toolchain rust-kosix
     cd userspace/std && RUSTC_BOOTSTRAP=1 cargo build --release
     mkdir -p {{build_dir}}/root/usr/bin
-    for b in hello-std egui-demo; do cp userspace/std/target/x86_64-unknown-kosix/release/$b {{build_dir}}/root/usr/bin/; done
+    for b in hello-std egui-demo cube-app-meneger; do cp userspace/std/target/x86_64-unknown-kosix/release/$b {{build_dir}}/root/usr/bin/; done
 
-img: kernel user std
+xore_repo := "Xore-L"
+xore := xore_repo + "/selfhost/build/xore"
+xore_out := build_dir + "/xore"
+
+# Programs written in xore (userspace/xore/*/xore.toml) and the xore libraries for /usr/lib/xore.
+xore: ports-toolchain
+    [ -f {{xore_repo}}/bootstrap.sh ] || git submodule update --init {{xore_repo}}
+    [ -x {{xore}} ] || {{xore_repo}}/bootstrap.sh --quick
+    mkdir -p {{build_dir}}/root/usr/bin {{build_dir}}/root/usr/lib/xore
+    for d in userspace/xore/*/; do \
+        [ -f "$d/xore.toml" ] || continue; n=$(basename "$d"); \
+        XORE_LIB="$PWD/{{xore_repo}}/lib" XORE_PATH="$PWD/userspace/xore/lib" PATH="$PWD/build/toolchain/bin:$PATH" \
+            {{xore}} build "$d" --out-dir {{xore_out}}/$n | grep -v '^ *Compiling'; \
+        if [ -f {{xore_out}}/$n/$n.elf ]; then cp {{xore_out}}/$n/$n.elf {{build_dir}}/root/usr/bin/$n; else cp {{xore_out}}/$n/$n {{build_dir}}/root/usr/bin/$n; fi; \
+    done
+    rm -rf {{build_dir}}/root/usr/lib/xore/core {{build_dir}}/root/usr/lib/xore/std {{build_dir}}/root/usr/lib/xore/kosix
+    cp -r {{xore_repo}}/lib/core {{xore_repo}}/lib/std userspace/xore/lib/kosix {{build_dir}}/root/usr/lib/xore/
+
+img: kernel user std xore
     just --justfile boot/justfile --working-directory boot img
 
 # Live ISO (USB/DVD, UEFI + BIOS): system in RAM, disks read-only.
-iso: bump-build kernel user std ports-base
+iso: bump-build kernel user std xore ports-base
     just --justfile boot/justfile --working-directory boot version="$(cat {{version_file}})" build="$(cat {{build_number_file}})" iso
 
 # Boot the live ISO in QEMU with UEFI firmware (OVMF), an NVMe disk and USB.
