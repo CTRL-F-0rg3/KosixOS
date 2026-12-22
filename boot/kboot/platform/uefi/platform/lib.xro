@@ -1,0 +1,367 @@
+// platform (UEFI): dysk, ekran (GOP), klawiatura, pamięć i tablice firmware'u przez usługi UEFI.
+// Ten sam kod działa na x86-64, AArch64 i RISC-V: różnice (konwencja wywołań, rejestry
+// z uchwytem obrazu i tablicą systemową) chowa biblioteka `cpu`.
+
+use import cpu;
+use import kboot::mem;
+use import kboot::heap;
+use import kboot::memmap;
+use import kboot::memmap::Region;
+
+public const NAME : str = "UEFI";
+
+public struct Disk {
+    block_io     : usize,
+    media_id     : u32,
+    block_size   : u64,
+}
+
+public struct Framebuffer {
+    public address     : u64,
+    public width       : u64,
+    public height      : u64,
+    public pitch       : u64,
+    public bpp         : u16,
+    public red_size    : u8,
+    public red_shift   : u8,
+    public green_size  : u8,
+    public green_shift : u8,
+    public blue_size   : u8,
+    public blue_shift  : u8,
+}
+
+// ---------- tablice UEFI ----------
+
+fn system_table() -> usize = cpu::efi_system_table();
+fn boot_services() -> usize = mem::read64(system_table() + 96) as usize;
+fn service(offset : usize) -> usize = mem::read64(boot_services() + offset) as usize;
+
+fn call(function : usize, a : usize, b : usize, c : usize, d : usize, e : usize, f : usize) -> usize =
+    cpu::efi_call(function, a, b, c, d, e, f);
+
+const ALLOCATE_PAGES : usize = 40;
+const GET_MEMORY_MAP : usize = 56;
+const HANDLE_PROTOCOL : usize = 152;
+const EXIT_BOOT_SERVICES : usize = 232;
+const CREATE_EVENT : usize = 80;
+const SET_TIMER : usize = 88;
+const CLOSE_EVENT : usize = 112;
+const CHECK_EVENT : usize = 120;
+const STALL : usize = 248;
+const SET_WATCHDOG_TIMER : usize = 256;
+const LOCATE_PROTOCOL : usize = 320;
+
+const SUCCESS : usize = 0;
+const LOADER_DATA : usize = 2;
+
+// GUID w zapisie z pamięci (Data1 i Data2/3 little-endian).
+fn guid(a : u32, b : u16, c : u16, d : [u8; 8]) -> usize {
+    let address : usize = heap::allocate(16);
+    mem::write32(address, a);
+    mem::write16(address + 4, b);
+    mem::write16(address + 6, c);
+    for i in 0..8 as usize {
+        mem::write8(address + 8 + i, d[i]);
+    }
+    address
+}
+
+fn loaded_image_guid() -> usize = guid(0x5B1B31A1, 0x9562, 0x11D2, [0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]);
+fn block_io_guid() -> usize = guid(0x964E5B21, 0x6459, 0x11D2, [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]);
+fn gop_guid() -> usize = guid(0x9042A9DE, 0x23DC, 0x4A38, [0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A]);
+
+// Komórka w pamięci na wynik „przez wskaźnik” (xore nie ma operatora adresu).
+fn cell() -> usize = heap::allocate(16);
+
+fn handle_protocol(handle : usize, protocol : usize) -> usize? {
+    let out : usize = cell();
+    if call(service(HANDLE_PROTOCOL), handle, protocol, out, 0, 0, 0) != SUCCESS {
+        return none;
+    }
+    some(mem::read64(out) as usize)
+}
+
+fn locate_protocol(protocol : usize) -> usize? {
+    let out : usize = cell();
+    if call(service(LOCATE_PROTOCOL), protocol, 0, out, 0, 0, 0) != SUCCESS {
+        return none;
+    }
+    some(mem::read64(out) as usize)
+}
+
+public fn init() -> unit {
+    call(service(SET_WATCHDOG_TIMER), 0, 0, 0, 0, 0, 0);
+    // Konsola tekstowa firmware'u rysuje po ekranie kursor — wyłączamy go.
+    let console : usize = mem::read64(system_table() + 64) as usize;
+    if console != 0 {
+        call(mem::read64(console + 64) as usize, console, 0, 0, 0, 0, 0);
+    }
+}
+
+public fn firmware_type() -> u64 = cpu::UEFI_FIRMWARE;
+
+// ---------- pamięć ----------
+
+const HEAP_SIZE : usize = 0x2000000;
+
+public fn heap_size() -> usize = HEAP_SIZE;
+
+// Wywoływane raz, przy pierwszym przydziale sterty — bez list i bez sterty w środku.
+public fn heap_start() -> usize {
+    let out : usize = cpu::scratch();
+    mem::write64(out, 0xFFFFFFFF);
+    let pages : usize = HEAP_SIZE / 4096;
+    if call(service(ALLOCATE_PAGES), 1, LOADER_DATA, pages, out, 0, 0) != SUCCESS {
+        return 0;
+    }
+    mem::read64(out) as usize
+}
+
+// Strony pamięci od firmware'u; `below` — najwyższy dozwolony adres (0 — dowolny).
+// Strona poniżej 1 MiB na trampolinę procesorów pomocniczych (0, gdy jej nie ma).
+public fn low_page() -> u64 = allocate_pages(1, 0x100000);
+
+public fn allocate_pages(pages : u64, below : u64) -> u64 {
+    let out : usize = cell();
+    let kind : usize = if below == 0 { 0 } else { 1 };
+    mem::write64(out, if below == 0 { 0 } else { below - 1 });
+    if call(service(ALLOCATE_PAGES), kind, LOADER_DATA, pages as usize, out, 0, 0) != SUCCESS {
+        return 0;
+    }
+    mem::read64(out)
+}
+
+fn efi_kind(kind : u32) -> u64 = match kind {
+    1 | 2 => memmap::BOOTLOADER_RECLAIMABLE,
+    3 | 4 | 7 => memmap::USABLE,
+    8 => memmap::BAD_MEMORY,
+    9 => memmap::ACPI_RECLAIMABLE,
+    10 => memmap::ACPI_NVS,
+    _ => memmap::RESERVED,
+};
+
+// Mapa pamięci i wyjście z usług firmware'u. Po tym nie wolno wołać żadnej funkcji UEFI
+// ani przydzielać pamięci ze sterty spoza już przydzielonych obszarów.
+public fn exit_firmware(mut regions : [Region]) -> bool {
+    let size_cell : usize = cell();
+    let key_cell : usize = cell();
+    let descriptor_cell : usize = cell();
+    let version_cell : usize = cell();
+    let capacity : usize = 0x40000;
+    let buffer : usize = heap::allocate_aligned(capacity, 4096);
+    let mut attempts : u32 = 0;
+    while attempts < 8 {
+        attempts += 1;
+        mem::write64(size_cell, capacity as u64);
+        if call(service(GET_MEMORY_MAP), size_cell, buffer, key_cell, descriptor_cell, version_cell, 0) != SUCCESS {
+            continue;
+        }
+        let key : usize = mem::read64(key_cell) as usize;
+        if call(service(EXIT_BOOT_SERVICES), cpu::efi_image_handle(), key, 0, 0, 0, 0) != SUCCESS {
+            continue;
+        }
+        let size : u64 = mem::read64(size_cell);
+        let stride : u64 = mem::read64(descriptor_cell);
+        let mut offset : u64 = 0;
+        while offset + stride <= size {
+            let descriptor : usize = buffer + offset as usize;
+            let kind : u32 = mem::read32(descriptor);
+            let base : u64 = mem::read64(descriptor + 8);
+            let pages : u64 = mem::read64(descriptor + 24);
+            regions.push(Region { base, length: pages * 4096, kind: efi_kind(kind) });
+            offset += stride;
+        }
+        return true;
+    }
+    false
+}
+
+// ---------- dysk startowy ----------
+
+// Partycja, z której firmware wczytał kboot (urządzenie z LOADED_IMAGE).
+public fn boot_disk() -> Disk? {
+    let image : usize = handle_protocol(cpu::efi_image_handle(), loaded_image_guid()) ?? return none;
+    let device : usize = mem::read64(image + 24) as usize;
+    let block_io : usize = handle_protocol(device, block_io_guid()) ?? return none;
+    let media : usize = mem::read64(block_io + 8) as usize;
+    some(Disk {
+        block_io,
+        media_id: mem::read32(media),
+        block_size: mem::read32(media + 12) as u64,
+    })
+}
+
+// Pod UEFI dysk startowy to już partycja: system plików zaczyna się od sektora 0.
+public fn whole_disk() -> bool = false;
+
+public fn sector_size(disk : Disk) -> u64 = disk.block_size;
+
+public fn read_sectors(disk : Disk, lba : u64, count : u64, buffer : usize) -> bool {
+    let read_blocks : usize = mem::read64(disk.block_io + 24) as usize;
+    call(read_blocks, disk.block_io, disk.media_id as usize, lba as usize, (count * disk.block_size) as usize, buffer, 0) == SUCCESS
+}
+
+// ---------- ekran ----------
+
+fn shift_and_size(mask : u32) -> u16 {
+    if mask == 0 {
+        return 0;
+    }
+    let mut shift : u16 = 0;
+    while (mask >> shift) & 1 == 0 {
+        shift += 1;
+    }
+    let mut size : u16 = 0;
+    while shift + size < 32 and (mask >> (shift + size)) & 1 == 1 {
+        size += 1;
+    }
+    shift << 8 | size
+}
+
+fn describe(gop : usize) -> Framebuffer? {
+    let mode : usize = mem::read64(gop + 24) as usize;
+    let info : usize = mem::read64(mode + 8) as usize;
+    let format : u32 = mem::read32(info + 12);
+    let width : u64 = mem::read32(info + 4) as u64;
+    let height : u64 = mem::read32(info + 8) as u64;
+    let stride : u64 = mem::read32(info + 32) as u64;
+    let mut fb : Framebuffer = Framebuffer {
+        address: mem::read64(mode + 24),
+        width,
+        height,
+        pitch: stride * 4,
+        bpp: 32,
+        red_size: 8, red_shift: 16, green_size: 8, green_shift: 8, blue_size: 8, blue_shift: 0,
+    };
+    if format == 0 {
+        fb.red_shift = 0;
+        fb.blue_shift = 16;
+    } elif format == 2 {
+        let red : u16 = shift_and_size(mem::read32(info + 16));
+        let green : u16 = shift_and_size(mem::read32(info + 20));
+        let blue : u16 = shift_and_size(mem::read32(info + 24));
+        fb.red_shift = (red >> 8) as u8;
+        fb.red_size = red as u8;
+        fb.green_shift = (green >> 8) as u8;
+        fb.green_size = green as u8;
+        fb.blue_shift = (blue >> 8) as u8;
+        fb.blue_size = blue as u8;
+    } elif format != 1 {
+        return none;
+    }
+    some(fb)
+}
+
+// Ekran w trybie `width`×`height` (0×0 — obecny tryb). Bez dokładnego trybu zostaje obecny.
+public fn framebuffer(width : u64, height : u64) -> Framebuffer? {
+    let gop : usize = locate_protocol(gop_guid()) ?? return none;
+    if width != 0 and height != 0 {
+        let mode : usize = mem::read64(gop + 24) as usize;
+        let count : u32 = mem::read32(mode);
+        let size_cell : usize = cell();
+        let info_cell : usize = cell();
+        let query : usize = mem::read64(gop) as usize;
+        for index in 0..count {
+            if call(query, gop, index as usize, size_cell, info_cell, 0, 0) != SUCCESS {
+                continue;
+            }
+            let info : usize = mem::read64(info_cell) as usize;
+            let format : u32 = mem::read32(info + 12);
+            if mem::read32(info + 4) as u64 == width and mem::read32(info + 8) as u64 == height and format != 3 {
+                let set_mode : usize = mem::read64(gop + 8) as usize;
+                call(set_mode, gop, index as usize, 0, 0, 0, 0);
+                break;
+            }
+        }
+    }
+    describe(gop)
+}
+
+// ---------- klawiatura i czas ----------
+
+public const KEY_NONE : u64 = 0;
+public const KEY_UP : u64 = 1;
+public const KEY_DOWN : u64 = 2;
+public const KEY_ENTER : u64 = 3;
+public const KEY_ESCAPE : u64 = 4;
+// Inne klawisze: KEY_CHARACTER + kod znaku.
+public const KEY_CHARACTER : u64 = 0x100;
+
+public fn read_key() -> u64 {
+    let input : usize = mem::read64(system_table() + 48) as usize;
+    let read_key_stroke : usize = mem::read64(input + 8) as usize;
+    let key : usize = cell();
+    if call(read_key_stroke, input, key, 0, 0, 0, 0) != SUCCESS {
+        return KEY_NONE;
+    }
+    let scan : u16 = mem::read16(key);
+    let character : u16 = mem::read16(key + 2);
+    if scan == 1 { return KEY_UP; }
+    if scan == 2 { return KEY_DOWN; }
+    if scan == 0x17 { return KEY_ESCAPE; }
+    if character == 13 or character == 10 { return KEY_ENTER; }
+    if character != 0 { return KEY_CHARACTER + character as u64; }
+    KEY_NONE
+}
+
+public fn sleep_ms(milliseconds : u64) -> unit {
+    call(service(STALL), (milliseconds * 1000) as usize, 0, 0, 0, 0, 0);
+}
+
+// Zegar co `milliseconds` niezależny od tego, jak długo trwają inne wywołania firmware'u
+// (np. `ReadKeyStroke` bywa wolne). Uchwyt to zdarzenie UEFI typu EVT_TIMER.
+public fn timer(milliseconds : u64) -> u64 {
+    let out : usize = cell();
+    // EVT_TIMER (0x80000000) to UINT32; RISC-V wymaga 32-bitowych argumentów rozszerzonych znakiem.
+    if call(service(CREATE_EVENT), 0xFFFFFFFF80000000, 8, 0, 0, out, 0) != SUCCESS {
+        return 0;
+    }
+    let event : usize = mem::read64(out) as usize;
+    call(service(SET_TIMER), event, 1, (milliseconds * 10000) as usize, 0, 0, 0);
+    event as u64
+}
+
+public fn timer_fired(timer : u64) -> bool =
+    timer != 0 and call(service(CHECK_EVENT), timer as usize, 0, 0, 0, 0, 0) == SUCCESS;
+
+public fn timer_stop(timer : u64) -> unit {
+    if timer != 0 {
+        call(service(CLOSE_EVENT), timer as usize, 0, 0, 0, 0, 0);
+    }
+}
+
+// ---------- tablice firmware'u ----------
+
+fn configuration_table(wanted : usize) -> u64 {
+    let count : u64 = mem::read64(system_table() + 104);
+    let tables : usize = mem::read64(system_table() + 112) as usize;
+    for i in 0..count {
+        let entry : usize = tables + (i * 24) as usize;
+        if mem::equal(entry, wanted, 16) {
+            return mem::read64(entry + 16);
+        }
+    }
+    0
+}
+
+public fn rsdp() -> u64 {
+    let acpi2 : u64 = configuration_table(guid(0x8868E871, 0xE4F1, 0x11D3, [0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81]));
+    if acpi2 != 0 {
+        return acpi2;
+    }
+    configuration_table(guid(0xEB9D2D30, 0x2D88, 0x11D3, [0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D]))
+}
+
+public fn device_tree() -> u64 = configuration_table(guid(0xB1B621D5, 0xF19C, 0x41A5, [0x83, 0x0B, 0xD9, 0x15, 0x2C, 0x69, 0xAA, 0xE0]));
+
+public fn system_table_address() -> u64 = system_table() as u64;
+
+// Numer rdzenia RISC-V, na którym działamy (RISCV_EFI_BOOT_PROTOCOL); 0 na innych procesorach.
+public fn boot_hart_id() -> u64 {
+    let protocol : usize = locate_protocol(guid(0xCCD15FEC, 0x6F73, 0x4EEC, [0x83, 0x95, 0x3E, 0x69, 0xE4, 0xB9, 0x40, 0xBF])) ?? return 0;
+    let out : usize = cell();
+    if call(mem::read64(protocol + 8) as usize, protocol, out, 0, 0, 0, 0) != SUCCESS {
+        return 0;
+    }
+    mem::read64(out)
+}

@@ -1,5 +1,8 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
+# Bootloader on the disk image: "limine" or "kboot" (our own, boot/kboot; it reads the same limine.conf).
+loader := "limine"
+kboot_build := "kboot/build"
 limine_bin := "usr/bin/limine"
 limine_share := "usr/share/limine"
 build_dir := "../build"
@@ -30,8 +33,12 @@ _disk out size_mb esp_mb conf:
     parted -s {{out}} mkpart KOSIX {{esp_mb}}MiB 100%
     mformat -F -i {{out}}@@2M ::
     mmd -i {{out}}@@2M ::/EFI ::/EFI/BOOT ::/boot
-    mcopy -i {{out}}@@2M {{limine_share}}/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
-    mcopy -i {{out}}@@2M {{limine_share}}/limine-bios.sys ::/boot/limine-bios.sys
+    if [ "{{loader}}" = kboot ]; then \
+        mcopy -i {{out}}@@2M {{kboot_build}}/uefi-x86_64/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI; \
+    else \
+        mcopy -i {{out}}@@2M {{limine_share}}/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI; \
+        mcopy -i {{out}}@@2M {{limine_share}}/limine-bios.sys ::/boot/limine-bios.sys; \
+    fi
     mcopy -i {{out}}@@2M {{kernel_elf}} ::/boot/kosixos.elf
     for m in {{modules}}; do mcopy -i {{out}}@@2M {{build_dir}}/$m.elf ::/boot/$m.elf; done
     mcopy -i {{out}}@@2M {{conf}} ::/boot/limine.conf
@@ -42,7 +49,15 @@ _disk out size_mb esp_mb conf:
 
 # Disk image for QEMU / dd onto a drive (installed, persistent system).
 img: (_disk img `echo $(( $(du -sm ../build/root 2>/dev/null | cut -f1 || echo 0) * 5 / 4 + 220 ))` "34" "../limine.conf")
-    {{limine_bin}} bios-install {{img}}
+    just loader={{loader}} bios-install {{img}}
+
+# BIOS stage of the chosen bootloader: Limine, or kboot's MBR + stage 2 in the "BIOS boot" partition.
+bios-install disk:
+    if [ "{{loader}}" = kboot ]; then \
+        {{kboot_build}}/kboot-install {{disk}} {{kboot_build}}/bios-x86_64/kboot-mbr.bin {{kboot_build}}/bios-x86_64/kboot-bios.sys; \
+    else \
+        {{limine_bin}} bios-install {{disk}}; \
+    fi
 
 # Root image that the live ISO loads into RAM (block device 0).
 live-img: (_disk live_img `echo $(( $(du -sm ../build/root 2>/dev/null | cut -f1 || echo 0) * 9 / 8 + 140 ))` "34" "../limine.conf")

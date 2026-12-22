@@ -1,0 +1,390 @@
+// elf2efi — zamienia ELF (PIE zlinkowany od adresu 0) na aplikację UEFI w formacie PE32+.
+// Każdy segment PT_LOAD staje się sekcją PE, relokacje RELATIVE trafiają do `.reloc`.
+//
+//   elf2efi kboot.elf BOOTX64.EFI
+
+use import std::env;
+use import std::io;
+
+extern fn fopen(path : str, mode : str) -> usize;
+extern fn fseek(file : usize, offset : i64, origin : i32) -> i32;
+extern fn ftell(file : usize) -> i64;
+extern fn fread(buffer : usize, size : usize, count : usize, file : usize) -> usize;
+extern fn fwrite(buffer : usize, size : usize, count : usize, file : usize) -> usize;
+extern fn fclose(file : usize) -> i32;
+extern fn calloc(count : usize, size : usize) -> usize;
+extern fn exit(code : i32) -> unit;
+
+const FILE_ALIGNMENT : u64 = 512;
+const SECTION_ALIGNMENT : u64 = 4096;
+const HEADERS_SIZE : u64 = 1024;
+
+const PT_LOAD : u32 = 1;
+const PT_DYNAMIC : u32 = 2;
+const DT_NULL : u64 = 0;
+const DT_RELA : u64 = 7;
+const DT_RELASZ : u64 = 8;
+const DT_RELAENT : u64 = 9;
+
+struct Buffer {
+    public address : u64,
+    public size : u64,
+}
+
+struct Segment {
+    public virtual_address : u64,
+    public file_offset : u64,
+    public file_size : u64,
+    public memory_size : u64,
+    public flags : u32,
+    public raw_offset : u64,
+}
+
+fn fail_with(message : str) -> unit {
+    io::print_str("elf2efi: ");
+    io::print_str(message);
+    io::print_str("\n");
+    exit(1);
+}
+
+fn read8(buffer : Buffer, offset : u64) -> u64 {
+    if offset >= buffer.size {
+        fail_with("odczyt poza plikiem");
+    }
+    unsafe {
+        let p : *u8 = (buffer.address + offset) as *u8;
+        p[0] as u64
+    }
+}
+
+fn read16(buffer : Buffer, offset : u64) -> u64 = read8(buffer, offset) | (read8(buffer, offset + 1) << 8);
+fn read32(buffer : Buffer, offset : u64) -> u64 = read16(buffer, offset) | (read16(buffer, offset + 2) << 16);
+fn read64(buffer : Buffer, offset : u64) -> u64 = read32(buffer, offset) | (read32(buffer, offset + 4) << 32);
+
+fn write8(buffer : Buffer, offset : u64, value : u64) -> unit {
+    if offset >= buffer.size {
+        fail_with("zapis poza obrazem");
+    }
+    unsafe {
+        let p : *u8 = (buffer.address + offset) as *u8;
+        p[0] = value as u8;
+    }
+}
+
+fn write16(buffer : Buffer, offset : u64, value : u64) -> unit {
+    write8(buffer, offset, value & 0xff);
+    write8(buffer, offset + 1, (value >> 8) & 0xff);
+}
+
+fn write32(buffer : Buffer, offset : u64, value : u64) -> unit {
+    write16(buffer, offset, value & 0xffff);
+    write16(buffer, offset + 2, (value >> 16) & 0xffff);
+}
+
+fn write64(buffer : Buffer, offset : u64, value : u64) -> unit {
+    write32(buffer, offset, value & 0xffffffff);
+    write32(buffer, offset + 4, value >> 32);
+}
+
+fn write_text(buffer : Buffer, offset : u64, text : str) -> unit {
+    for i in 0..text.len() {
+        write8(buffer, offset + i as u64, text[i] as u64);
+    }
+}
+
+fn align_up(value : u64, alignment : u64) -> u64 = (value + alignment - 1) / alignment * alignment;
+
+fn load(path : str) -> Buffer {
+    let file : usize = fopen(path, "rb");
+    if file == 0 {
+        fail_with("nie można otworzyć pliku wejściowego");
+    }
+    fseek(file, 0, 2);
+    let size : u64 = ftell(file) as u64;
+    fseek(file, 0, 0);
+    let address : usize = calloc(size as usize + 1, 1);
+    if fread(address, 1, size as usize, file) != size as usize {
+        fail_with("nie można wczytać pliku wejściowego");
+    }
+    fclose(file);
+    Buffer { address: address as u64, size: size }
+}
+
+fn save(path : str, buffer : Buffer) -> unit {
+    let file : usize = fopen(path, "wb");
+    if file == 0 {
+        fail_with("nie można utworzyć pliku wyjściowego");
+    }
+    if fwrite(buffer.address as usize, 1, buffer.size as usize, file) != buffer.size as usize {
+        fail_with("nie można zapisać pliku wyjściowego");
+    }
+    fclose(file);
+}
+
+fn new_buffer(size : u64) -> Buffer = Buffer { address: calloc(size as usize, 1) as u64, size: size };
+
+// Maszyna PE i typ relokacji RELATIVE dla danej architektury ELF.
+fn pe_machine(elf_machine : u64) -> u64 {
+    match elf_machine {
+        62 => 0x8664,
+        183 => 0xAA64,
+        243 => 0x5064,
+        _ => {
+            fail_with("nieobsługiwana architektura ELF");
+            0
+        }
+    }
+}
+
+fn relative_type(elf_machine : u64) -> u64 {
+    match elf_machine {
+        62 => 8,
+        183 => 1027,
+        _ => 3,
+    }
+}
+
+// Adres wirtualny ELF → przesunięcie w pliku ELF (w obrębie segmentu PT_LOAD).
+fn file_offset_of(segments : [Segment], address : u64) -> u64? {
+    for segment in segments {
+        if address >= segment.virtual_address and address < segment.virtual_address + segment.file_size {
+            return some(segment.file_offset + address - segment.virtual_address);
+        }
+    }
+    none
+}
+
+fn main() -> unit {
+    if env::arg_count() != 3 {
+        fail_with("użycie: elf2efi wejście.elf wyjście.efi");
+    }
+    let elf : Buffer = load(env::arg(1));
+    if read32(elf, 0) != 0x464c457f or read8(elf, 4) != 2 {
+        fail_with("to nie jest 64-bitowy plik ELF");
+    }
+    let machine : u64 = read16(elf, 18);
+    let entry : u64 = read64(elf, 24);
+    let program_headers : u64 = read64(elf, 32);
+    let header_size : u64 = read16(elf, 54);
+    let header_count : u64 = read16(elf, 56);
+
+    let mut segments : [Segment] = [];
+    let mut dynamic : u64 = 0;
+    let mut dynamic_size : u64 = 0;
+    for i in 0..header_count {
+        let header : u64 = program_headers + i * header_size;
+        let kind : u64 = read32(elf, header);
+        if kind == PT_LOAD as u64 {
+            let virtual_address : u64 = read64(elf, header + 16);
+            if virtual_address % SECTION_ALIGNMENT != 0 or virtual_address < HEADERS_SIZE {
+                fail_with("segment nie jest wyrównany do strony");
+            }
+            segments.push(Segment {
+                virtual_address: virtual_address,
+                file_offset: read64(elf, header + 8),
+                file_size: read64(elf, header + 32),
+                memory_size: read64(elf, header + 40),
+                flags: read32(elf, header + 4) as u32,
+                raw_offset: 0,
+            });
+        }
+        if kind == PT_DYNAMIC as u64 {
+            dynamic = read64(elf, header + 8);
+            dynamic_size = read64(elf, header + 32);
+        }
+    }
+    if segments.len() == 0 {
+        fail_with("brak segmentów PT_LOAD");
+    }
+
+    // Relokacje z sekcji dynamicznej: tylko RELATIVE (adres bazowy + addend).
+    let mut rela : u64 = 0;
+    let mut rela_size : u64 = 0;
+    let mut rela_entry : u64 = 24;
+    let mut offset : u64 = 0;
+    while dynamic_size != 0 and offset < dynamic_size {
+        let tag : u64 = read64(elf, dynamic + offset);
+        let value : u64 = read64(elf, dynamic + offset + 8);
+        if tag == DT_NULL {
+            break;
+        }
+        if tag == DT_RELA {
+            rela = value;
+        }
+        if tag == DT_RELASZ {
+            rela_size = value;
+        }
+        if tag == DT_RELAENT {
+            rela_entry = value;
+        }
+        offset += 16;
+    }
+    let mut relocations : [u64] = [];
+    if rela_size != 0 {
+        let rela_file : u64 = file_offset_of(segments, rela) ?? {
+            fail_with("tablica relokacji poza segmentami");
+            0
+        };
+        let mut index : u64 = 0;
+        while index < rela_size / rela_entry {
+            let item : u64 = rela_file + index * rela_entry;
+            let target : u64 = read64(elf, item);
+            let info : u64 = read64(elf, item + 8);
+            let addend : u64 = read64(elf, item + 16);
+            if info & 0xffffffff != relative_type(machine) {
+                fail_with("relokacja innego typu niż RELATIVE");
+            }
+            let place : u64 = file_offset_of(segments, target) ?? {
+                fail_with("relokacja poza danymi z pliku");
+                0
+            };
+            write64(elf, place, addend);
+            relocations.push(target);
+            index += 1;
+        }
+    }
+
+    // Bloki `.reloc`: na każdą stronę nagłówek (RVA, rozmiar) i 16-bitowe wpisy DIR64.
+    let mut reloc_bytes : u64 = 0;
+    let mut page : u64 = 0xffffffffffffffff;
+    let mut in_block : u64 = 0;
+    for target in relocations {
+        if target & ~0xfff != page {
+            if in_block % 2 == 1 {
+                reloc_bytes += 2;
+            }
+            reloc_bytes += 8;
+            page = target & ~0xfff;
+            in_block = 0;
+        }
+        reloc_bytes += 2;
+        in_block += 1;
+    }
+    if in_block % 2 == 1 {
+        reloc_bytes += 2;
+    }
+    if reloc_bytes == 0 {
+        // Pusty blok — niektóre firmware'y wymagają istnienia katalogu relokacji.
+        reloc_bytes = 12;
+    }
+
+    let last : Segment = segments[segments.len() - 1];
+    let reloc_address : u64 = align_up(last.virtual_address + last.memory_size, SECTION_ALIGNMENT);
+    let image_size : u64 = align_up(reloc_address + reloc_bytes, SECTION_ALIGNMENT);
+
+    let mut raw : u64 = HEADERS_SIZE;
+    for i in 0..segments.len() {
+        segments[i].raw_offset = raw;
+        raw += align_up(segments[i].file_size, FILE_ALIGNMENT);
+    }
+    let reloc_raw : u64 = raw;
+    let file_size : u64 = reloc_raw + align_up(reloc_bytes, FILE_ALIGNMENT);
+    let pe : Buffer = new_buffer(file_size);
+
+    // Nagłówek DOS i sygnatura PE.
+    write_text(pe, 0, "MZ");
+    write32(pe, 0x3c, 0x40);
+    write_text(pe, 0x40, "PE");
+    let section_count : u64 = segments.len() as u64 + 1;
+    let coff : u64 = 0x44;
+    write16(pe, coff, pe_machine(machine));
+    write16(pe, coff + 2, section_count);
+    write16(pe, coff + 16, 240);
+    // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+    write16(pe, coff + 18, 0x0022);
+
+    let optional : u64 = coff + 20;
+    let mut code_size : u64 = 0;
+    let mut data_size : u64 = 0;
+    let mut code_base : u64 = 0;
+    for segment in segments {
+        if segment.flags & 1 != 0 {
+            code_size += align_up(segment.file_size, FILE_ALIGNMENT);
+            if code_base == 0 {
+                code_base = segment.virtual_address;
+            }
+        } else {
+            data_size += align_up(segment.file_size, FILE_ALIGNMENT);
+        }
+    }
+    write16(pe, optional, 0x20b);
+    write32(pe, optional + 4, code_size);
+    write32(pe, optional + 8, data_size);
+    write32(pe, optional + 16, entry);
+    write32(pe, optional + 20, code_base);
+    write64(pe, optional + 24, 0);
+    write32(pe, optional + 32, SECTION_ALIGNMENT);
+    write32(pe, optional + 36, FILE_ALIGNMENT);
+    write16(pe, optional + 48, 1);
+    write32(pe, optional + 56, image_size);
+    write32(pe, optional + 60, HEADERS_SIZE);
+    // EFI_APPLICATION
+    write16(pe, optional + 68, 10);
+    // DYNAMIC_BASE | NX_COMPAT
+    write16(pe, optional + 70, 0x0140);
+    write64(pe, optional + 72, 0x10000);
+    write64(pe, optional + 80, 0x10000);
+    write64(pe, optional + 88, 0x10000);
+    write64(pe, optional + 96, 0x1000);
+    write32(pe, optional + 108, 16);
+    // Katalog nr 5: relokacje bazowe.
+    write32(pe, optional + 112 + 5 * 8, reloc_address);
+    write32(pe, optional + 112 + 5 * 8 + 4, reloc_bytes);
+
+    let mut header : u64 = optional + 240;
+    for segment in segments {
+        let executable : bool = segment.flags & 1 != 0;
+        write_text(pe, header, if executable { ".text" } else { ".data" });
+        write32(pe, header + 8, segment.memory_size);
+        write32(pe, header + 12, segment.virtual_address);
+        write32(pe, header + 16, align_up(segment.file_size, FILE_ALIGNMENT));
+        write32(pe, header + 20, segment.raw_offset);
+        // kod: CODE | EXECUTE | READ; dane: INITIALIZED_DATA | READ | WRITE
+        write32(pe, header + 36, if executable { 0x60000020 } else { 0xC0000040 });
+        for i in 0..segment.file_size {
+            write8(pe, segment.raw_offset + i, read8(elf, segment.file_offset + i));
+        }
+        header += 40;
+    }
+    write_text(pe, header, ".reloc");
+    write32(pe, header + 8, reloc_bytes);
+    write32(pe, header + 12, reloc_address);
+    write32(pe, header + 16, align_up(reloc_bytes, FILE_ALIGNMENT));
+    write32(pe, header + 20, reloc_raw);
+    // INITIALIZED_DATA | DISCARDABLE | READ
+    write32(pe, header + 36, 0x42000040);
+
+    let mut cursor : u64 = reloc_raw;
+    let mut block : u64 = 0;
+    page = 0xffffffffffffffff;
+    in_block = 0;
+    for target in relocations {
+        if target & ~0xfff != page {
+            if page != 0xffffffffffffffff {
+                if in_block % 2 == 1 {
+                    cursor += 2;
+                }
+                write32(pe, block + 4, cursor - block);
+            }
+            page = target & ~0xfff;
+            block = cursor;
+            write32(pe, block, page);
+            cursor += 8;
+            in_block = 0;
+        }
+        write16(pe, cursor, (10 << 12) | (target & 0xfff));
+        cursor += 2;
+        in_block += 1;
+    }
+    if relocations.len() == 0 {
+        write32(pe, cursor, 0);
+        write32(pe, cursor + 4, 12);
+    } else {
+        if in_block % 2 == 1 {
+            cursor += 2;
+        }
+        write32(pe, block + 4, cursor - block);
+    }
+
+    save(env::arg(2), pe);
+}

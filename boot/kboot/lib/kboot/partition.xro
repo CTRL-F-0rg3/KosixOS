@@ -1,0 +1,79 @@
+// Partycja startowa na całym dysku (BIOS widzi dysk, nie partycje): w GPT pierwsza partycja
+// systemowa EFI (ESP), w MBR pierwsza partycja FAT. Pod UEFI firmware daje już samą partycję.
+
+use import platform;
+use import kboot::heap;
+use import kboot::mem;
+use import kboot::text;
+
+// C12A7328-F81F-11D2-BA4B-00A0C93EC93B w zapisie z dysku.
+const ESP_GUID : [u8; 16] = [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B];
+
+public struct Partition {
+    public start  : u64,
+    public length : u64,
+    // Numer partycji od 1 (dla `limine_file.partition_index`).
+    public index  : u32,
+}
+
+public fn find_boot_partition(disk : platform::Disk) -> Partition? {
+    let sector_size : u64 = platform::sector_size(disk);
+    let buffer : usize = heap::allocate_aligned(sector_size as usize, 4096);
+    if not platform::read_sectors(disk, 1, 1, buffer) {
+        return none;
+    }
+    if mem::equal(buffer, text::address("EFI PART"), 8) {
+        return from_gpt(disk, buffer, sector_size);
+    }
+    if not platform::read_sectors(disk, 0, 1, buffer) {
+        return none;
+    }
+    from_mbr(buffer)
+}
+
+fn from_gpt(disk : platform::Disk, header : usize, sector_size : u64) -> Partition? {
+    let entries_lba : u64 = mem::read64_at(header + 72);
+    let count : u64 = mem::read32_at(header + 80) as u64;
+    let entry_size : u64 = mem::read32_at(header + 84) as u64;
+    if entry_size < 128 or count == 0 or count > 1024 {
+        return none;
+    }
+    let sectors : u64 = (count * entry_size + sector_size - 1) / sector_size;
+    let table : usize = heap::allocate_aligned((sectors * sector_size) as usize, 4096);
+    if not platform::read_sectors(disk, entries_lba, sectors, table) {
+        return none;
+    }
+    for i in 0..count {
+        let entry : usize = table + (i * entry_size) as usize;
+        let mut is_esp : bool = true;
+        for b in 0..16 as usize {
+            if mem::read8(entry + b) != ESP_GUID[b] {
+                is_esp = false;
+            }
+        }
+        if is_esp {
+            let first : u64 = mem::read64_at(entry + 32);
+            let last : u64 = mem::read64_at(entry + 40);
+            return some(Partition { start: first, length: last - first + 1, index: (i + 1) as u32 });
+        }
+    }
+    none
+}
+
+fn from_mbr(sector : usize) -> Partition? {
+    if mem::read8(sector + 510) != 0x55 or mem::read8(sector + 511) != 0xAA {
+        return none;
+    }
+    for i in 0..4 as usize {
+        let entry : usize = sector + 446 + i * 16;
+        let kind : u8 = mem::read8(entry + 4);
+        if kind == 0xEF or kind == 0x0C or kind == 0x0B or kind == 0x0E or kind == 0x06 or kind == 0x01 {
+            return some(Partition {
+                start: mem::read32_at(entry + 8) as u64,
+                length: mem::read32_at(entry + 12) as u64,
+                index: (i + 1) as u32,
+            });
+        }
+    }
+    none
+}

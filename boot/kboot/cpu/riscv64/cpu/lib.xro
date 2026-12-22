@@ -1,0 +1,172 @@
+// cpu (RISC-V 64): wywołania UEFI (zwykła konwencja RISC-V), konsola SBI, tablice stron Sv48
+// i przejście do jądra w trybie S.
+
+extern fn xore_entry_register(index : usize) -> usize;
+
+public const NAME : str = "riscv64";
+public const ELF_MACHINE : u16 = 243;
+// limine_firmware_type: 2 = UEFI 64-bit
+public const UEFI_FIRMWARE : u64 = 2;
+
+// UEFI RISC-V przekazuje uchwyt obrazu w `a0`, a tablicę systemową w `a1`.
+public fn efi_image_handle() -> usize = xore_entry_register(0);
+public fn efi_system_table() -> usize = xore_entry_register(1);
+
+public fn efi_call(function : usize, a : usize, b : usize, c : usize, d : usize, e : usize, f : usize) -> usize {
+    let mut result : usize = a;
+    fasm {
+        mv a0, {result}
+        mv a1, {b}
+        mv a2, {c}
+        mv a3, {d}
+        mv a4, {e}
+        mv a5, {f}
+        jalr {function}
+        mv {result}, a0
+    }
+    result
+}
+
+// 64 bajty w `.bss` programu na wyniki wywołań firmware'u, zanim powstanie sterta.
+public fn scratch() -> usize {
+    let mut address : usize = 0;
+    fasm {
+        .comm kboot_scratch, 64, 16
+        lla {address}, kboot_scratch
+    }
+    address
+}
+
+fn write64(address : u64, value : u64) -> unit {
+    unsafe {
+        let p : *u64 = address as *u64;
+        p.write(value);
+    }
+}
+
+public fn halt() -> unit {
+    fasm {
+        csrci sstatus, 2
+    }
+    while true {
+        fasm {
+            wfi
+        }
+    }
+}
+
+// Konsola przez SBI (rozszerzenie DBCN, a gdy go nie ma — stare `console_putchar`),
+// więc nie trzeba znać adresu portu szeregowego.
+public fn set_debug_port(address : u64, interface_type : u64) -> unit {}
+
+public fn debug_byte(byte : u8) -> unit {
+    let mut error : u64 = byte as u64;
+    fasm {
+        mv a0, {error}
+        li a6, 2
+        li a7, 0x4442434E
+        ecall
+        mv {error}, a0
+    }
+    if error != 0 {
+        let character : u64 = byte as u64;
+        fasm {
+            mv a0, {character}
+            li a7, 1
+            ecall
+        }
+    }
+}
+
+// Kod jądra zapisany przez pamięć danych: `fence.i` porządkuje pobieranie instrukcji.
+public fn sync_code(address : u64, size : u64) -> unit {
+    fasm {
+        fence.i
+    }
+}
+
+public fn has_nx() -> bool = true;
+
+// ---------- tablice stron (Sv48) ----------
+
+public fn levels() -> u64 = 4;
+// HHDM protokołu Limine przy Sv48.
+public fn hhdm_base() -> u64 = 0xffff800000000000;
+// limine_paging_mode na RISC-V: 0 Sv39, 1 Sv48, 2 Sv57
+public fn limine_paging_mode() -> u64 = 1;
+
+public fn table_index(virtual_address : u64, level : u64) -> u64 = (virtual_address >> (12 + 9 * (level - 1))) & 511;
+
+// Liście na poziomach 4 KiB, 2 MiB i 1 GiB.
+public fn leaf_allowed(level : u64) -> bool = level <= 3;
+
+const VALID : u64 = 1;
+const READ : u64 = 2;
+const WRITE : u64 = 4;
+const EXECUTE : u64 = 8;
+const GLOBAL : u64 = 0x20;
+const ACCESSED : u64 = 0x40;
+const DIRTY : u64 = 0x80;
+
+public fn table_entry(table : u64) -> u64 = (table >> 12) << 10 | VALID;
+
+// Atrybuty pamięci (Svpbmt) są opcjonalne, więc `kind` pomijamy: domyślne PMA płyty
+// i tak rozróżniają pamięć od urządzeń.
+public fn leaf_entry(physical : u64, level : u64, write : bool, execute : bool, nx : bool, kind : u64) -> u64 {
+    let mut entry : u64 = (physical >> 12) << 10 | VALID | READ | GLOBAL | ACCESSED | DIRTY;
+    if write {
+        entry |= WRITE;
+    }
+    if execute {
+        entry |= EXECUTE;
+    }
+    entry
+}
+
+public fn entry_present(entry : u64) -> bool = entry & VALID != 0;
+// Wpis bez R/W/X wskazuje następną tablicę.
+public fn entry_is_table(entry : u64, level : u64) -> bool = entry & VALID != 0 and entry & (READ | WRITE | EXECUTE) == 0;
+public fn entry_address(entry : u64) -> u64 = ((entry >> 10) & 0xFFFFFFFFFFF) << 12;
+
+public fn split_roots() -> bool = false;
+
+// ---------- przejście do jądra ----------
+
+// UEFI na RISC-V działa bez stronicowania. Włączamy Sv48 z mapowaniem 1:1 dolnych 4 GiB,
+// skaczemy do kopii kodu w HHDM, usuwamy dolną połowę tablicy głównej i skaczemy do jądra.
+public fn enter(root : u64, root_high : u64, entry : u64, stack : u64, hhdm : u64, arch_page : u64) -> unit {
+    let satp : u64 = (9 << 60) | (root >> 12);
+    let lower_half : u64 = root + hhdm;
+    fasm {
+        csrci sstatus, 2
+        csrw sie, zero
+        sfence.vma
+        csrw satp, {satp}
+        sfence.vma
+        lla t0, 1f
+        add t0, t0, {hhdm}
+        jr t0
+    1:
+        mv t1, {lower_half}
+        li t2, 256
+    2:
+        sd zero, 0(t1)
+        addi t1, t1, 8
+        addi t2, t2, -1
+        bnez t2, 2b
+        sfence.vma
+        mv sp, {stack}
+        li ra, 0
+        li a0, 0
+        li a1, 0
+        jr {entry}
+    }
+}
+
+// ---------- procesory pomocnicze ----------
+
+// Na tym procesorze kboot nie uruchamia jeszcze pozostałych rdzeni (jądro dostaje jeden).
+public const SMP : bool = false;
+public fn bsp_id() -> u32 = 0;
+public fn prepare_processors(trampoline : u64, root : u64, gdt_page : u64, hhdm : u64) -> unit {}
+public fn start_processor(trampoline : u64, apic_id : u32, stack_top : u64, info : u64) -> bool = false;

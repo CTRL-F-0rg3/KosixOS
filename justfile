@@ -195,6 +195,31 @@ xore: ports-toolchain
 img: kernel user std xore
     just --justfile boot/justfile --working-directory boot img
 
+# kboot: KosixOS's own Limine-protocol bootloader in xore and FASM (boot/kboot):
+# UEFI on x86_64, AArch64 and RISC-V, and legacy BIOS on x86_64.
+kboot:
+    [ -f {{xore_repo}}/bootstrap.sh ] || git submodule update --init {{xore_repo}}
+    [ -x {{xore}} ] || {{xore_repo}}/bootstrap.sh --quick
+    boot/kboot/build.sh tools
+    for target in "uefi x86_64" "bios x86_64" "uefi aarch64" "uefi riscv64"; do boot/kboot/build.sh $target | grep -v '^ *Compiling'; done
+
+# kboot with a small Limine-protocol test kernel on every target, each booted in QEMU.
+kboot-test:
+    boot/kboot/test/all.sh
+
+# The disk image with kboot instead of Limine (UEFI and BIOS).
+img-kboot: kernel user std xore kboot
+    just --justfile boot/justfile --working-directory boot loader=kboot img
+
+# Boot the kboot image: firmware="uefi" (OVMF) or "bios" (SeaBIOS).
+run-kboot firmware="uefi": img-kboot
+    @accel=""; if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then accel="-enable-kvm -cpu host"; fi; \
+    uefi=""; if [ "{{firmware}}" = uefi ]; then \
+        cp /usr/share/edk2/x64/OVMF_VARS.4m.fd {{build_dir}}/kboot-vars.fd; \
+        uefi="-drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd -drive if=pflash,format=raw,file={{build_dir}}/kboot-vars.fd"; \
+    fi; \
+    {{qemu}} -smp 4 $accel $uefi
+
 # Live ISO (USB/DVD, UEFI + BIOS): system in RAM, disks read-only.
 iso: bump-build kernel user std xore ports-base
     just --justfile boot/justfile --working-directory boot version="$(cat {{version_file}})" build="$(cat {{build_number_file}})" iso

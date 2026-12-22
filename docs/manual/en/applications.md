@@ -21,9 +21,10 @@ The system libraries hide both mechanisms. This manual shows which of them to us
 | Rust **no_std** | `rt`, `sys-app`, `sys-widgets`, `vise`, `wire` | System applications started very early, small tools, code shared with daemons. |
 | **C** | musl + `libkosix` (`kosix/ui.h`, `kosix/draw.h`) | Simple window programs, games, ports of existing C code. Also compiles inside the system (`cc`). |
 | **C++** | `libsys` (`sys/ui.hpp`) or `kosix/ui.hpp` | Programs with anti-aliasing, the system theme and widgets. |
+| **xore** | `core`, `std`, `kosix` (the `Xore-L` submodule) | Small system tools without a C library (system calls only) and programs using `std`. See [Programs in xore](#programs-in-xore). |
 | Other | Java (OpenJDK 27 built from source for KosixOS), Lua, programs using SDL3 | See the [Porting Manual](porting.md). |
 
-> **Tip:** write new Rust programs against **std** (the `userspace/std` workspace, target `x86_64-unknown-kosix`). Keep `no_std` for daemons, drivers and boot modules.
+> **Tip:** write new Rust programs against **std** (the `userspace/std` workspace, own target `x86_64-unknown-kosix` with `target_os = "kosix"`). Keep `no_std` for daemons, drivers and boot modules.
 
 ## Where things are
 
@@ -34,7 +35,9 @@ The system libraries hide both mechanisms. This manual shows which of them to us
 | `userspace/vise` | 2D graphics and the `vise!` macro |
 | `userspace/sys/*` | desktop libraries: theme, widgets, application skeleton, wallpapers, shell |
 | `userspace/apps/*` | system applications (no_std): Settings, Files, Music, Images… |
-| `userspace/std/*` | the Rust std workspace: `egui`, `eframe`, `hello`, `egui-demo` |
+| `userspace/std/*` | the Rust std workspace: `egui`, `eframe`, `hello`, `egui-demo`, `cube-app-meneger` |
+| `userspace/xore/*` | programs in xore (`nproc`, `seq`, `test-xore`) and the `kosix` library (`userspace/xore/lib/kosix`) |
+| `Xore-L/` | git submodule: the `xore` compiler and the `core`/`std` libraries |
 | `userspace/c/libkosix` | the C library `libkosix` |
 | `userspace/sys/cpp` | the C++ library `libsys` |
 | `rootfs/` | files copied into the image (configuration, `.app` files, man pages) |
@@ -49,7 +52,8 @@ Everything is built with `just` from the repository root:
 
 ```sh
 just user        # daemons, drivers and no_std applications (userspace/)
-just std         # the std workspace (userspace/std), needs the ports toolchain
+just std         # the std workspace (userspace/std), needs the ports toolchain and the "kosix" Rust toolchain
+just xore        # programs in xore (userspace/xore) and the xore libraries to /usr/lib/xore
 just img         # disk image build/kosixos.img
 just run         # image + QEMU
 just iso         # live image for a USB stick: build/kosixos-live.iso
@@ -62,7 +66,7 @@ The first `just std` builds musl and the cross toolchain (`just ports-toolchain`
 
 ## Building inside KosixOS
 
-The system ships the C compiler `cc` (tcc), `rustc` and `cargo` (a port of the official musl binaries). A C window program can be compiled without a host computer:
+The system ships the C compilers `cc` (tcc) and `clang`/`clang++` (the `llvm` port), the `xore` compiler (the `xore` port), `rustc` and `cargo` (a port of the official musl binaries) and `python3` (RustPython). A C window program can be compiled without a host computer:
 
 ```sh
 cc hello.c -lkosix -o hello
@@ -544,6 +548,85 @@ C++ programs are compiled with `-std=c++20 -fno-exceptions -fno-rtti -fno-thread
 ## SDL3 and OpenGL
 
 Programs using SDL3 can link `/usr/lib/minecraft/libSDL3.so` with the `kosix` video backend (OpenGL through EGL, `SDL_SetWindowIcon` works). This is how the Minecraft port runs.
+
+# Programs in xore
+
+[xore](https://github.com/CTRL-F-0rg3/Xore-L) is a compiled language (LLVM) with Rust-like ownership, manual memory management, `fasm { }` assembly blocks and macros. The compiler is written in xore itself and lives in the `Xore-L` submodule (full language reference: `Xore-L/docs/xore-manual.pdf`, in Polish). KosixOS uses it in two ways:
+
+| Kind of program | Output | Libraries | What for |
+|---|---|---|---|
+| without a C library | `.elf` (`emit = ["elf"]`) | `core` + `kosix` | parts of the system: small static programs that talk to the kernel only through system calls |
+| with a C library | program (`emit = ["exe"]`) | `core` + `std` (through musl) | ordinary programs: lists, `f"..."` strings, files, arguments, environment variables |
+
+The KosixOS bootloader [kboot](bootloader.md) is also written in xore (with FASM).
+
+## The `x86_64-unknown-kosix` target
+
+The xore compiler knows KosixOS as a separate platform. Pass `--target x86_64-unknown-kosix` (or `target = "x86_64-unknown-kosix"` in `xore.toml`):
+
+- **A program without a C library** gets its own `_start` for KosixOS. This `_start` saves the startup stack, on which the kernel puts `argc`, `argv` and `envp`, calls `main` and passes its result to the `exit` system call (number 0). The compiler adds two helpers: `xore_kosix_stack()` returns the startup stack and `xore_kosix_address(text)` the address of a string's bytes (xore has no address-of operator). It links with `ld.lld`.
+- **A program with a C library** is linked by the KosixOS C compiler. On the host that is `x86_64-kosix-gcc` from `build/toolchain/bin` (it must be in `PATH`), inside the system `clang`. The plain `cc` in KosixOS is tcc and is not used, because it does not know every LLVM relocation.
+- `fasm` blocks know the registers that instructions change implicitly: `syscall` (`rax`, `rcx`, `r11`), `cpuid`, `rdtsc`, `rdtscp`, `rdmsr`. A system call inside a block therefore does not corrupt variables held in registers.
+
+Libraries outside the program's `lib/` are found through `XORE_PATH`: directories separated by `:`, searched before `core`/`std`. Inside KosixOS the compiler looks for `core` and `std` in `/usr/lib/xore`, where `just xore` also copies the `kosix` library.
+
+## The kosix library
+
+`userspace/xore/lib/kosix` holds the KosixOS system calls for programs without a C library. The call numbers are the same as in `userspace/rt/src/sys.rs`.
+
+| Module | Contents |
+|---|---|
+| `kosix::sys` | constants `EXIT`, `WRITE`, `VM_MAP`, `SYSINFO`… and `call0` … `call5`: a `fasm` block with the `syscall` instruction (number in `rax`, arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, result in `rax`, negative means an error) |
+| `kosix::mem` | `map(length)` / `unmap`: memory pages from the kernel (`SYS_VM_MAP`, read and write), `read_u64`, `read_byte`, `write_byte` |
+| `kosix::io` | `write`, `write_str`, `Bytes` (address + length), `Writer`: a 4 KiB buffer with `byte`, `text`, `bytes`, `line`, `unsigned`, `signed`, `flush`, `close` |
+| `kosix::env` | `arg_count()`, `arg(i)`: arguments from the startup stack as `io::Bytes` |
+| `kosix::proc` | `pid`, `parent_pid`, `now_ns`, `sleep_ns`, `system_info()` (memory, uptime, processes, processors) |
+
+```xore
+// nproc — the number of processors the kernel sees
+use import kosix::io;
+use import kosix::proc;
+
+fn main() -> i32 {
+    let mut out : io::Writer = io::writer(io::STDOUT);
+    out.unsigned(proc::system_info().cpus);
+    out.byte('\n' as u8);
+    out.close();
+    0
+}
+```
+
+## A new program
+
+1. Create `userspace/xore/<name>/main.xore` and `xore.toml`:
+
+```toml
+[package]
+name = "<name>"
+version = "0.1.0"
+main = "main.xore"
+
+[build]
+emit = ["elf"]                  # or ["exe"] for a program using std
+opt-level = 2
+target = "x86_64-unknown-kosix"
+```
+
+2. `just xore` builds every directory with an `xore.toml` and copies the result to `/usr/bin/<name>` in the image. By hand: `XORE_PATH=userspace/xore/lib PATH=build/toolchain/bin:$PATH Xore-L/selfhost/build/xore build userspace/xore/<name>`.
+
+The host compiler is built from the seed (`Xore-L/bootstrap.sh`, needs clang and LLVM). `just xore` does that by itself when it is missing.
+
+Inside KosixOS (the `llvm` and `xore` ports) `xore run program.xore` or `xore build directory-with-xore.toml` is enough. There the compiler is a program using the C library, linked with `libLLVM.so`, and it links programs with `clang`. Details: the [Porting Manual](porting.md#the-native-xore-compiler-the-xore-port).
+
+## Limitations
+
+- A program without a C library has no heap, lists or `print`. It takes memory from `kosix::mem` and builds text in an `io::Writer`.
+- The `kosix` library covers output, arguments, memory, time and system information for now. Files, schemes and IPC still have to be added (modelled on `rt`).
+- The KosixOS platform is x86_64 only.
+
+## Tests
+
+`nproc`, `seq` (without a C library) and `test-xore` (with `std`: lists, strings, floating point numbers, arguments, environment variables, files) were run in QEMU: `nproc` prints the machine's processor count, `seq 10 -3 1` prints 10 7 4 1, and `test-xore` ends with "all ok". In the Xore-L repository the `build-kosix` case (`tests/run.sh`) checks the KosixOS `_start` and that `syscall` in a block reports `rcx` and `r11` as clobbered.
 
 # Sound
 

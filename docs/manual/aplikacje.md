@@ -66,7 +66,7 @@ Pierwsze `just std` buduje musl i cross-toolchain (`just ports-toolchain`), wię
 
 ## Budowanie w samym KosixOS
 
-System zawiera kompilator C `cc` (tcc), `rustc` i `cargo` (port oficjalnych binarek musl). Program okienkowy w C skompilujesz bez komputera-hosta:
+System zawiera kompilatory C `cc` (tcc) i `clang`/`clang++` (port `llvm`), kompilator `xore` (port `xore`), `rustc` i `cargo` (port oficjalnych binarek musl) oraz `python3` (RustPython). Program okienkowy w C skompilujesz bez komputera-hosta:
 
 ```sh
 cc witaj.c -lkosix -o witaj
@@ -562,6 +562,8 @@ Programy z SDL3 mogą użyć `/usr/lib/minecraft/libSDL3.so` z backendem wideo `
 | bez biblioteki C | `.elf` (`emit = ["elf"]`) | `core` + `kosix` | części systemu: małe, statyczne programy, które rozmawiają z jądrem wyłącznie wywołaniami systemowymi |
 | z biblioteką C | program (`emit = ["exe"]`) | `core` + `std` (przez musl) | zwykłe programy: listy, napisy `f"..."`, pliki, argumenty, zmienne środowiska |
 
+W xore (razem z FASM) jest napisany także bootloader KosixOS [kboot](bootloader.md).
+
 ## Platforma `x86_64-unknown-kosix`
 
 Kompilator xore zna KosixOS jako osobną platformę. Wystarczy `--target x86_64-unknown-kosix` (albo `target = "x86_64-unknown-kosix"` w `xore.toml`):
@@ -617,6 +619,8 @@ target = "x86_64-unknown-kosix"
 2. `just xore` buduje każdy katalog z `xore.toml` i kopiuje wynik do `/usr/bin/<nazwa>` w obrazie. Ręcznie: `XORE_PATH=userspace/xore/lib PATH=build/toolchain/bin:$PATH Xore-L/selfhost/build/xore build userspace/xore/<nazwa>`.
 
 Kompilator na komputerze buduje się z ziarna (`Xore-L/bootstrap.sh`, potrzebne clang i LLVM). `just xore` robi to sam, gdy go brakuje.
+
+W samym KosixOS (porty `llvm` i `xore`) wystarczy `xore run program.xore` albo `xore build katalog-z-xore.toml`. Kompilator jest tam programem z biblioteką C, linkowanym z `libLLVM.so`, a programy linkuje przez `clang`. Szczegóły: [Podręcznik portowania](porty.md#natywny-kompilator-xore-port-xore).
 
 ## Ograniczenia
 

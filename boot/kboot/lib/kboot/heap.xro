@@ -1,0 +1,55 @@
+// Sterta bootloadera: proste przydzielanie „bump” w obszarze od platformy
+// (UEFI: strony od firmware'u, BIOS: obszar z mapy E820). Nic nie jest zwalniane:
+// bootloader żyje krótko, a cały obszar trafia do jądra jako „bootloader reclaimable”.
+
+use import platform;
+use import cpu;
+use import kboot::mem;
+
+alocator {
+    let mut next : usize = 0;
+    let mut end : usize = 0;
+
+    fn alloc(size : usize, align : usize) -> usize {
+        if next == 0 {
+            next = platform::heap_start();
+            end = next + platform::heap_size();
+        }
+        let address : usize = (next + align - 1) / align * align;
+        if address + size > end {
+            return 0;
+        }
+        next = address + size;
+        address
+    }
+
+    fn free(address : usize, size : usize) -> unit {}
+}
+
+// Surowa pamięć (wyzerowana) dla struktur, które xore widzi tylko jako adres.
+public fn allocate(size : usize) -> usize {
+    let address : usize = alloc(size, 16);
+    if address == 0 {
+        out_of_memory();
+    }
+    mem::fill(address, 0, size);
+    address
+}
+
+// Jak `allocate`, ale pod adresem podzielnym przez `alignment` (bufory dysku).
+public fn allocate_aligned(size : usize, alignment : usize) -> usize {
+    let address : usize = alloc(size, alignment);
+    if address == 0 {
+        out_of_memory();
+    }
+    mem::fill(address, 0, size);
+    address
+}
+
+fn out_of_memory() -> unit {
+    let message : str = "kboot: brak pamięci na stercie\n";
+    for i in 0..message.len() {
+        cpu::debug_byte(message[i]);
+    }
+    cpu::halt();
+}

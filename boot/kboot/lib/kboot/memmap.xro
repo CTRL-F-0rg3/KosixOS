@@ -1,0 +1,115 @@
+// Mapa pamięci w typach protokołu Limine. Firmware daje swoją mapę (E820 albo UEFI),
+// bootloader dokłada to, co sam zajął (jądro, moduły, tablice stron, ekran),
+// a `normalize` robi z tego posortowane, rozłączne obszary.
+
+public const USABLE : u64 = 0;
+public const RESERVED : u64 = 1;
+public const ACPI_RECLAIMABLE : u64 = 2;
+public const ACPI_NVS : u64 = 3;
+public const BAD_MEMORY : u64 = 4;
+public const BOOTLOADER_RECLAIMABLE : u64 = 5;
+public const EXECUTABLE_AND_MODULES : u64 = 6;
+public const FRAMEBUFFER : u64 = 7;
+
+public const PAGE : u64 = 4096;
+
+public struct Region {
+    public base   : u64,
+    public length : u64,
+    public kind   : u64,
+}
+
+// Gdy obszary nachodzą na siebie, wygrywa ważniejszy typ (wolna pamięć zawsze przegrywa).
+fn priority(kind : u64) -> u64 = match kind {
+    0 => 0,
+    5 => 1,
+    6 => 2,
+    7 => 3,
+    2 => 4,
+    3 => 5,
+    4 => 7,
+    _ => 6,
+};
+
+fn sort_numbers(mut values : [u64]) -> unit {
+    for i in 1..values.len() {
+        let value : u64 = values[i];
+        let mut j : usize = i;
+        while j > 0 and values[j - 1] > value {
+            values[j] = values[j - 1];
+            j -= 1;
+        }
+        values[j] = value;
+    }
+}
+
+// Typ pamięci w punkcie `address` według wszystkich obszarów; `none` — dziura.
+fn kind_at(regions : [Region], address : u64) -> u64? {
+    let mut found : bool = false;
+    let mut best : u64 = 0;
+    for region in regions {
+        if region.length > 0 and address >= region.base and address - region.base < region.length {
+            if not found or priority(region.kind) > priority(best) {
+                best = region.kind;
+                found = true;
+            }
+        }
+    }
+    if found { some(best) } else { none }
+}
+
+fn page_aligned(kind : u64) -> bool = kind == USABLE or kind == BOOTLOADER_RECLAIMABLE;
+
+public fn normalize(regions : [Region]) -> [Region] {
+    let mut points : [u64] = [];
+    for region in regions {
+        if region.length == 0 {
+            continue;
+        }
+        points.push(region.base);
+        points.push(region.base + region.length);
+    }
+    sort_numbers(points);
+
+    let mut result : [Region] = [];
+    for i in 0..points.len() {
+        if i + 1 >= points.len() or points[i] == points[i + 1] {
+            continue;
+        }
+        let start : u64 = points[i];
+        let end : u64 = points[i + 1];
+        let kind : u64 = kind_at(regions, start) ?? continue;
+        let count : usize = result.len();
+        if count > 0 and result[count - 1].kind == kind and result[count - 1].base + result[count - 1].length == start {
+            result[count - 1].length += end - start;
+        } else {
+            result.push(Region { base: start, length: end - start, kind });
+        }
+    }
+
+    // Wolna pamięć tylko w całych stronach.
+    let mut aligned : [Region] = [];
+    for region in result {
+        if page_aligned(region.kind) {
+            let start : u64 = (region.base + PAGE - 1) / PAGE * PAGE;
+            let end : u64 = (region.base + region.length) / PAGE * PAGE;
+            if end > start {
+                aligned.push(Region { base: start, length: end - start, kind: region.kind });
+            }
+        } else {
+            aligned.push(Region { base: region.base, length: region.length, kind: region.kind });
+        }
+    }
+    aligned
+}
+
+// Najwyższy adres zajęty przez obszary (do mapowania HHDM).
+public fn top(regions : [Region]) -> u64 {
+    let mut highest : u64 = 0;
+    for region in regions {
+        if region.base + region.length > highest {
+            highest = region.base + region.length;
+        }
+    }
+    highest
+}

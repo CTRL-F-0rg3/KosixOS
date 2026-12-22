@@ -1,0 +1,91 @@
+// Plik wykonywalny ELF64 (jądro): segmenty PT_LOAD i punkt wejścia.
+
+use import kboot::mem;
+
+public struct Segment {
+    public offset    : u64,
+    public address   : u64,
+    public file_size : u64,
+    public size      : u64,
+    public write     : bool,
+    public execute   : bool,
+}
+
+public struct Image {
+    public entry    : u64,
+    public segments : [Segment],
+    // Najniższy i najwyższy adres wirtualny segmentów (strony).
+    public low      : u64,
+    public high     : u64,
+}
+
+const PT_LOAD : u32 = 1;
+
+public fn parse(file : usize, size : u64, machine : u16, mut error : str) -> Image? {
+    if size < 64 or mem::read32(file) != 0x464C457F {
+        error = "to nie jest plik ELF";
+        return none;
+    }
+    if mem::read8(file + 4) != 2 or mem::read8(file + 5) != 1 {
+        error = "jądro musi być 64-bitowym ELF little-endian";
+        return none;
+    }
+    if mem::read16_at(file + 18) != machine {
+        error = "jądro jest dla innego procesora";
+        return none;
+    }
+    let entry : u64 = mem::read64_at(file + 24);
+    let headers : u64 = mem::read64_at(file + 32);
+    let header_size : u64 = mem::read16_at(file + 54) as u64;
+    let count : u64 = mem::read16_at(file + 56) as u64;
+    let mut image : Image = Image { entry, segments: [], low: 0xFFFFFFFFFFFFFFFF, high: 0 };
+    for i in 0..count {
+        let header : usize = file + (headers + i * header_size) as usize;
+        if headers + (i + 1) * header_size > size {
+            break;
+        }
+        if mem::read32_at(header) != PT_LOAD {
+            continue;
+        }
+        let flags : u32 = mem::read32_at(header + 4);
+        let segment : Segment = Segment {
+            offset: mem::read64_at(header + 8),
+            address: mem::read64_at(header + 16),
+            file_size: mem::read64_at(header + 32),
+            size: mem::read64_at(header + 40),
+            write: flags & 2 != 0,
+            execute: flags & 1 != 0,
+        };
+        if segment.size == 0 {
+            continue;
+        }
+        if segment.offset + segment.file_size > size {
+            error = "segment ELF wychodzi poza plik";
+            return none;
+        }
+        let start : u64 = mem::align_down(segment.address, 4096);
+        let end : u64 = mem::align_up(segment.address + segment.size, 4096);
+        if start < image.low {
+            image.low = start;
+        }
+        if end > image.high {
+            image.high = end;
+        }
+        image.segments.push(segment);
+    }
+    if image.segments.len() == 0 {
+        error = "jądro nie ma segmentów do wczytania";
+        return none;
+    }
+    some(image)
+}
+
+// Kopiuje segmenty do pamięci fizycznej od `physical` (odpowiada adresowi `image.low`),
+// reszta segmentu (.bss) jest zerowana.
+public fn load(image : Image, file : usize, physical : u64) -> unit {
+    mem::zero(physical as usize, (image.high - image.low) as usize);
+    for segment in image.segments {
+        let target : u64 = physical + (segment.address - image.low);
+        mem::copy(target as usize, file + segment.offset as usize, segment.file_size as usize);
+    }
+}

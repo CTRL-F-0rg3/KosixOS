@@ -132,7 +132,7 @@ void addLinkModeArgs(const ToolChain &TC, const LinkMode &Mode,
   if (Mode.PIE)
     CmdArgs.push_back("-pie");
   CmdArgs.push_back("-dynamic-linker");
-  CmdArgs.push_back(Args.MakeArgString(TC.getDynamicLinker(Args)));
+  CmdArgs.push_back(Args.MakeArgString(static_cast<const toolchains::Kosix &>(TC).getDynamicLinker(Args)));
 }
 
 } // namespace

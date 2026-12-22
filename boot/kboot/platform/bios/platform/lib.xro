@@ -1,0 +1,427 @@
+// platform (BIOS, x86-64): dysk przez int 13h, mapa pamięci E820, ekran VBE, klawiatura
+// przez int 16h, RSDP z pamięci BIOS-u. Etap 2 (bios/stage2.asm) uruchamia rdzeń w trybie
+// 64-bitowym, a każde przerwanie BIOS-u wykonuje w trybie rzeczywistym (`kboot_bios_call`).
+
+use import cpu;
+use import kboot::heap;
+use import kboot::mem;
+use import kboot::memmap;
+use import kboot::memmap::Region;
+
+public const NAME : str = "BIOS";
+
+fasm {
+    section '.text' executable
+    public kboot_bios_call
+    public kboot_io_delay
+
+; Etap 2 zostawia adres swojej procedury pod 0x8008.
+kboot_bios_call:
+    mov rax, 0x8008
+    jmp qword [rax]
+
+kboot_io_delay:
+    in al, 0x80
+    ret
+}
+
+extern fn kboot_bios_call(interrupt : u32) -> unit;
+extern fn kboot_io_delay() -> unit;
+
+// Stałe adresy z bios/stage2.asm.
+const BOOT_DRIVE : usize = 0x500;
+const ALLOCATION_NEXT : usize = 0x508;
+const ALLOCATION_END : usize = 0x510;
+const ALLOCATION_START : usize = 0x518;
+const REGS : usize = 0x600;
+const DAP : usize = 0x700;
+const BOUNCE : usize = 0x70000;
+const BOUNCE_SEGMENT : u32 = 0x7000;
+// Do tego adresu pamięć niską zajmuje kboot (tablice stron etapu 2, rdzeń, bufor, stos).
+const LOW_MEMORY_END : u64 = 0x90000;
+
+const MIB : u64 = 0x100000;
+const FOUR_GIB : u64 = 0x100000000;
+const PAGE : u64 = 4096;
+const CARRY : u32 = 1;
+const ZERO : u32 = 0x40;
+
+public struct Disk {
+    drive : u8,
+}
+
+public struct Framebuffer {
+    public address     : u64,
+    public width       : u64,
+    public height      : u64,
+    public pitch       : u64,
+    public bpp         : u16,
+    public red_size    : u8,
+    public red_shift   : u8,
+    public green_size  : u8,
+    public green_shift : u8,
+    public blue_size   : u8,
+    public blue_shift  : u8,
+}
+
+// ---------- przerwania BIOS-u ----------
+
+fn interrupt(number : u32, eax : u32, ebx : u32, ecx : u32, edx : u32, esi : u32, edi : u32, es : u32) -> unit {
+    mem::write32(REGS, eax);
+    mem::write32(REGS + 4, ebx);
+    mem::write32(REGS + 8, ecx);
+    mem::write32(REGS + 12, edx);
+    mem::write32(REGS + 16, esi);
+    mem::write32(REGS + 20, edi);
+    mem::write32(REGS + 24, 0);
+    mem::write16(REGS + 28, 0);
+    mem::write16(REGS + 30, es as u16);
+    kboot_bios_call(number);
+}
+
+fn result_eax() -> u32 = mem::read32(REGS);
+fn result_ebx() -> u32 = mem::read32(REGS + 4);
+fn result_ecx() -> u32 = mem::read32(REGS + 8);
+fn flags() -> u32 = mem::read32(REGS + 32);
+fn failed() -> bool = flags() & CARRY != 0;
+
+public fn init() -> unit {}
+
+// limine_firmware_type: 0 = BIOS x86
+public fn firmware_type() -> u64 = 0;
+
+// ---------- pamięć ----------
+
+const HEAP_SIZE : usize = 0x2000000;
+const E820_SIGNATURE : u32 = 0x534D4150;
+
+public fn heap_size() -> usize = HEAP_SIZE;
+
+// Jeden wpis E820 do bufora wymiany; wynik: następny „continuation” albo `none` na końcu.
+fn e820_entry(continuation : u32) -> u32? {
+    mem::fill(BOUNCE, 0, 24);
+    mem::write32(BOUNCE + 20, 1);
+    interrupt(0x15, 0xE820, continuation, 24, E820_SIGNATURE, 0, 0, BOUNCE_SEGMENT);
+    if failed() or result_eax() != E820_SIGNATURE {
+        return none;
+    }
+    some(result_ebx())
+}
+
+// Przydział stron bierze największy wolny obszar powyżej 1 MiB i poniżej 4 GiB. Stan leży
+// w stałym miejscu pamięci niskiej, bo sterta powstaje dopiero z tego przydziału.
+fn setup_allocator() -> unit {
+    let mut best_start : u64 = 0;
+    let mut best_end : u64 = 0;
+    let mut continuation : u32 = 0;
+    let mut count : u32 = 0;
+    while count < 256 {
+        let next : u32 = e820_entry(continuation) ?? break;
+        let base : u64 = mem::read64(BOUNCE);
+        let length : u64 = mem::read64(BOUNCE + 8);
+        if mem::read32(BOUNCE + 16) == 1 {
+            let start : u64 = mem::align_up(if base < MIB { MIB } else { base }, PAGE);
+            let end : u64 = mem::align_down(if base + length > FOUR_GIB { FOUR_GIB } else { base + length }, PAGE);
+            if end > start and end - start > best_end - best_start {
+                best_start = start;
+                best_end = end;
+            }
+        }
+        count += 1;
+        if next == 0 {
+            break;
+        }
+        continuation = next;
+    }
+    mem::write64(ALLOCATION_START, best_start);
+    mem::write64(ALLOCATION_NEXT, best_start);
+    mem::write64(ALLOCATION_END, best_end);
+}
+
+public fn allocate_pages(pages : u64, below : u64) -> u64 {
+    if mem::read64(ALLOCATION_END) == 0 {
+        setup_allocator();
+    }
+    let address : u64 = mem::align_up(mem::read64(ALLOCATION_NEXT), PAGE);
+    let end : u64 = address + pages * PAGE;
+    if end > mem::read64(ALLOCATION_END) or (below != 0 and end > below) {
+        return 0;
+    }
+    mem::write64(ALLOCATION_NEXT, end);
+    address
+}
+
+// Strona poniżej 1 MiB na trampolinę procesorów pomocniczych: koniec bufora wymiany,
+// którego po wyjściu z BIOS-u nic już nie używa.
+public fn low_page() -> u64 = 0x7F000;
+
+public fn heap_start() -> usize = allocate_pages(HEAP_SIZE as u64 / PAGE, FOUR_GIB) as usize;
+
+fn bios_kind(kind : u32) -> u64 = match kind {
+    1 => memmap::USABLE,
+    3 => memmap::ACPI_RECLAIMABLE,
+    4 => memmap::ACPI_NVS,
+    5 => memmap::BAD_MEMORY,
+    _ => memmap::RESERVED,
+};
+
+// BIOS nie ma czego zamykać: oddajemy mapę E820 z tym, co zajął sam kboot.
+public fn exit_firmware(mut regions : [Region]) -> bool {
+    let mut continuation : u32 = 0;
+    let mut count : u32 = 0;
+    while count < 256 {
+        let next : u32 = e820_entry(continuation) ?? break;
+        regions.push(Region { base: mem::read64(BOUNCE), length: mem::read64(BOUNCE + 8), kind: bios_kind(mem::read32(BOUNCE + 16)) });
+        count += 1;
+        if next == 0 {
+            break;
+        }
+        continuation = next;
+    }
+    if regions.len() == 0 {
+        return false;
+    }
+    let start : u64 = mem::read64(ALLOCATION_START);
+    regions.push(Region { base: start, length: mem::read64(ALLOCATION_NEXT) - start, kind: memmap::BOOTLOADER_RECLAIMABLE });
+    regions.push(Region { base: 0x1000, length: LOW_MEMORY_END - 0x1000, kind: memmap::BOOTLOADER_RECLAIMABLE });
+    true
+}
+
+// ---------- dysk ----------
+
+const CHUNK : u64 = 64;
+
+public fn boot_disk() -> Disk? = some(Disk { drive: mem::read8(BOOT_DRIVE) });
+
+// Dysk z BIOS-u to cały dysk: partycję startową trzeba znaleźć w tablicy partycji.
+public fn whole_disk() -> bool = true;
+
+public fn sector_size(disk : Disk) -> u64 = 512;
+
+public fn read_sectors(disk : Disk, lba : u64, count : u64, buffer : usize) -> bool {
+    let mut done : u64 = 0;
+    while done < count {
+        let chunk : u64 = if count - done > CHUNK { CHUNK } else { count - done };
+        mem::write8(DAP, 16);
+        mem::write8(DAP + 1, 0);
+        mem::write16(DAP + 2, chunk as u16);
+        mem::write16(DAP + 4, 0);
+        mem::write16(DAP + 6, BOUNCE_SEGMENT as u16);
+        mem::write64(DAP + 8, lba + done);
+        interrupt(0x13, 0x4200, 0, 0, disk.drive as u32, DAP as u32, 0, 0);
+        if failed() {
+            return false;
+        }
+        mem::copy(buffer + (done * 512) as usize, BOUNCE, (chunk * 512) as usize);
+        done += chunk;
+    }
+    true
+}
+
+// ---------- ekran (VBE) ----------
+
+const VBE_OK : u32 = 0x004F;
+const MODE_INFO : usize = BOUNCE + 0x1000;
+const PREFERRED : [u64; 8] = [1280, 800, 1280, 720, 1024, 768, 800, 600];
+
+fn vbe_modes() -> [u32] {
+    let mut modes : [u32] = [];
+    mem::fill(BOUNCE, 0, 512);
+    mem::write32(BOUNCE, 0x32454256);
+    interrupt(0x10, 0x4F00, 0, 0, 0, 0, 0, BOUNCE_SEGMENT);
+    if result_eax() & 0xFFFF != VBE_OK {
+        return modes;
+    }
+    let list : usize = (mem::read16(BOUNCE + 16) as usize) * 16 + mem::read16(BOUNCE + 14) as usize;
+    let mut at : usize = list;
+    while modes.len() < 512 {
+        let mode : u16 = mem::read16(at);
+        if mode == 0xFFFF {
+            break;
+        }
+        modes.push(mode as u32);
+        at += 2;
+    }
+    modes
+}
+
+// Opis trybu w MODE_INFO; `false`, gdy to nie jest tryb 32-bitowy z liniowym buforem.
+fn query_mode(mode : u32) -> bool {
+    mem::fill(MODE_INFO, 0, 256);
+    interrupt(0x10, 0x4F01, 0, mode, 0, 0, (MODE_INFO - BOUNCE) as u32, BOUNCE_SEGMENT);
+    if result_eax() & 0xFFFF != VBE_OK {
+        return false;
+    }
+    let attributes : u16 = mem::read16(MODE_INFO);
+    attributes & 0x91 == 0x91 and mem::read8(MODE_INFO + 0x19) == 32 and mem::read8(MODE_INFO + 0x1B) == 6
+}
+
+fn mode_width() -> u64 = mem::read16(MODE_INFO + 0x12) as u64;
+fn mode_height() -> u64 = mem::read16(MODE_INFO + 0x14) as u64;
+
+// Tryb `width`×`height`; przy 0×0 — pierwszy z listy preferowanych, a w ostateczności
+// największy nie większy niż 1920×1080.
+fn choose_mode(modes : [u32], width : u64, height : u64) -> u32? {
+    if width != 0 and height != 0 {
+        for mode in modes {
+            if query_mode(mode) and mode_width() == width and mode_height() == height {
+                return some(mode);
+            }
+        }
+    }
+    for i in 0..4 as usize {
+        for mode in modes {
+            if query_mode(mode) and mode_width() == PREFERRED[i * 2] and mode_height() == PREFERRED[i * 2 + 1] {
+                return some(mode);
+            }
+        }
+    }
+    let mut best : u32? = none;
+    let mut best_area : u64 = 0;
+    for mode in modes {
+        if query_mode(mode) and mode_width() <= 1920 and mode_height() <= 1080 and mode_width() * mode_height() > best_area {
+            best_area = mode_width() * mode_height();
+            best = some(mode);
+        }
+    }
+    best
+}
+
+public fn framebuffer(width : u64, height : u64) -> Framebuffer? {
+    let modes : [u32] = vbe_modes();
+    let mode : u32 = choose_mode(modes, width, height) ?? return none;
+    if not query_mode(mode) {
+        return none;
+    }
+    interrupt(0x10, 0x4F02, mode | 0x4000, 0, 0, 0, 0, 0);
+    if result_eax() & 0xFFFF != VBE_OK {
+        return none;
+    }
+    some(Framebuffer {
+        address: mem::read32(MODE_INFO + 0x28) as u64,
+        width: mode_width(),
+        height: mode_height(),
+        pitch: mem::read16(MODE_INFO + 0x10) as u64,
+        bpp: 32,
+        red_size: mem::read8(MODE_INFO + 0x1F),
+        red_shift: mem::read8(MODE_INFO + 0x20),
+        green_size: mem::read8(MODE_INFO + 0x21),
+        green_shift: mem::read8(MODE_INFO + 0x22),
+        blue_size: mem::read8(MODE_INFO + 0x23),
+        blue_shift: mem::read8(MODE_INFO + 0x24),
+    })
+}
+
+// ---------- klawiatura i czas ----------
+
+public const KEY_NONE : u64 = 0;
+public const KEY_UP : u64 = 1;
+public const KEY_DOWN : u64 = 2;
+public const KEY_ENTER : u64 = 3;
+public const KEY_ESCAPE : u64 = 4;
+// KEY_CHARACTER + kod znaku ASCII
+public const KEY_CHARACTER : u64 = 0x100;
+
+public fn read_key() -> u64 {
+    interrupt(0x16, 0x0100, 0, 0, 0, 0, 0, 0);
+    if flags() & ZERO != 0 {
+        return KEY_NONE;
+    }
+    interrupt(0x16, 0, 0, 0, 0, 0, 0, 0);
+    let key : u32 = result_eax();
+    let scan : u32 = (key >> 8) & 0xFF;
+    let character : u32 = key & 0xFF;
+    if scan == 0x48 {
+        return KEY_UP;
+    }
+    if scan == 0x50 {
+        return KEY_DOWN;
+    }
+    if scan == 0x1C or character == 0x0D {
+        return KEY_ENTER;
+    }
+    if scan == 0x01 {
+        return KEY_ESCAPE;
+    }
+    if character != 0 {
+        return KEY_CHARACTER + character as u64;
+    }
+    KEY_NONE
+}
+
+// int 15h AH=86h czeka zadaną liczbę mikrosekund; bez niego — opóźnienia portu 0x80 (~1 µs).
+public fn sleep_ms(milliseconds : u64) -> unit {
+    let microseconds : u64 = milliseconds * 1000;
+    interrupt(0x15, 0x8600, 0, (microseconds >> 16) as u32, (microseconds & 0xFFFF) as u32, 0, 0, 0);
+    if failed() {
+        for i in 0..microseconds {
+            kboot_io_delay();
+        }
+    }
+}
+
+// Zegar co `milliseconds` z licznika BIOS-u pod 0x46C (18,2 tyknięcia na sekundę). Uchwyt to
+// adres pary: ostatnie tyknięcie i okres w tyknięciach.
+const BIOS_TICKS : usize = 0x46C;
+const TICK_US : u64 = 54925;
+
+public fn timer(milliseconds : u64) -> u64 {
+    let state : usize = heap::allocate(16);
+    let period : u64 = (milliseconds * 1000 + TICK_US / 2) / TICK_US;
+    mem::write64(state, mem::read32(BIOS_TICKS) as u64);
+    mem::write64(state + 8, if period == 0 { 1 } else { period });
+    state as u64
+}
+
+public fn timer_fired(timer : u64) -> bool {
+    let state : usize = timer as usize;
+    let now : u64 = mem::read32(BIOS_TICKS) as u64;
+    let last : u64 = mem::read64(state);
+    // o północy licznik wraca do zera
+    if now < last or now - last >= mem::read64(state + 8) {
+        mem::write64(state, now);
+        return true;
+    }
+    false
+}
+
+public fn timer_stop(timer : u64) -> unit {}
+
+// ---------- tablice firmware'u ----------
+
+fn rsdp_at(address : usize) -> bool {
+    if mem::read64(address) != 0x2052545020445352 {
+        return false;
+    }
+    let mut sum : u32 = 0;
+    for i in 0..20 as usize {
+        sum += mem::read8(address + i) as u32;
+    }
+    sum & 0xFF == 0
+}
+
+// "RSD PTR " w pierwszym KiB EBDA albo w obszarze 0xE0000-0xFFFFF (co 16 bajtów).
+public fn rsdp() -> u64 {
+    let ebda : usize = (mem::read16(0x40E) as usize) << 4;
+    if ebda >= 0x80000 and ebda < 0xA0000 {
+        let mut at : usize = ebda;
+        while at < ebda + 1024 {
+            if rsdp_at(at) {
+                return at as u64;
+            }
+            at += 16;
+        }
+    }
+    let mut at : usize = 0xE0000;
+    while at < 0x100000 {
+        if rsdp_at(at) {
+            return at as u64;
+        }
+        at += 16;
+    }
+    0
+}
+
+public fn device_tree() -> u64 = 0;
+public fn system_table_address() -> u64 = 0;
+public fn boot_hart_id() -> u64 = 0;

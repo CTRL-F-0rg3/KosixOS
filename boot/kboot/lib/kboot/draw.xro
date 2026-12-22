@@ -1,0 +1,240 @@
+// Rysowanie menu: najpierw do bufora w pamięci (kolory 0xRRGGBB), potem na ekran w formacie
+// pikseli karty (`present`), więc nic nie miga. Bufor ekranu bywa pamięcią bez cache (wtedy każdy
+// zapis jest bardzo wolny), dlatego `present` pamięta, co już pokazał, i zapisuje tylko zmiany.
+
+use import platform;
+use import kboot::font;
+use import kboot::font::Glyph;
+use import kboot::heap;
+use import kboot::mem;
+
+public const BODY : u64 = 0;
+public const SMALL : u64 = 1;
+public const TITLE : u64 = 2;
+
+// Znak `?` zamiast tych, których nie ma w czcionce.
+const QUESTION : usize = 31;
+
+public struct Canvas {
+    public buffer : usize,
+    public width  : u64,
+    public height : u64,
+    screen        : platform::Framebuffer,
+    shown         : usize,
+}
+
+// Wartość, której nie ma żaden kolor 0xRRGGBB, więc pierwsze `present` zapisze cały ekran.
+const UNKNOWN : u8 = 0xff;
+
+public fn canvas(screen : platform::Framebuffer) -> Canvas {
+    let size : usize = (screen.width * screen.height * 4) as usize;
+    let shown : usize = heap::allocate_aligned(size, 4096);
+    mem::fill(shown, UNKNOWN, size);
+    Canvas { buffer: heap::allocate_aligned(size, 4096), width: screen.width, height: screen.height, screen, shown }
+}
+
+fn pixel_address(c : Canvas, x : u64, y : u64) -> usize = c.buffer + ((y * c.width + x) * 4) as usize;
+
+public fn mix(background : u32, foreground : u32, alpha : u32) -> u32 {
+    if alpha >= 255 {
+        return foreground;
+    }
+    let inverse : u32 = 255 - alpha;
+    let red : u32 = ((background >> 16 & 255) * inverse + (foreground >> 16 & 255) * alpha) / 255;
+    let green : u32 = ((background >> 8 & 255) * inverse + (foreground >> 8 & 255) * alpha) / 255;
+    let blue : u32 = ((background & 255) * inverse + (foreground & 255) * alpha) / 255;
+    red << 16 | green << 8 | blue
+}
+
+public fn blend(c : Canvas, x : u64, y : u64, color : u32, alpha : u32) -> unit {
+    if x >= c.width or y >= c.height or alpha == 0 {
+        return;
+    }
+    let at : usize = pixel_address(c, x, y);
+    mem::write32(at, mix(mem::read32(at), color, alpha));
+}
+
+public fn fill(c : Canvas, x : u64, y : u64, width : u64, height : u64, color : u32, alpha : u32) -> unit {
+    let right : u64 = if x + width > c.width { c.width } else { x + width };
+    let bottom : u64 = if y + height > c.height { c.height } else { y + height };
+    for row in y..bottom {
+        for column in x..right {
+            let at : usize = pixel_address(c, column, row);
+            mem::write32(at, if alpha >= 255 { color } else { mix(mem::read32(at), color, alpha) });
+        }
+    }
+}
+
+// Pionowy gradient przez cały ekran.
+public fn gradient(c : Canvas, top : u32, bottom : u32) -> unit {
+    for row in 0..c.height {
+        let color : u32 = mix(top, bottom, (row * 255 / c.height) as u32);
+        let start : usize = pixel_address(c, 0, row);
+        for column in 0..c.width {
+            mem::write32(start + (column * 4) as usize, color);
+        }
+    }
+}
+
+// Pokrycie piksela w rogu zaokrąglenia (0..255), liczone z 4×4 próbek.
+fn corner_coverage(dx : u64, dy : u64, radius : u64) -> u32 {
+    let mut inside : u32 = 0;
+    let r4 : u64 = radius * 4;
+    for sy in 0..4 as u64 {
+        for sx in 0..4 as u64 {
+            let px : u64 = dx * 4 + sx;
+            let py : u64 = dy * 4 + sy;
+            let ox : u64 = if px < r4 { r4 - px } else { 0 };
+            let oy : u64 = if py < r4 { r4 - py } else { 0 };
+            if ox * ox + oy * oy <= r4 * r4 {
+                inside += 1;
+            }
+        }
+    }
+    inside * 255 / 16
+}
+
+// Prostokąt z zaokrąglonymi rogami, półprzezroczysty (`alpha` 0..255).
+public fn rounded(c : Canvas, x : u64, y : u64, width : u64, height : u64, radius : u64, color : u32, alpha : u32) -> unit {
+    for row in 0..height {
+        for column in 0..width {
+            let dx : u64 = if column < radius { column } elif column >= width - radius { width - 1 - column } else { radius };
+            let dy : u64 = if row < radius { row } elif row >= height - radius { height - 1 - row } else { radius };
+            let coverage : u32 = if dx < radius and dy < radius { corner_coverage(dx, dy, radius) } else { 255 };
+            blend(c, x + column, y + row, color, coverage * alpha / 255);
+        }
+    }
+}
+
+// ---------- tekst ----------
+
+fn glyph(face : u64, index : usize) -> Glyph = match face {
+    0 => font::body_glyph(index),
+    1 => font::small_glyph(index),
+    _ => font::title_glyph(index),
+};
+
+fn coverage(face : u64, index : usize) -> u8 = match face {
+    0 => font::body_data(index),
+    1 => font::small_data(index),
+    _ => font::title_data(index),
+};
+
+public fn line_height(face : u64) -> u64 = match face {
+    0 => font::BODY_HEIGHT,
+    1 => font::SMALL_HEIGHT,
+    _ => font::TITLE_HEIGHT,
+};
+
+// Następny znak UTF-8 od `at`: kod i długość w bajtach.
+fn decode(text : str, at : usize) -> u64 {
+    let first : u32 = text[at] as u32;
+    if first < 0x80 or at + 1 >= text.len() {
+        return 1 << 32 | first as u64;
+    }
+    if first & 0xE0 == 0xC0 {
+        return 2 << 32 | ((first & 0x1F) << 6 | (text[at + 1] as u32 & 0x3F)) as u64;
+    }
+    if first & 0xF0 == 0xE0 and at + 2 < text.len() {
+        let code : u32 = (first & 0x0F) << 12 | (text[at + 1] as u32 & 0x3F) << 6 | (text[at + 2] as u32 & 0x3F);
+        return 3 << 32 | code as u64;
+    }
+    1 << 32 | '?' as u64
+}
+
+public fn text_width(face : u64, value : str) -> u64 {
+    let mut width : u64 = 0;
+    let mut at : usize = 0;
+    while at < value.len() {
+        let decoded : u64 = decode(value, at);
+        at += (decoded >> 32) as usize;
+        match font::glyph_index(decoded as u32) {
+            some(index) => width += glyph(face, index).advance,
+            none => width += glyph(face, QUESTION).advance,
+        }
+    }
+    width
+}
+
+// Tekst od punktu (x, y) — y to górna krawędź wiersza. Wynik: szerokość.
+public fn text(c : Canvas, face : u64, x : u64, y : u64, value : str, color : u32) -> u64 {
+    let mut pen : u64 = x;
+    let mut at : usize = 0;
+    while at < value.len() {
+        let decoded : u64 = decode(value, at);
+        at += (decoded >> 32) as usize;
+        let index : usize = font::glyph_index(decoded as u32) ?? QUESTION;
+        let g : Glyph = glyph(face, index);
+        let left : i64 = pen as i64 + g.x;
+        for row in 0..g.rows {
+            for column in 0..g.width {
+                let alpha : u8 = coverage(face, g.data + (row * g.width + column) as usize);
+                let px : i64 = left + column as i64;
+                if alpha != 0 and px >= 0 {
+                    blend(c, px as u64, y + g.y + row, color, alpha as u32);
+                }
+            }
+        }
+        pen += g.advance;
+    }
+    pen - x
+}
+
+public fn number(c : Canvas, face : u64, x : u64, y : u64, value : u64, color : u32) -> u64 {
+    let digits : str = "0123456789";
+    let mut divisor : u64 = 1;
+    while value / divisor >= 10 {
+        divisor *= 10;
+    }
+    let mut pen : u64 = x;
+    while divisor > 0 {
+        let digit : usize = (value / divisor % 10) as usize;
+        pen += text(c, face, pen, y, digits[digit..digit + 1], color);
+        divisor /= 10;
+    }
+    pen - x
+}
+
+// ---------- ekran ----------
+
+fn pack(screen : platform::Framebuffer, color : u32) -> u32 {
+    let red : u32 = (color >> 16 & 255) >> (8 - screen.red_size as u32);
+    let green : u32 = (color >> 8 & 255) >> (8 - screen.green_size as u32);
+    let blue : u32 = (color & 255) >> (8 - screen.blue_size as u32);
+    red << screen.red_shift as u32 | green << screen.green_shift as u32 | blue << screen.blue_shift as u32
+}
+
+public fn present(c : Canvas) -> unit {
+    let screen : platform::Framebuffer = c.screen;
+    let native : bool = screen.red_shift == 16 and screen.green_shift == 8 and screen.blue_shift == 0
+        and screen.red_size == 8 and screen.green_size == 8 and screen.blue_size == 8;
+    let pairs : u64 = c.width / 2;
+    for row in 0..c.height {
+        let offset : usize = (row * c.width * 4) as usize;
+        let source : usize = c.buffer + offset;
+        let shown : usize = c.shown + offset;
+        let target : usize = (screen.address + row * screen.pitch) as usize;
+        for pair in 0..pairs {
+            let at : usize = (pair * 8) as usize;
+            let colors : u64 = mem::read64(source + at);
+            if colors == mem::read64(shown + at) {
+                continue;
+            }
+            mem::write64(shown + at, colors);
+            if native {
+                mem::write64(target + at, colors);
+            } else {
+                mem::write32(target + at, pack(screen, colors as u32));
+                mem::write32(target + at + 4, pack(screen, (colors >> 32) as u32));
+            }
+        }
+        if c.width % 2 == 1 {
+            let at : usize = ((c.width - 1) * 4) as usize;
+            let color : u32 = mem::read32(source + at);
+            if color != mem::read32(shown + at) {
+                mem::write32(shown + at, color);
+                mem::write32(target + at, if native { color } else { pack(screen, color) });
+            }
+        }
+    }
+}

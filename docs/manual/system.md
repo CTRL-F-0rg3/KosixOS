@@ -38,6 +38,8 @@ KosixOS jest systemem z **mikrojądrem** dla x86_64 (UEFI i BIOS), z planowanym 
 4. `fsd` montuje KosixFS (`file:`) i partycję FAT (`boot:`); w trybie live korzeniem jest ramdysk.
 5. `greeter` prowadzi sesję: uruchamia `login-screen`, a po zalogowaniu `kterm` jako użytkownik; `kterm` startuje programy z `/etc/sys/session` (np. środowisko Aurora).
 
+Zamiast Limine obraz może startować własnym bootloaderem **kboot** (xore i FASM, ten sam protokół i ten sam `limine.conf`): `just img-kboot`, `just run-kboot`. Opis: [kboot, bootloader KosixOS](bootloader.md).
+
 | Moduł | Uprawnienia | Rola |
 |---|---|---|
 | `fsd` | `blk` | systemy plików `file:`, `boot:`, `install:` |

@@ -370,11 +370,35 @@ Przepis kopiuje te pliki z `build/cross` do `build/sysroot` i do obrazu (`/usr/l
 - `LLVM_TARGETS_TO_BUILD=all`: xore inicjalizuje wszystkie platformy LLVM i w KosixOS też może kompilować na inne systemy;
 - `LLVM_HOST_TRIPLE` i `LLVM_DEFAULT_TARGET_TRIPLE` = `x86_64-unknown-kosix`;
 - `LLVM_BUILD_LLVM_DYLIB` i `LLVM_LINK_LLVM_DYLIB`;
-- bez zlib, zstd, libxml2, terminfo i testów.
+- bez zlib, zstd, libxml2, terminfo i testów;
+- `CMAKE_EXE_LINKER_FLAGS=-Wl,-rpath-link,build/cross/x86_64-kosix/lib`: programy w C linkowane z `libLLVM.so` (np. `clang-fuzzer-dictionary`) muszą znaleźć jej zależności `libstdc++.so.6` i `libgcc_s.so.1`;
+- `LLVM_APPEND_VC_REV=OFF`: `clang --version` nie podaje adresu repozytorium git KosixOS.
 
 Narzędzia do tablegen CMake buduje najpierw kompilatorem hosta. Na 4 rdzeniach całość trwa kilka godzin. Wynik trafia do `build/root/usr` (obraz) i do `build/sysroot/usr` (nagłówki i `libLLVM.so` do budowania programów, które go używają).
 
-W obrazie `cc` pozostaje tcc. Port dodaje `clang`, `clang++`, `c++` i `ld` (= `ld.lld`).
+W obrazie `cc` pozostaje tcc. Port dodaje `clang`, `clang++`, `c++` i `ld` (= `ld.lld`), a w `/usr/lib` `libLLVM.so.23.1` (ok. 160 MiB) i `libclang-cpp.so.23.1` (ok. 75 MiB).
+
+## Natywny kompilator xore (port `xore`)
+
+`bash ports/build.sh xore` buduje kompilator z submodułu `Xore-L` kompilatorem xore z hosta dla `x86_64-unknown-kosix` i linkuje go z `libLLVM.so`. Linkuje przez mały wrapper `x86_64-kosix-dynamic-gcc` z `-rpath-link` do bibliotek C++ cross-toolchainu, bo w `build/sysroot/usr/lib` leży zaślepka `libgcc_s.so.1` z portu `rust`. Do obrazu trafiają `/usr/bin/xore`, biblioteki `core` i `std` w `/usr/lib/xore` i podręcznik `/usr/share/doc/xore/xore-manual.pdf`. W systemie xore linkuje programy przez `clang`.
+
+## Test
+
+W QEMU (obraz `build/xore-test.img`) w terminalu KosixOS:
+
+```text
+$ xore --version
+xore 0.1.0 (LLVM 23.1.5, selfhost)
+$ clang --version
+clang version 23.1.5
+Target: x86_64-unknown-kosix
+$ xore run w.xore
+   Compiling w (x86_64-unknown-kosix)
+    Finished in 8.68s
+xore w KosixOS: 42
+$ clang c.c -o c && ./c
+clang w KosixOS: 42
+```
 
 # Rust
 
@@ -502,6 +526,67 @@ Cały workspace `userspace/std` (`hello-std`, `egui-demo`, `cube-app-meneger`, `
 
 Port `rust` umieszcza w obrazie oficjalne binarki rustc i cargo dla musl wraz z `~/.cargo/config.toml`, więc `cargo build` i `cargo run` działają w samym KosixOS. Jest to port bazowy: `just iso` dobudowuje go, jeśli go brakuje. To nadal binarki linuksowe (patrz „Porty przeniesione z udawanego Linuksa”), do zastąpienia rustc zbudowanym ze źródeł z targetem `kosix`.
 
+# RustPython (port `rustpython`)
+
+RustPython to interpreter Pythona 3 napisany w Ruście. Jego źródła są w `userspace/RustPython`. Port buduje go na własnym celu `x86_64-unknown-kosix` toolchainem `kosix` (port `rust-kosix`), bez udawania Linuksa. W obrazie daje:
+
+| Plik | Co to jest |
+|---|---|
+| `/usr/bin/rustpython` | interpreter: statyczny ELF, ok. 26 MiB po `strip` |
+| `/usr/bin/python3`, `/usr/bin/python` | dowiązania do `rustpython` |
+| `/usr/lib/rustpython` | biblioteka standardowa Pythona (`Lib/` bez `test`, `idlelib`, `tkinter`, `turtledemo`), ok. 15 MiB |
+
+## Budowanie
+
+```sh
+just ports rustpython     # bash ports/build.sh rustpython
+```
+
+Przepis `ports/rustpython/recipe.sh`:
+
+1. Jeśli trzeba, buduje toolchain `kosix`.
+2. Wykonuje `cargo +kosix build --release --target x86_64-unknown-kosix -Zbuild-std=std,panic_abort`. Funkcje: `malachite-bigint`, `threading`, `stdlib`, `stdio`, `importlib`, `host_env`, `doc`, `ucd_3_2_0`, bez `ssl` i `mimalloc`.
+3. `BUILDTIME_RUSTPYTHONPATH=/usr/lib/rustpython` wpisuje do programu ścieżkę biblioteki standardowej, więc interpreter nie potrzebuje zmiennej `RUSTPYTHONPATH`.
+4. Kopiuje binarkę (po `x86_64-kosix-strip`) i `Lib/` do `build/root`.
+
+Pierwsze budowanie trwa ok. 25 minut na 4 rdzeniach, kolejne kilka sekund (`build/rustpython-target`).
+
+## Zmiany dla KosixOS
+
+| Miejsce | Zmiana |
+|---|---|
+| `Cargo.toml` (`[patch.crates-io]`, `[patch."…pymath.git"]`) | crate'y przerobione przez port `rust-kosix` (`libc`, `rustix`, `getrandom` ×3, `cap-primitives`, `nix` ×2, `socket2`, `termios`, `libloading` ×2, `mac_address`, `errno`, `pymath`) |
+| `crates/vm/src/stdlib/sys.rs` | `sys.platform == "kosix"` |
+| `crates/host_env/src/posix.rs` | zamykanie deskryptorów przy `fork`+`exec` pętlą po numerach, bo KosixOS nie ma katalogu `/proc/self/fd` |
+| `crates/host_env/src/socket.rs` | `SOMAXCONN` z biblioteki C (jak na Linuksie), bez zapasowej definicji |
+
+Moduły Pythona, które sprawdzają `sys.platform == "linux"`, wybierają na KosixOS ogólną ścieżkę POSIX.
+
+## Test
+
+`python3 -c 'print(2**100)'` i skrypt z testami w QEMU (obraz `build/xore-test.img`). Wynik w terminalu KosixOS:
+
+```text
+1267650600228229401496703205376
+py 3.15.0.alpha kosix posix
+math 1.4142135623730951 328350
+json {"a": [1, 2.5, null], "ok": true}
+re ['1', '22', '333']
+os /root True True
+file zapis
+thread [42]
+random True time True
+subprocess 0 4 platform kosix
+```
+
+Sprawdzone: liczby całkowite dowolnej wielkości, `math`, `json`, `re`, `os.getcwd`/`listdir`/`getpid`, zapis i odczyt pliku, `threading`, `random` (przez `getrandom()`), `time` i `subprocess.run(["nproc"])` z przechwyceniem wyjścia.
+
+## Ograniczenia
+
+- Brak `ssl`/`hashlib` z OpenSSL: KosixOS nie ma jeszcze TLS.
+- Pierwsze `import` modułu kompiluje plik `.py`, więc start z dużą liczbą importów jest wolniejszy niż w CPythonie.
+- `ctypes` ładuje biblioteki przez `dlopen` z dynamicznego linkera musl. Interpreter jest statyczny, więc `ctypes.CDLL` nie działa.
+
 # Stan portów
 
 | Port | Stan | Uwagi |
@@ -512,6 +597,10 @@ Port `rust` umieszcza w obrazie oficjalne binarki rustc i cargo dla musl wraz z 
 | `tinycc` | działa | `cc` w systemie, kompiluje programy z `libkosix` |
 | `libkosix`, `sys` | działa | biblioteki C i C++ systemu, testy `test-*`, gra `krypta`, `sysgallery` |
 | `rust` | działa | rustc i cargo w systemie |
+| `rust-kosix` | działa | toolchain rustup `kosix`: std i crate'y z `target_os = "kosix"` |
+| `rustpython` | działa | Python 3 (`python3`) na własnym celu KosixOS |
+| `llvm` | działa | LLVM 23, clang, lld dla KosixOS; `clang` kompiluje i linkuje programy w samym systemie |
+| `xore` | działa | kompilator xore działający w KosixOS (`xore build`, `xore run`) |
 | `java` | działa | OpenJDK 27 zbudowany ze źródeł dla KosixOS: `java`, `javac`, `jshell` (`--execution local`), `jar`, `javap`; patrz [OpenJDK](#openjdk-port-java) |
 | `minecraft` | działa | `just minecraft`: SDL3 z backendem `kosix`, OpenAL, nakładka glibc |
 | `ffmpeg`, `vlc-kosix` | w budowie | moduły VLC: obraz przez `kx_window`, dźwięk do `audio:pcm` |

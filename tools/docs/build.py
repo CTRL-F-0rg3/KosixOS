@@ -106,9 +106,9 @@ class Lang:
         return known + rest
 
 
-PL = Lang("pl", "", DOCS / "manual", ["aplikacje", "sterowniki", "system", "porty"], {
+PL = Lang("pl", "", DOCS / "manual", ["aplikacje", "sterowniki", "system", "porty", "bootloader"], {
     "docs": "Dokumentacja", "start": "Start", "toc": "Spis treści", "download": "Pobierz PDF",
-    "nav": ["Aplikacje", "Sterowniki", "System", "Porty"], "other": "EN",
+    "nav": ["Aplikacje", "Sterowniki", "System", "Porty", "Bootloader"], "other": "EN",
     "hero": "Dokumentacja KosixOS",
     "lead": "Podręczniki dla twórców aplikacji, sterowników i portów oraz pełna dokumentacja API bibliotek systemu.",
     "manuals": "Podręczniki", "manuals_sub": "Do czytania w przeglądarce albo jako PDF.",
@@ -122,9 +122,9 @@ PL = Lang("pl", "", DOCS / "manual", ["aplikacje", "sterowniki", "system", "port
     "generated": "wygenerowano",
 })
 
-EN = Lang("en", "en/", DOCS / "manual" / "en", ["applications", "drivers", "system", "porting"], {
+EN = Lang("en", "en/", DOCS / "manual" / "en", ["applications", "drivers", "system", "porting", "bootloader"], {
     "docs": "Documentation", "start": "Home", "toc": "Contents", "download": "Download PDF",
-    "nav": ["Applications", "Drivers", "System", "Porting"], "other": "PL",
+    "nav": ["Applications", "Drivers", "System", "Porting", "Bootloader"], "other": "PL",
     "hero": "KosixOS Documentation",
     "lead": "Manuals for application, driver and port developers, and the complete API reference of the system libraries.",
     "manuals": "Manuals", "manuals_sub": "Read them in the browser or as PDF.",

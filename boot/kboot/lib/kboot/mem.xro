@@ -1,0 +1,101 @@
+// Pamięć pod adresem: odczyt i zapis liczb, kopiowanie, wypełnianie.
+// Bootloader pracuje na adresach fizycznych (firmware mapuje pamięć 1:1).
+
+public fn read8(address : usize) -> u8 {
+    unsafe { (address as *u8)[0] }
+}
+
+public fn read16(address : usize) -> u16 {
+    unsafe { (address as *u16)[0] }
+}
+
+public fn read32(address : usize) -> u32 {
+    unsafe { (address as *u32)[0] }
+}
+
+public fn read64(address : usize) -> u64 {
+    unsafe { (address as *u64)[0] }
+}
+
+public fn write8(address : usize, value : u8) -> unit {
+    unsafe { (address as *u8)[0] = value; }
+}
+
+public fn write16(address : usize, value : u16) -> unit {
+    unsafe { (address as *u16)[0] = value; }
+}
+
+public fn write32(address : usize, value : u32) -> unit {
+    unsafe { (address as *u32)[0] = value; }
+}
+
+public fn write64(address : usize, value : u64) -> unit {
+    unsafe { (address as *u64)[0] = value; }
+}
+
+// Odczyt bez wyrównania (pola struktur dyskowych bywają pod nieparzystymi adresami).
+public fn read16_at(address : usize) -> u16 = read8(address) as u16 | (read8(address + 1) as u16) << 8;
+
+public fn read32_at(address : usize) -> u32 = read16_at(address) as u32 | (read16_at(address + 2) as u32) << 16;
+
+public fn read64_at(address : usize) -> u64 = read32_at(address) as u64 | (read32_at(address + 4) as u64) << 32;
+
+public fn copy(destination : usize, source : usize, count : usize) -> unit {
+    let mut done : usize = 0;
+    if (destination | source) & 7 == 0 {
+        unsafe {
+            let to : *u64 = destination as *u64;
+            let from : *u64 = source as *u64;
+            let words : usize = count / 8;
+            for i in 0..words {
+                to[i] = from[i];
+            }
+        }
+        done = count / 8 * 8;
+    }
+    unsafe {
+        let to : *u8 = destination as *u8;
+        let from : *u8 = source as *u8;
+        for i in done..count {
+            to[i] = from[i];
+        }
+    }
+}
+
+public fn fill(destination : usize, value : u8, count : usize) -> unit {
+    let mut done : usize = 0;
+    if destination & 7 == 0 {
+        let byte : u64 = value as u64;
+        let word : u64 = byte * 0x0101010101010101;
+        unsafe {
+            let to : *u64 = destination as *u64;
+            for i in 0..count / 8 {
+                to[i] = word;
+            }
+        }
+        done = count / 8 * 8;
+    }
+    unsafe {
+        let to : *u8 = destination as *u8;
+        for i in done..count {
+            to[i] = value;
+        }
+    }
+}
+
+public fn zero(destination : usize, count : usize) -> unit {
+    fill(destination, 0, count);
+}
+
+public fn equal(left : usize, right : usize, count : usize) -> bool {
+    for i in 0..count {
+        if read8(left + i) != read8(right + i) {
+            return false;
+        }
+    }
+    true
+}
+
+public fn align_up(value : u64, alignment : u64) -> u64 = (value + alignment - 1) / alignment * alignment;
+
+public fn align_down(value : u64, alignment : u64) -> u64 = value / alignment * alignment;

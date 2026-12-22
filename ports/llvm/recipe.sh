@@ -25,7 +25,8 @@ dynamic_toolchain_file() {
 }
 
 # All targets, like the host LLVM: xore initializes every LLVM target and can
-# cross-compile from inside KosixOS.
+# cross-compile from inside KosixOS. C programs linked against libLLVM.so (gcc, not g++)
+# need -rpath-link to find its libstdc++.so.6 dependency.
 configure_llvm() {
 	local src=$1 dir=$2
 	cmake -S "$src/llvm" -B "$dir" -G Ninja \
@@ -49,6 +50,8 @@ configure_llvm() {
 		-DLLVM_ENABLE_LIBPFM=OFF \
 		-DLLVM_ENABLE_TERMINFO=OFF \
 		-DLLVM_PARALLEL_LINK_JOBS=1 \
+		-DLLVM_APPEND_VC_REV=OFF \
+		-DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath-link,$CROSS/$TARGET/lib" \
 		-DCLANG_ENABLE_STATIC_ANALYZER=OFF \
 		-DCLANG_PLUGIN_SUPPORT=OFF \
 		-DCLANG_DEFAULT_RTLIB=libgcc \

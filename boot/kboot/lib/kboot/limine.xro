@@ -1,0 +1,335 @@
+// Protokół Limine (rewizja bazowa 3): jądro zostawia w swoim obrazie żądania z magicznymi
+// numerami, a bootloader wpisuje do nich wskaźniki na odpowiedzi. Wszystkie wskaźniki
+// w odpowiedziach są adresami w HHDM (pamięć fizyczna + `hhdm`).
+
+use import cpu;
+use import kboot::mem;
+use import kboot::text;
+use import kboot::memmap::Region;
+
+const COMMON_MAGIC_A : u64 = 0xc7b1dd30df4c8b88;
+const COMMON_MAGIC_B : u64 = 0x0a82e883a194f07b;
+const BASE_REVISION_A : u64 = 0xf9562b2d5c95a6c8;
+const BASE_REVISION_B : u64 = 0x6a7b384944536bdc;
+public const SUPPORTED_BASE_REVISION : u64 = 3;
+
+// Trzecie słowo identyfikatora żądania.
+const BOOTLOADER_INFO : u64 = 0xf55038d8e2a1202f;
+const EXECUTABLE_CMDLINE : u64 = 0x4b161536e598651e;
+const FIRMWARE_TYPE : u64 = 0x8c2f75d90bef28a8;
+const STACK_SIZE : u64 = 0x224ef0460a8e8926;
+const HHDM : u64 = 0x48dcf1cb8ad2b852;
+const FRAMEBUFFER : u64 = 0x9d5827dcd881dd75;
+const PAGING_MODE : u64 = 0x95c1a0edab0944cb;
+const MEMMAP : u64 = 0x67cf3d9d378a806f;
+const ENTRY_POINT : u64 = 0x13d86c035a1cd3e1;
+const EXECUTABLE_FILE : u64 = 0xad97e90e83f1ed67;
+const MODULE : u64 = 0x3e7e279702be32af;
+const RSDP : u64 = 0xc5e77b6b397e7b43;
+const EFI_SYSTEM_TABLE : u64 = 0x5ceba5163eaaf6d6;
+const EXECUTABLE_ADDRESS : u64 = 0x71ba76863cc55f63;
+const DTB : u64 = 0xb40ddb48fb54bac7;
+const RISCV_BSP_HARTID : u64 = 0x1369359f025525f9;
+const MP : u64 = 0x95a67b819a1b857e;
+
+public struct Request {
+    public kind    : u64,
+    // Adres fizyczny żądania (w skopiowanym obrazie jądra).
+    public address : u64,
+}
+
+public struct Scan {
+    public requests      : [Request],
+    // Rewizja bazowa jądra (0, gdy jądro jej nie podaje).
+    public base_revision : u64,
+}
+
+// Żądania i znacznik rewizji w obrazie jądra `[physical, physical + size)`.
+public fn scan(physical : u64, size : u64) -> Scan {
+    let mut result : Scan = Scan { requests: [], base_revision: 0 };
+    let mut offset : u64 = 0;
+    while offset + 32 <= size {
+        let at : usize = (physical + offset) as usize;
+        let first : u64 = mem::read64(at);
+        if first == COMMON_MAGIC_A and mem::read64(at + 8) == COMMON_MAGIC_B {
+            result.requests.push(Request { kind: mem::read64(at + 16), address: physical + offset });
+            offset += 40;
+            continue;
+        }
+        if first == BASE_REVISION_A and mem::read64(at + 8) == BASE_REVISION_B {
+            let wanted : u64 = mem::read64(at + 16);
+            result.base_revision = wanted;
+            if wanted <= SUPPORTED_BASE_REVISION {
+                mem::write64(at + 8, wanted);
+                mem::write64(at + 16, 0);
+            }
+            offset += 24;
+            continue;
+        }
+        offset += 8;
+    }
+    result
+}
+
+fn find(scan : Scan, kind : u64) -> u64 {
+    for request in scan.requests {
+        if request.kind == kind {
+            return request.address;
+        }
+    }
+    0
+}
+
+// Rozmiar stosu, o który prosi jądro (0 — domyślny).
+public fn requested_stack_size(scan : Scan) -> u64 {
+    let request : u64 = find(scan, STACK_SIZE);
+    if request == 0 { 0 } else { mem::read64((request + 48) as usize) }
+}
+
+// Punkt wejścia z żądania „entry point” (0 — z nagłówka ELF).
+public fn requested_entry(scan : Scan) -> u64 {
+    let request : u64 = find(scan, ENTRY_POINT);
+    if request == 0 { 0 } else { mem::read64((request + 48) as usize) }
+}
+
+// Żądanie uruchomienia procesorów pomocniczych (adres fizyczny, 0 — brak).
+public fn mp_request(scan : Scan) -> u64 = find(scan, MP);
+
+// Pamięć na odpowiedzi (przydzielona przed wyjściem z firmware'u).
+public struct Arena {
+    next : u64,
+    end  : u64,
+    hhdm : u64,
+}
+
+public fn arena(physical : u64, size : u64, hhdm : u64) -> Arena = Arena { next: physical, end: physical + size, hhdm };
+
+fn take(mut arena : Arena, size : u64) -> u64 {
+    let address : u64 = mem::align_up(arena.next, 16);
+    if address + size > arena.end {
+        return 0;
+    }
+    arena.next = address + size;
+    mem::zero(address as usize, size as usize);
+    address
+}
+
+fn virtual(arena : Arena, physical : u64) -> u64 = if physical == 0 { 0 } else { physical + arena.hhdm };
+
+fn string(mut arena : Arena, value : str) -> u64 {
+    let address : u64 = take(arena, value.len() as u64 + 1);
+    mem::copy(address as usize, text::address(value), value.len());
+    virtual(arena, address)
+}
+
+public struct LoadedFile {
+    public address         : u64,
+    public size            : u64,
+    public path            : str,
+    public string          : str,
+    public partition_index : u32,
+}
+
+public struct Framebuffer {
+    public address     : u64,
+    public width       : u64,
+    public height      : u64,
+    public pitch       : u64,
+    public bpp         : u16,
+    public red_size    : u8,
+    public red_shift   : u8,
+    public green_size  : u8,
+    public green_shift : u8,
+    public blue_size   : u8,
+    public blue_shift  : u8,
+}
+
+public struct Boot {
+    public hhdm             : u64,
+    public firmware_type    : u64,
+    public paging_mode      : u64,
+    public kernel           : LoadedFile,
+    public kernel_physical  : u64,
+    public kernel_virtual   : u64,
+    public cmdline          : str,
+    public framebuffer      : Framebuffer?,
+    public modules          : [LoadedFile],
+    public memory_map       : [Region],
+    public rsdp             : u64,
+    public system_table     : u64,
+    public device_tree      : u64,
+    public hart_id          : u64,
+}
+
+fn file(mut arena : Arena, loaded : LoadedFile) -> u64 {
+    let address : u64 = take(arena, 112);
+    let path : u64 = string(arena, loaded.path);
+    let line : u64 = string(arena, loaded.string);
+    mem::write64(address as usize + 8, virtual(arena, loaded.address));
+    mem::write64(address as usize + 16, loaded.size);
+    mem::write64(address as usize + 24, path);
+    mem::write64(address as usize + 32, line);
+    mem::write32(address as usize + 56, loaded.partition_index);
+    virtual(arena, address)
+}
+
+fn respond(arena : Arena, request : u64, response : u64) -> unit {
+    if request != 0 and response != 0 {
+        mem::write64((request + 40) as usize, virtual(arena, response));
+    }
+}
+
+// Odpowiedź z dwoma polami po rewizji (większość żądań).
+fn simple(mut arena : Arena, scan : Scan, kind : u64, value : u64) -> unit {
+    let request : u64 = find(scan, kind);
+    if request == 0 {
+        return;
+    }
+    let response : u64 = take(arena, 16);
+    mem::write64(response as usize + 8, value);
+    respond(arena, request, response);
+}
+
+// limine_mp_info jednego procesora; wynik: adres fizyczny (AP czeka na `goto_address` pod +16).
+public fn mp_info(mut arena : Arena, processor_id : u32, lapic_id : u32) -> u64 {
+    let info : u64 = take(arena, 32);
+    if info != 0 {
+        mem::write32(info as usize, processor_id);
+        mem::write32(info as usize + 4, lapic_id);
+    }
+    info
+}
+
+public fn virtual_address(arena : Arena, physical : u64) -> u64 = virtual(arena, physical);
+
+// Odpowiedź MP (x86-64): flagi, LAPIC procesora startowego, liczba i lista procesorów.
+public fn answer_mp(mut arena : Arena, request : u64, infos : [u64], bsp_lapic_id : u32) -> unit {
+    let list : u64 = take(arena, infos.len() as u64 * 8);
+    let response : u64 = take(arena, 32);
+    if list == 0 or response == 0 {
+        return;
+    }
+    for i in 0..infos.len() {
+        mem::write64(list as usize + i * 8, virtual(arena, infos[i]));
+    }
+    mem::write32(response as usize + 12, bsp_lapic_id);
+    mem::write64(response as usize + 16, infos.len() as u64);
+    mem::write64(response as usize + 24, virtual(arena, list));
+    respond(arena, request, response);
+}
+
+// Wypełnia wszystkie odpowiedzi, o które prosi jądro.
+public fn answer(mut arena : Arena, scan : Scan, boot : Boot) -> unit {
+    let info : u64 = find(scan, BOOTLOADER_INFO);
+    if info != 0 {
+        let response : u64 = take(arena, 24);
+        let name : u64 = string(arena, "kboot");
+        let version : u64 = string(arena, "0.1");
+        mem::write64(response as usize + 8, name);
+        mem::write64(response as usize + 16, version);
+        respond(arena, info, response);
+    }
+
+    simple(arena, scan, FIRMWARE_TYPE, boot.firmware_type);
+    simple(arena, scan, HHDM, boot.hhdm);
+    simple(arena, scan, PAGING_MODE, boot.paging_mode);
+    simple(arena, scan, STACK_SIZE, 0);
+    simple(arena, scan, ENTRY_POINT, 0);
+    if boot.rsdp != 0 {
+        simple(arena, scan, RSDP, boot.rsdp);
+    }
+    if boot.system_table != 0 {
+        simple(arena, scan, EFI_SYSTEM_TABLE, boot.system_table);
+    }
+    if boot.device_tree != 0 {
+        simple(arena, scan, DTB, virtual(arena, boot.device_tree));
+    }
+    if cpu::NAME == "riscv64" {
+        simple(arena, scan, RISCV_BSP_HARTID, boot.hart_id);
+    }
+
+    let address : u64 = find(scan, EXECUTABLE_ADDRESS);
+    if address != 0 {
+        let response : u64 = take(arena, 24);
+        mem::write64(response as usize + 8, boot.kernel_physical);
+        mem::write64(response as usize + 16, boot.kernel_virtual);
+        respond(arena, address, response);
+    }
+
+    let cmdline : u64 = find(scan, EXECUTABLE_CMDLINE);
+    if cmdline != 0 {
+        let response : u64 = take(arena, 16);
+        let line : u64 = string(arena, boot.cmdline);
+        mem::write64(response as usize + 8, line);
+        respond(arena, cmdline, response);
+    }
+
+    let executable : u64 = find(scan, EXECUTABLE_FILE);
+    if executable != 0 {
+        let response : u64 = take(arena, 16);
+        let kernel : u64 = file(arena, boot.kernel);
+        mem::write64(response as usize + 8, kernel);
+        respond(arena, executable, response);
+    }
+
+    let modules : u64 = find(scan, MODULE);
+    if modules != 0 {
+        let count : u64 = boot.modules.len() as u64;
+        let response : u64 = take(arena, 24);
+        let list : u64 = take(arena, count * 8 + 8);
+        for i in 0..boot.modules.len() {
+            let entry : u64 = file(arena, boot.modules[i]);
+            mem::write64((list + i as u64 * 8) as usize, entry);
+        }
+        mem::write64(response as usize + 8, count);
+        mem::write64(response as usize + 16, virtual(arena, list));
+        respond(arena, modules, response);
+    }
+
+    let framebuffer : u64 = find(scan, FRAMEBUFFER);
+    match boot.framebuffer {
+        some(fb) => {
+            if framebuffer != 0 {
+                let response : u64 = take(arena, 24);
+                let list : u64 = take(arena, 8);
+                let entry : u64 = take(arena, 88);
+                let at : usize = entry as usize;
+                mem::write64(at, fb.address + boot.hhdm);
+                mem::write64(at + 8, fb.width);
+                mem::write64(at + 16, fb.height);
+                mem::write64(at + 24, fb.pitch);
+                mem::write16(at + 32, fb.bpp);
+                mem::write8(at + 34, 1);
+                mem::write8(at + 35, fb.red_size);
+                mem::write8(at + 36, fb.red_shift);
+                mem::write8(at + 37, fb.green_size);
+                mem::write8(at + 38, fb.green_shift);
+                mem::write8(at + 39, fb.blue_size);
+                mem::write8(at + 40, fb.blue_shift);
+                mem::write64(list as usize, virtual(arena, entry));
+                mem::write64(response as usize + 8, 1);
+                mem::write64(response as usize + 16, virtual(arena, list));
+                respond(arena, framebuffer, response);
+            }
+        }
+        none => {}
+    }
+
+    let memmap : u64 = find(scan, MEMMAP);
+    if memmap != 0 {
+        let count : u64 = boot.memory_map.len() as u64;
+        let response : u64 = take(arena, 24);
+        let pointers : u64 = take(arena, count * 8 + 8);
+        let entries : u64 = take(arena, count * 24 + 24);
+        for i in 0..boot.memory_map.len() {
+            let entry : u64 = entries + i as u64 * 24;
+            mem::write64(entry as usize, boot.memory_map[i].base);
+            mem::write64(entry as usize + 8, boot.memory_map[i].length);
+            mem::write64(entry as usize + 16, boot.memory_map[i].kind);
+            mem::write64((pointers + i as u64 * 8) as usize, virtual(arena, entry));
+        }
+        mem::write64(response as usize + 8, count);
+        mem::write64(response as usize + 16, virtual(arena, pointers));
+        respond(arena, memmap, response);
+    }
+}

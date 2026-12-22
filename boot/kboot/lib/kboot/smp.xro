@@ -1,0 +1,40 @@
+// Procesory pomocnicze (żądanie MP protokołu Limine). kboot budzi każdy włączony procesor
+// z tablicy MADT; ten przechodzi na tablice stron jądra i czeka w pamięci bootloadera,
+// aż jądro wpisze mu `goto_address`. Procesory, które nie odpowiedziały, nie trafiają na listę.
+
+use import cpu;
+use import kboot::acpi::Processor;
+use import kboot::limine;
+use import kboot::limine::Arena;
+
+// Stos każdego procesora pomocniczego (protokół Limine wymaga co najmniej 64 KiB).
+public const STACK_SIZE : u64 = 0x10000;
+
+public fn start(mut arena : Arena, request : u64, processors : [Processor], trampoline : u64, stacks : u64, root : u64, gdt_page : u64, hhdm : u64) -> u64 {
+    let bsp : u32 = cpu::bsp_id();
+    cpu::prepare_processors(trampoline, root, gdt_page, hhdm);
+    let mut infos : [u64] = [];
+    let mut bsp_listed : bool = false;
+    let mut next_stack : u64 = 0;
+    for processor in processors {
+        let info : u64 = limine::mp_info(arena, processor.id, processor.apic_id);
+        if info == 0 {
+            break;
+        }
+        if processor.apic_id == bsp {
+            infos.push(info);
+            bsp_listed = true;
+            continue;
+        }
+        next_stack += 1;
+        let stack_top : u64 = stacks + next_stack * STACK_SIZE;
+        if cpu::start_processor(trampoline, processor.apic_id, stack_top + hhdm, info + hhdm) {
+            infos.push(info);
+        }
+    }
+    if not bsp_listed {
+        infos.push(limine::mp_info(arena, 0, bsp));
+    }
+    limine::answer_mp(arena, request, infos, bsp);
+    infos.len() as u64
+}
