@@ -16,3 +16,6 @@
 [submodule "userspace/xore-apps"]
 	path = userspace/xore-apps
 	url = https://github.com/CTRL-F-0rg3/xore-apps.git
+[submodule "userspace/amber-draw"]
+	path = userspace/amber-draw
+	url = https://github.com/CTRL-F-0rg3/amber-draw.git

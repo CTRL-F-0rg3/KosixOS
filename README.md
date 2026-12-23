@@ -23,6 +23,7 @@ The system boots to a login prompt on `tty1`. The previous desktop and applicati
 | [`userspace/workshop-gate`](https://github.com/CTRL-F-0rg3/workshop-gate) | shared GPU layer | working |
 | [`userspace/vise`](https://github.com/CTRL-F-0rg3/Vise) | graphics language and library | structure |
 | [`userspace/diamond`](https://github.com/CTRL-F-0rg3/diamond) | Wayland-style compositor | structure |
+| [`userspace/amber-draw`](https://github.com/CTRL-F-0rg3/amber-draw) | draws the screen: composes windows, effects, pointer | structure |
 | [`userspace/titanus-de`](https://github.com/CTRL-F-0rg3/titanus-de) | desktop environment | structure |
 | [`userspace/xore-apps`](https://github.com/CTRL-F-0rg3/xore-apps) | applications | structure |
 

@@ -51,7 +51,7 @@ the bundled applications.
 |---|---|
 | Services | `fsd/`, `sysd/`, `netd/`, `piped/`, `authd/`, `ttyd/` |
 | Drivers | `ps2d/`, `seriald/`, `i2chidd/`, `displayd/`, `vgpu/`, `intel/gfx/`, `intel/gen7/`, `intel/gen9/`, `intel/gen12/`, `intel/arc/`, `amd-gpu/`, `alsa/` |
-| New desktop, compositor and applications | `titanus-de/`, `diamond/`, `xore-apps/` |
+| New desktop, compositor and applications | `titanus-de/`, `diamond/`, `amber-draw/`, `xore-apps/` |
 | System programs in xore | `xore/` |
 | Compositor (archived) | `archiwe/loom/` |
 | Login and accounts | `accounts/`, `archiwe/greeter/` |

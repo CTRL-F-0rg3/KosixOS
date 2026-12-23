@@ -166,7 +166,7 @@ xore_projects := "userspace/xore/* userspace/workshop-gate/tool userspace/worksh
 xore_libraries := "userspace/xore/lib userspace/workshop-gate/lib"
 # Default settings of xore components, copied to /etc/sys.
 xore_settings := "userspace/workshop-gate/config/gate.json"
-submodules := "Xore-L userspace/workshop-gate userspace/vise userspace/titanus-de userspace/diamond userspace/xore-apps"
+submodules := "Xore-L userspace/workshop-gate userspace/vise userspace/titanus-de userspace/diamond userspace/amber-draw userspace/xore-apps"
 
 # Downloads the submodules that are missing.
 submodules:
