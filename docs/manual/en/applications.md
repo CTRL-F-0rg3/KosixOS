@@ -6,6 +6,8 @@ kicker: Manual 1 · Applications
 
 # Introduction
 
+> **Note:** since version 0.4.2 loom, Aurora, the old Rust Vise, `sys-*`, egui, `libkosix`, `libsys` and the windowed applications are archived (`userspace/archiwe`). They are not in the system image, and the chapters about them describe archived code. The new interface is written in xore: [workshop-gate](workshop-gate.md), Vise, Titanus DE and Diamond.
+
 KosixOS is a microkernel system: the kernel provides processes, memory, IPC and a few fast drivers, while everything else (the file system, networking, windows, sound) is handled by daemons in user space. An application talks to them in two ways:
 
 - through **schemes**, paths such as `sys:/hostname` or `audio:volume` that are opened like ordinary files,
@@ -31,15 +33,15 @@ The system libraries hide both mechanisms. This manual shows which of them to us
 | Repository path | Contents |
 |---|---|
 | `userspace/rt` | Rust runtime: system calls, files, processes, IPC, schemes |
-| `userspace/wire`, `userspace/loom` | window protocol and compositor |
-| `userspace/vise` | 2D graphics and the `vise!` macro |
-| `userspace/sys/*` | desktop libraries: theme, widgets, application skeleton, wallpapers, shell |
-| `userspace/apps/*` | system applications (no_std): Settings, Files, Music, Images… |
+| `userspace/archiwe/wire`, `userspace/archiwe/loom` | window protocol and compositor |
+| `userspace/archiwe/vise` | 2D graphics and the `vise!` macro |
+| `userspace/archiwe/sys/*` | desktop libraries: theme, widgets, application skeleton, wallpapers, shell |
+| `userspace/archiwe/apps/*` | system applications (no_std): Settings, Files, Music, Images… |
 | `userspace/std/*` | the Rust std workspace: `egui`, `eframe`, `hello`, `egui-demo`, `cube-app-meneger` |
 | `userspace/xore/*` | programs in xore (`nproc`, `seq`, `test-xore`) and the `kosix` library (`userspace/xore/lib/kosix`) |
 | `Xore-L/` | git submodule: the `xore` compiler and the `core`/`std` libraries |
-| `userspace/c/libkosix` | the C library `libkosix` |
-| `userspace/sys/cpp` | the C++ library `libsys` |
+| `userspace/archiwe/c/libkosix` | the C library `libkosix` |
+| `userspace/archiwe/sys/cpp` | the C++ library `libsys` |
 | `rootfs/` | files copied into the image (configuration, `.app` files, man pages) |
 
 In the installed system the Rust library sources are in `/usr/src/kosix`, the C headers in `/usr/include/kosix` and `/usr/include/sys`, and the static libraries in `/usr/lib`.
@@ -155,7 +157,7 @@ license = "MIT"
 rt = { path = "../../rt" }
 ```
 
-Add the directory to `members` (and usually `default-members`) in `userspace/Cargo.toml`. `just user` copies applications from `userspace/apps/*` to `/usr/bin` automatically, under the name from the `name` field.
+Add the directory to `members` (and usually `default-members`) in `userspace/Cargo.toml`. `just user` copies applications from `userspace/archiwe/apps/*` to `/usr/bin` automatically, under the name from the `name` field.
 
 ## C
 
@@ -291,7 +293,7 @@ A catalogue consists of blocks of two lines, the Polish text and its translation
 
 # Window applications in Rust (sys-app)
 
-`sys-app` is the application skeleton of the system: it opens a window, loads fonts and the theme, handles input, decorations and transparency, and you only provide `draw`. Settings, Files, Music and Images use it. API: [sys_app](api:system/sys_app/index.html).
+`sys-app` is the application skeleton of the system: it opens a window, loads fonts and the theme, handles input, decorations and transparency, and you only provide `draw`. Settings, Files, Music and Images use it. API: sys_app.
 
 ## A minimal application
 
@@ -402,7 +404,7 @@ pinned = false
 
 # Graphics: vise
 
-`vise` is the drawing library used by the compositor, the desktop and applications: an ARGB canvas with rounded rectangles, gradients, glass (background blur), shadows, text, vector paths, SVG and images. It needs no FPU in the kernel and no window system. API: [vise](api:system/vise/index.html).
+`vise` is the drawing library used by the compositor, the desktop and applications: an ARGB canvas with rounded rectangles, gradients, glass (background blur), shadows, text, vector paths, SVG and images. It needs no FPU in the kernel and no window system. API: vise.
 
 ## Canvas
 
@@ -441,7 +443,7 @@ Nodes: `shadow`, `rect`, `glass`, `circle`, `line`, `text`, `image`, `mask`, and
 
 # egui and eframe (Rust std)
 
-`egui` on KosixOS is a rebuild of egui 0.29 on top of `vise`, using the system theme. Code written for egui mostly compiles unchanged. API: [egui](api:std/egui/index.html), [eframe](api:std/eframe/index.html).
+`egui` on KosixOS is a rebuild of egui 0.29 on top of `vise`, using the system theme. Code written for egui mostly compiles unchanged. API: egui, eframe.
 
 ```toml
 [dependencies]
@@ -537,7 +539,7 @@ Window icon in the dock: `kx_window_set_icon(&w, "/path/icon.png")` (path up to 
 
 ## C++ (libsys)
 
-`libsys` (`userspace/sys/cpp`, namespace `sys`) is the C++ counterpart of the desktop libraries: an anti-aliased canvas, its own TrueType rasterizer, system icons, the theme and widgets. `sysgallery` is an example.
+`libsys` (`userspace/archiwe/sys/cpp`, namespace `sys`) is the C++ counterpart of the desktop libraries: an anti-aliased canvas, its own TrueType rasterizer, system icons, the theme and widgets. `sysgallery` is an example.
 
 ```sh
 x86_64-kosix-g++ prog.cpp -lsys -lkosix -lm -o prog
@@ -581,6 +583,11 @@ Libraries outside the program's `lib/` are found through `XORE_PATH`: directorie
 | `kosix::io` | `write`, `write_str`, `Bytes` (address + length), `Writer`: a 4 KiB buffer with `byte`, `text`, `bytes`, `line`, `unsigned`, `signed`, `flush`, `close` |
 | `kosix::env` | `arg_count()`, `arg(i)`: arguments from the startup stack as `io::Bytes` |
 | `kosix::proc` | `pid`, `parent_pid`, `now_ns`, `sleep_ns`, `system_info()` (memory, uptime, processes, processors) |
+| `kosix::ipc` | `connect(name, ms)` and `Channel::call`: calls to services through endpoints |
+| `kosix::shm` | `create`, `map`, `unmap`: shared memory |
+| `kosix::vt` | `active()`: the visible console |
+
+Next to it are libraries for programs with `std`: `json` (`json::reader::parse`, `json::value`, `json::writer::write`) and `config` (`config::paths`: personal file before the system one, `config::files::write`: safe writing). [workshop-gate](workshop-gate.md) gives access to the screen.
 
 ```xore
 // nproc — the number of processors the kernel sees
@@ -646,7 +653,7 @@ while out.pump(&mut track) {
 
 # Lower level: the wire protocol
 
-`sys-app`, `eframe` and `libkosix` are built on `wire`, the protocol of the `loom` compositor. Using it directly is useful for shells, panels and unusual windows. API: [wire](api:system/wire/index.html).
+`sys-app`, `eframe` and `libkosix` are built on `wire`, the protocol of the `loom` compositor. Using it directly is useful for shells, panels and unusual windows. API: wire.
 
 ```rust
 use wire::{Conn, ROLE_TOPLEVEL};
@@ -674,10 +681,11 @@ conn.commit(&surface, 0, 0, 640, 480);
 
 | Kind | Where in the repository | How it gets into the image |
 |---|---|---|
-| no_std application | `userspace/apps/<name>` | automatically, `just user` → `/usr/bin/<name>` |
-| std program | `userspace/std/<name>` | the loop in the `std` recipe in the `justfile` |
-| C/C++ program | `userspace/c/...` + a recipe in `ports/libkosix` or `ports/sys` | `just ports libkosix` |
-| desktop environment | `desktops/<name>` (KosixOS Studio) | `just studio-generate`, then `just user` |
+| xore program | `userspace/xore/<name>` or a submodule | the `xore_projects` variable in the `justfile`, `just xore` |
+| no_std program | `userspace/<name>` | the `bin_programs` or `usr_bin_programs` variable in the `justfile`, `just user` |
+| std program | `userspace/std/<name>` | the `std_programs` variable in the `justfile`, `just std` |
+| C/C++ program | `userspace/c/...` + a recipe `ports/<name>/recipe.sh` | `just ports <name>` |
+| autostart | `rootfs/etc/sys/autostart.json` | list of programs started after login |
 | data files | `rootfs/...` | copied into the image unchanged |
 
 After changes: `just run` (QEMU) or `just iso` (USB stick).

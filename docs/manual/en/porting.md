@@ -6,6 +6,8 @@ kicker: Manual 4 · Porting
 
 # How ports work
 
+> **Note:** the Java, Minecraft, VLC, FFmpeg, Servo, Wine, RustPython, tcc, `sys` and `libkosix` ports are archived (`ports/archiwe`). `bash ports/build.sh <name>` still builds them, but they are not in the system image. The C and C++ tests are built by the `c-tests` port.
+
 Programs from other systems (vim, Neovim, tcc, Lua, Rust, Java, VLC) come to KosixOS as **ports**: a recipe in `ports/<name>/recipe.sh` downloads the sources, applies patches and builds them with the cross toolchain for the `x86_64-kosix` target. The result goes to `build/root` (image files) and `build/sysroot` (headers and libraries for later ports).
 
 ```sh
@@ -96,7 +98,7 @@ The old toolchain was the host gcc with a specs file and it defined `__linux__`,
 
 | Port | Change | Why |
 |---|---|---|
-| `tinycc` | `ports/tinycc/patches/0001-kosix-target.patch`, `--targetos=Kosix` in the recipe | tcc itself defined `__linux__` in the programs it compiles. The patch adds a `Kosix` system to `configure` (no `-ldl`, interpreter `/lib/ld-musl-x86_64.so.1`), turns off `TARGETOS_Linux` in `tcc.h`, predefines `__kosix__` and `__unix__` in `tccpp.c`, adds `__kosix__` to the type conditions in `include/tccdefs.h` (64-bit `long`, `wchar_t`, `HUGE_VAL`), and makes `tcc -v` and the target triplet say `KosixOS`/`kosix` |
+| `tinycc` | `ports/archiwe/tinycc/patches/0001-kosix-target.patch`, `--targetos=Kosix` in the recipe | tcc itself defined `__linux__` in the programs it compiles. The patch adds a `Kosix` system to `configure` (no `-ldl`, interpreter `/lib/ld-musl-x86_64.so.1`), turns off `TARGETOS_Linux` in `tcc.h`, predefines `__kosix__` and `__unix__` in `tccpp.c`, adds `__kosix__` to the type conditions in `include/tccdefs.h` (64-bit `long`, `wchar_t`, `HUGE_VAL`), and makes `tcc -v` and the target triplet say `KosixOS`/`kosix` |
 | `nvim` | `ports/nvim/patches/0002-kosix-process-children.patch` | `os_proc_children` (the list of child processes, used when closing a terminal and by `jobstop`) only had branches for Linux (`/proc`), BSD and macOS. The `__kosix__` branch reads `sys:/proc`, where each line starts with `PID PPID`, collects the children of the given process and returns an error if the process does not exist |
 | `libuv` | `-U__linux__ -U__linux -Ulinux` removed from the recipe | the Linux macros used to be removed by hand so libuv would not pick `epoll` and `linux.c`. The compiler no longer defines them, and libuv picks `unix/kosix.c` with the `posix-poll` backend on its own |
 | `libkosix`, `sys` | `userspace/c/libkosix/src/cxxrt.cpp` removed, `-nostdlib++` gone from the recipes, `sys/base.hpp` always includes `<new>` | until now C++ on KosixOS only had a minimal runtime of its own (`operator new/delete`, `__cxa_pure_virtual`), with no exceptions and no standard library. C++ programs now link against libstdc++ from the target GCC, so that file is no longer needed. The KosixOS Studio preview (`tools/studio/kstudio/preview.py`) no longer needs `-DSYS_HOSTED` |
@@ -172,13 +174,13 @@ Java on KosixOS is OpenJDK 27.0.1.1 (`jdk27u`, tag `jdk-27.0.1.1-ga`) built from
 
 ## How the build works
 
-The recipe `ports/java/recipe.sh` (`bash ports/build.sh java`) runs these steps:
+The recipe `ports/archiwe/java/recipe.sh` (`bash ports/build.sh java`) runs these steps:
 
 | Step | Function | What it does |
 |---|---|---|
 | 1 | `check_boot_jdk` | checks for JDK 27 on the host (`BOOT_JDK`, default `/usr/lib/jvm/java-27-openjdk`, e.g. `pacman -S jdk-openjdk`). OpenJDK N is compiled with JDK N−1 or N |
 | 2 | `host_zip` | builds Info-ZIP 3.0 from source into `build/host-tools/bin/zip`, which `configure` requires |
-| 3 | `unpack` + `overlay` | unpacks the sources, copies `ports/java/overlay` (new files) and applies `ports/java/patches/*.patch` (changes to upstream files) |
+| 3 | `unpack` + `overlay` | unpacks the sources, copies `ports/archiwe/java/overlay` (new files) and applies `ports/archiwe/java/patches/*.patch` (changes to upstream files) |
 | 4 | `jdk_headers` | extracts only the headers of fontconfig 2.15.0 and CUPS 2.4.11. The JDK compiles against them but does not need the libraries (it `dlopen`s them when present) |
 | 5 | `build_host_jdk` | builds a regular host (Linux) JDK from the same tree in `build/ports/work/jdk-host`. This is the *build JDK*: `jlink` only accepts modules from an identical version, and OpenJDK's `configure` cannot build the build JDK by itself when host and target systems differ (it computes `-DLINUX`/`-DKOSIX` for the target) |
 | 6 | `build_jdk` | `configure --openjdk-target=x86_64-kosix --with-sysroot=build/sysroot --with-build-jdk=…`, then `make images` |
@@ -191,7 +193,7 @@ The binaries are dynamic: interpreter `/lib/ld-musl-x86_64.so.1`, the only depen
 
 ## Patches
 
-The patches are produced from a working git repository (`git diff` against the pristine sources). New files live in `ports/java/overlay` under the same paths as in the JDK sources.
+The patches are produced from a working git repository (`git diff` against the pristine sources). New files live in `ports/archiwe/java/overlay` under the same paths as in the JDK sources.
 
 ### `0001-kosix-build-system.patch` (autoconf and make)
 
@@ -309,19 +311,19 @@ Checked on 2026-12-19 (KVM, 4 CPUs, 4 GB):
 mkdir -p build/ports/patchwork && cd build/ports/patchwork
 tar xf ../src/jdk27u-jdk-27.0.1.1-ga.tar.gz && cd jdk27u-jdk-27.0.1.1-ga
 git init -q && git add -A && git commit -qm upstream
-cp -a ../../../../ports/java/overlay/. . && for p in ../../../../ports/java/patches/*.patch; do patch -p1 < "$p"; done
+cp -a ../../../../ports/archiwe/java/overlay/. . && for p in ../../../../ports/archiwe/java/patches/*.patch; do patch -p1 < "$p"; done
 # … changes, build in build/ports/work/jdk-build …
-git diff -- make > ../../../../ports/java/patches/0001-kosix-build-system.patch   # and likewise 0002–0004
+git diff -- make > ../../../../ports/archiwe/java/patches/0001-kosix-build-system.patch   # and likewise 0002–0004
 ```
 
-New files (`git ls-files --others`) are copied to `ports/java/overlay` keeping their paths. Files derived from OpenJDK keep the GPLv2 with Classpath exception header and Oracle's copyright; files written from scratch carry "Copyright (c) 2026, KosixOS contributors" under the same licence.
+New files (`git ls-files --others`) are copied to `ports/archiwe/java/overlay` keeping their paths. Files derived from OpenJDK keep the GPLv2 with Classpath exception header and Oracle's copyright; files written from scratch carry "Copyright (c) 2026, KosixOS contributors" under the same licence.
 
 # Large ports: the Alpine environment
 
-Projects that cannot reasonably be built with the cross toolchain (Servo, Wine, `kosix-fetch`) are not built with `recipe.sh` but with their own `build.sh` script. `ports/servo/alpine.sh` runs a command in an Alpine Linux container (`bwrap`, directory `build/alpine`, the repository mounted at `/kosix`), where ready packages (`apk add`) and native musl compilers are available:
+Projects that cannot reasonably be built with the cross toolchain (Servo, Wine, `kosix-fetch`) are not built with `recipe.sh` but with their own `build.sh` script. `ports/archiwe/servo/alpine.sh` runs a command in an Alpine Linux container (`bwrap`, directory `build/alpine`, the repository mounted at `/kosix`), where ready packages (`apk add`) and native musl compilers are available:
 
 ```sh
-ports/servo/alpine.sh "apk add build-base && cd /kosix/userspace/kosix-fetch && cargo build --release --target x86_64-unknown-linux-musl"
+ports/archiwe/servo/alpine.sh "apk add build-base && cd /kosix/userspace/archiwe/kosix-fetch && cargo build --release --target x86_64-unknown-linux-musl"
 ```
 
 Programs built for `x86_64-linux-musl` may issue raw Linux system calls (without going through musl functions). The musl overlay registers a dispatcher for them (`SYS_FOREIGN_ENTRY`): the kernel forwards such a call to `__kosix_foreign_syscall`, which translates it like any other musl call.
@@ -542,7 +544,7 @@ RustPython is a Python 3 interpreter written in Rust. Its sources are in `usersp
 just ports rustpython     # bash ports/build.sh rustpython
 ```
 
-The recipe `ports/rustpython/recipe.sh`:
+The recipe `ports/archiwe/rustpython/recipe.sh`:
 
 1. Builds the `kosix` toolchain if needed.
 2. Runs `cargo +kosix build --release --target x86_64-unknown-kosix -Zbuild-std=std,panic_abort`. Features: `malachite-bigint`, `threading`, `stdlib`, `stdio`, `importlib`, `host_env`, `doc`, `ucd_3_2_0`, without `ssl` and `mimalloc`.
@@ -602,10 +604,10 @@ Checked: arbitrary-size integers, `math`, `json`, `re`, `os.getcwd`/`listdir`/`g
 | `llvm` | works | LLVM 23, clang, lld for KosixOS; `clang` compiles and links programs inside the system |
 | `xore` | works | the xore compiler running inside KosixOS (`xore build`, `xore run`) |
 | `java` | works | OpenJDK 27 built from source for KosixOS: `java`, `javac`, `jshell` (`--execution local`), `jar`, `javap`; see [OpenJDK](#openjdk-the-java-port) |
-| `minecraft` | works | `just minecraft`: SDL3 with the `kosix` backend, OpenAL, a glibc shim |
+| `minecraft` | works | `ports/archiwe/minecraft`: SDL3 with the `kosix` backend, OpenAL, a glibc shim |
 | `ffmpeg`, `vlc-kosix` | in progress | VLC modules: video through `kx_window`, audio to `audio:pcm` |
-| `servo` | in progress | `just browser`, built in the Alpine environment; needs TLS, GL rendering, a full libstdc++ |
-| `wine` | experimental | `ports/wine/build.sh`: Wine from Alpine packages and its own loader |
+| `servo` | in progress | `ports/archiwe/servo/build.sh`, built in the Alpine environment; needs TLS, GL rendering, a full libstdc++ |
+| `wine` | experimental | `ports/archiwe/wine/build.sh`: Wine from Alpine packages and its own loader |
 
 # Limitations to know about
 
@@ -621,4 +623,4 @@ The list changes quickly: the current state of the system foundations is in `TOD
 
 # Port licenses
 
-A port keeps the license of the original. Patches and overlays in `ports/` are part of KosixOS. Do not put files into the repository whose license does not allow redistribution (e.g. Minecraft game files: `just minecraft-gra` downloads them only into your own image).
+A port keeps the license of the original. Patches and overlays in `ports/` are part of KosixOS. Do not put files into the repository whose license does not allow redistribution (e.g. Minecraft game files: the launcher (`minecraft.jar pobierz`) downloads them only into your own image).

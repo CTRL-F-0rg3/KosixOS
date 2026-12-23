@@ -13,14 +13,24 @@ KosixOS is designed as a **microkernel** operating system, making deliberate per
 - **Multi-Architecture Support:** Designed natively for `x86_64`, `ARM64`, and `RISC-V`, supporting both Legacy BIOS and UEFI boot environments.
 - **Multi-Language Codebase:** Written in **Rust, C, Zig, C++, and Assembly**, using each language where it fits best across the hardware abstraction layer, kernel core, and userspace.
 
-## Userspace & Desktop Environment
+## Userspace
 
-KosixOS ships with a functional graphical environment and a self-hosted developer toolchain:
+The system boots to a login prompt on `tty1`. The previous desktop and applications are archived in `userspace/archiwe`; the new ones are written in **xore**, each in its own repository attached as a submodule:
 
-- **Aurora & Loomcos:** Native desktop environment and window compositor modules providing a complete graphical shell.
-- **Vise LG & UI Studio:** Working macro-based graphics language and dedicated interface design studio for building native graphical interfaces.
-- **Native Application Development:** Full support for building custom applications directly against the system's built-in libraries, native Rust `std` / `cargo` toolchain, and a custom-adapted port of **egui**.
-- **Ported Software & Runtimes:** Includes working ports of **Neovim**, **Vim**, **Servo**, a **Java** runtime, and **Lua** scripting/configuration support.
+| Submodule | Role | State |
+|---|---|---|
+| [`Xore-L`](https://github.com/CTRL-F-0rg3/Xore-L) | the xore language and compiler | working |
+| [`userspace/workshop-gate`](https://github.com/CTRL-F-0rg3/workshop-gate) | shared GPU layer | working |
+| [`userspace/vise`](https://github.com/CTRL-F-0rg3/Vise) | graphics language and library | structure |
+| [`userspace/diamond`](https://github.com/CTRL-F-0rg3/diamond) | Wayland-style compositor | structure |
+| [`userspace/titanus-de`](https://github.com/CTRL-F-0rg3/titanus-de) | desktop environment | structure |
+| [`userspace/xore-apps`](https://github.com/CTRL-F-0rg3/xore-apps) | applications | structure |
+
+Included programs: **Neovim**, **Vim**, **Cargo** and **rustc**, **xore** with LLVM and clang, and the `kosh` shell.
+
+```sh
+git clone https://github.com/CTRL-F-0rg3/KosixOS.git && cd KosixOS && just submodules
+```
 
 ## Building & Running
 
@@ -30,7 +40,7 @@ The build system is orchestrated via `just`:
 - `just img` — Generate raw bootable disk images.
 - `just iso` — Build a bootable ISO image for UEFI and Legacy BIOS systems.
 - `just run` — Boot and run the system inside a virtual machine (QEMU).
-- `just studio` — Launch the graphical interface design studio.
+- `just xore` — Build the programs and libraries written in xore.
 
 ## Roadmap
 

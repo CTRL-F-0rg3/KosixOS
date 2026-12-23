@@ -6,6 +6,8 @@ kicker: Podręcznik 1 · Aplikacje
 
 # Wprowadzenie
 
+> **Uwaga:** loom, Aurora, stare Vise w Rust, `sys-*`, egui, `libkosix`, `libsys` i aplikacje okienkowe są od wersji 0.4.2 w archiwum (`userspace/archiwe`). Nie ma ich w obrazie systemu, a rozdziały o nich opisują kod archiwalny. Nowy interfejs powstaje w xore: [workshop-gate](workshop-gate.md), Vise, Titanus DE i Diamond.
+
 KosixOS to system z mikrojądrem: jądro daje procesy, pamięć, IPC i kilka szybkich sterowników, a resztę (system plików, sieć, okna, dźwięk) obsługują demony w przestrzeni użytkownika. Aplikacja rozmawia z nimi na dwa sposoby:
 
 - przez **schematy**, czyli ścieżki w stylu `sys:/hostname` albo `audio:volume`, otwierane jak zwykłe pliki,
@@ -31,15 +33,15 @@ Biblioteki systemu ukrywają oba mechanizmy. Ten podręcznik pokazuje, z któryc
 | Ścieżka w repozytorium | Zawartość |
 |---|---|
 | `userspace/rt` | runtime Rust: wywołania systemowe, pliki, procesy, IPC, schematy |
-| `userspace/wire`, `userspace/loom` | protokół okien i kompozytor |
-| `userspace/vise` | grafika 2D i makro `vise!` |
-| `userspace/sys/*` | biblioteki pulpitu: motyw, widżety, szkielet aplikacji, tapety, powłoka |
-| `userspace/apps/*` | aplikacje systemu (no_std): Ustawienia, Pliki, Muzyka, Obrazy… |
+| `userspace/archiwe/wire`, `userspace/archiwe/loom` | protokół okien i kompozytor |
+| `userspace/archiwe/vise` | grafika 2D i makro `vise!` |
+| `userspace/archiwe/sys/*` | biblioteki pulpitu: motyw, widżety, szkielet aplikacji, tapety, powłoka |
+| `userspace/archiwe/apps/*` | aplikacje systemu (no_std): Ustawienia, Pliki, Muzyka, Obrazy… |
 | `userspace/std/*` | workspace z Rust std: `egui`, `eframe`, `hello`, `egui-demo`, `cube-app-meneger` |
 | `userspace/xore/*` | programy w xore (`nproc`, `seq`, `test-xore`) i biblioteka `kosix` (`userspace/xore/lib/kosix`) |
 | `Xore-L/` | submoduł git: kompilator `xore` i biblioteki `core`/`std` |
-| `userspace/c/libkosix` | biblioteka C `libkosix` |
-| `userspace/sys/cpp` | biblioteka C++ `libsys` |
+| `userspace/archiwe/c/libkosix` | biblioteka C `libkosix` |
+| `userspace/archiwe/sys/cpp` | biblioteka C++ `libsys` |
 | `rootfs/` | pliki kopiowane do obrazu (konfiguracja, `.app`, strony man) |
 
 W gotowym systemie źródła bibliotek Rust są w `/usr/src/kosix`, nagłówki C w `/usr/include/kosix` i `/usr/include/sys`, a biblioteki statyczne w `/usr/lib`.
@@ -159,7 +161,7 @@ license = "MIT"
 rt = { path = "../../rt" }
 ```
 
-Katalog dodaj do `members` (i zwykle `default-members`) w `userspace/Cargo.toml`. Aplikacje z `userspace/apps/*` `just user` kopiuje do `/usr/bin` automatycznie, pod nazwą z pola `name`.
+Katalog dodaj do `members` (i zwykle `default-members`) w `userspace/Cargo.toml`. Aplikacje z `userspace/archiwe/apps/*` `just user` kopiuje do `/usr/bin` automatycznie, pod nazwą z pola `name`.
 
 ## C
 
@@ -295,7 +297,7 @@ Katalog to bloki z dwiema liniami: tekst polski i tłumaczenie, rozdzielone pust
 
 # Aplikacje okienkowe w Rust (sys-app)
 
-`sys-app` to szkielet aplikacji systemu: otwiera okno, wczytuje czcionki i motyw, obsługuje wejście, dekoracje i przezroczystość, a ty dostarczasz tylko `draw`. Używają go Ustawienia, Pliki, Muzyka i Obrazy. API: [sys_app](api:system/sys_app/index.html).
+`sys-app` to szkielet aplikacji systemu: otwiera okno, wczytuje czcionki i motyw, obsługuje wejście, dekoracje i przezroczystość, a ty dostarczasz tylko `draw`. Używają go Ustawienia, Pliki, Muzyka i Obrazy. API: sys_app.
 
 ## Minimalna aplikacja
 
@@ -406,7 +408,7 @@ pinned = false
 
 # Grafika: vise
 
-`vise` to biblioteka rysowania używana przez kompozytor, pulpit i aplikacje: płótno ARGB z zaokrąglonymi prostokątami, gradientami, szkłem (rozmycie tła), cieniami, tekstem, ścieżkami wektorowymi, SVG i obrazami. Działa bez FPU w jądrze i bez systemu okien. API: [vise](api:system/vise/index.html).
+`vise` to biblioteka rysowania używana przez kompozytor, pulpit i aplikacje: płótno ARGB z zaokrąglonymi prostokątami, gradientami, szkłem (rozmycie tła), cieniami, tekstem, ścieżkami wektorowymi, SVG i obrazami. Działa bez FPU w jądrze i bez systemu okien. API: vise.
 
 ## Płótno
 
@@ -445,7 +447,7 @@ Węzły: `shadow`, `rect`, `glass`, `circle`, `line`, `text`, `image`, `mask`, a
 
 # egui i eframe (Rust std)
 
-`egui` na KosixOS to przebudowa egui 0.29 na `vise`, z motywem systemu. Kod pisany pod egui w większości kompiluje się bez zmian. API: [egui](api:std/egui/index.html), [eframe](api:std/eframe/index.html).
+`egui` na KosixOS to przebudowa egui 0.29 na `vise`, z motywem systemu. Kod pisany pod egui w większości kompiluje się bez zmian. API: egui, eframe.
 
 ```toml
 [dependencies]
@@ -541,7 +543,7 @@ Ikona okna w doku: `kx_window_set_icon(&w, "/ścieżka/ikona.png")` (ścieżka d
 
 ## C++ (libsys)
 
-`libsys` (`userspace/sys/cpp`, przestrzeń nazw `sys`) to odpowiednik bibliotek pulpitu w C++: płótno z antyaliasingiem, własny rasteryzer TrueType, ikony systemowe, motyw i widżety. Przykładem jest `sysgallery`.
+`libsys` (`userspace/archiwe/sys/cpp`, przestrzeń nazw `sys`) to odpowiednik bibliotek pulpitu w C++: płótno z antyaliasingiem, własny rasteryzer TrueType, ikony systemowe, motyw i widżety. Przykładem jest `sysgallery`.
 
 ```sh
 x86_64-kosix-g++ prog.cpp -lsys -lkosix -lm -o prog
@@ -585,6 +587,11 @@ Biblioteki spoza `lib/` programu wskazuje zmienna `XORE_PATH`: katalogi rozdziel
 | `kosix::io` | `write`, `write_str`, `Bytes` (adres + długość), `Writer`: bufor 4 KiB z `byte`, `text`, `bytes`, `line`, `unsigned`, `signed`, `flush`, `close` |
 | `kosix::env` | `arg_count()`, `arg(i)`: argumenty ze stosu startowego jako `io::Bytes` |
 | `kosix::proc` | `pid`, `parent_pid`, `now_ns`, `sleep_ns`, `system_info()` (pamięć, czas pracy, procesy, procesory) |
+| `kosix::ipc` | `connect(nazwa, ms)` i `Channel::call`: wywołania usług przez punkty końcowe |
+| `kosix::shm` | `create`, `map`, `unmap`: pamięć współdzielona |
+| `kosix::vt` | `active()`: widoczna konsola |
+
+Obok leżą biblioteki dla programów z `std`: `json` (`json::reader::parse`, `json::value`, `json::writer::write`) i `config` (`config::paths`: plik osobisty przed systemowym, `config::files::write`: bezpieczny zapis). Ekran daje [workshop-gate](workshop-gate.md).
 
 ```xore
 // nproc — liczba procesorów, które widzi jądro
@@ -650,7 +657,7 @@ while out.pump(&mut track) {
 
 # Niższy poziom: protokół wire
 
-`sys-app`, `eframe` i `libkosix` stoją na `wire`, protokole kompozytora `loom`. Bezpośrednio przydaje się przy pisaniu powłok, paneli i nietypowych okien. API: [wire](api:system/wire/index.html).
+`sys-app`, `eframe` i `libkosix` stoją na `wire`, protokole kompozytora `loom`. Bezpośrednio przydaje się przy pisaniu powłok, paneli i nietypowych okien. API: wire.
 
 ```rust
 use wire::{Conn, ROLE_TOPLEVEL};
@@ -678,10 +685,11 @@ conn.commit(&surface, 0, 0, 640, 480);
 
 | Rodzaj | Gdzie w repozytorium | Jak trafia do obrazu |
 |---|---|---|
-| aplikacja no_std | `userspace/apps/<nazwa>` | automatycznie, `just user` → `/usr/bin/<name>` |
-| program std | `userspace/std/<nazwa>` | pętla w przepisie `std` w `justfile` |
-| program C/C++ | `userspace/c/...` + przepis w `ports/libkosix` lub `ports/sys` | `just ports libkosix` |
-| środowisko pulpitu | `desktops/<nazwa>` (KosixOS Studio) | `just studio-generate`, potem `just user` |
+| program w xore | `userspace/xore/<nazwa>` albo submoduł | zmienna `xore_projects` w `justfile`, `just xore` |
+| program no_std | `userspace/<nazwa>` | zmienna `bin_programs` albo `usr_bin_programs` w `justfile`, `just user` |
+| program std | `userspace/std/<nazwa>` | zmienna `std_programs` w `justfile`, `just std` |
+| program C/C++ | `userspace/c/...` + przepis `ports/<nazwa>/recipe.sh` | `just ports <nazwa>` |
+| autostart | `rootfs/etc/sys/autostart.json` | lista programów uruchamianych po zalogowaniu |
 | pliki danych | `rootfs/...` | kopiowane do obrazu bez zmian |
 
 Po zmianach: `just run` (QEMU) albo `just iso` (pendrive).

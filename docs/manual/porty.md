@@ -6,6 +6,8 @@ kicker: Podręcznik 4 · Porty
 
 # Jak działają porty
 
+> **Uwaga:** porty Java, Minecraft, VLC, FFmpeg, Servo, Wine, RustPython, tcc, `sys` i `libkosix` są w archiwum (`ports/archiwe`). `bash ports/build.sh <nazwa>` dalej je buduje, ale nie ma ich w obrazie systemu. Testy C i C++ buduje port `c-tests`.
+
 Programy z innych systemów (vim, Neovim, tcc, Lua, Rust, Java, VLC) trafiają do KosixOS jako **porty**: przepis w `ports/<nazwa>/recipe.sh` pobiera źródła, nakłada łaty i buduje je cross-toolchainem dla targetu `x86_64-kosix`. Wynik ląduje w `build/root` (pliki obrazu) i `build/sysroot` (nagłówki i biblioteki dla kolejnych portów).
 
 ```sh
@@ -96,7 +98,7 @@ Stary toolchain był gcc hosta z plikiem specs i definiował `__linux__`, więc 
 
 | Port | Zmiana | Dlaczego |
 |---|---|---|
-| `tinycc` | `ports/tinycc/patches/0001-kosix-target.patch`, w przepisie `--targetos=Kosix` | tcc sam definiował `__linux__` w programach, które kompiluje. Łata dodaje system `Kosix` do `configure` (bez `-ldl`, interpreter `/lib/ld-musl-x86_64.so.1`), w `tcc.h` wyłącza `TARGETOS_Linux`, w `tccpp.c` predefiniuje `__kosix__` i `__unix__`, w `include/tccdefs.h` dopisuje `__kosix__` do warunków typów (`long` 64-bitowy, `wchar_t`, `HUGE_VAL`), a `tcc -v` i trójka celu mówią `KosixOS`/`kosix` |
+| `tinycc` | `ports/archiwe/tinycc/patches/0001-kosix-target.patch`, w przepisie `--targetos=Kosix` | tcc sam definiował `__linux__` w programach, które kompiluje. Łata dodaje system `Kosix` do `configure` (bez `-ldl`, interpreter `/lib/ld-musl-x86_64.so.1`), w `tcc.h` wyłącza `TARGETOS_Linux`, w `tccpp.c` predefiniuje `__kosix__` i `__unix__`, w `include/tccdefs.h` dopisuje `__kosix__` do warunków typów (`long` 64-bitowy, `wchar_t`, `HUGE_VAL`), a `tcc -v` i trójka celu mówią `KosixOS`/`kosix` |
 | `nvim` | `ports/nvim/patches/0002-kosix-process-children.patch` | `os_proc_children` (lista procesów potomnych, używana przy zamykaniu terminala i `jobstop`) miał gałęzie tylko dla Linuksa (`/proc`), BSD i macOS. Gałąź `__kosix__` czyta `sys:/proc`, gdzie każdy wiersz zaczyna się od `PID PPID`, zbiera dzieci podanego procesu i zwraca błąd, gdy proces nie istnieje |
 | `libuv` | z przepisu usunięte `-U__linux__ -U__linux -Ulinux` | wcześniej trzeba było ręcznie skasować makra Linuksa, żeby libuv nie wybrało `epoll` i `linux.c`. Teraz kompilator ich nie definiuje, a libuv sam wybiera `unix/kosix.c` z backendem `posix-poll` |
 | `libkosix`, `sys` | usunięty `userspace/c/libkosix/src/cxxrt.cpp`, z przepisów zniknęło `-nostdlib++`, `sys/base.hpp` zawsze dołącza `<new>` | dotąd C++ w KosixOS miał tylko własny szczątkowy runtime (`operator new/delete`, `__cxa_pure_virtual`), bez wyjątków i biblioteki standardowej. Teraz programy C++ linkują się z libstdc++ z GCC targetu, więc ten plik był zbędny. Podgląd w KosixOS Studio (`tools/studio/kstudio/preview.py`) nie potrzebuje już `-DSYS_HOSTED` |
@@ -172,13 +174,13 @@ Java w KosixOS to OpenJDK 27.0.1.1 (`jdk27u`, tag `jdk-27.0.1.1-ga`) zbudowany z
 
 ## Jak przebiega budowanie
 
-Przepis `ports/java/recipe.sh` (`bash ports/build.sh java`) wykonuje kolejno:
+Przepis `ports/archiwe/java/recipe.sh` (`bash ports/build.sh java`) wykonuje kolejno:
 
 | Krok | Funkcja | Co robi |
 |---|---|---|
 | 1 | `check_boot_jdk` | sprawdza, czy na hoście jest JDK 27 (`BOOT_JDK`, domyślnie `/usr/lib/jvm/java-27-openjdk`, np. `pacman -S jdk-openjdk`). OpenJDK N kompiluje się JDK N−1 albo N |
 | 2 | `host_zip` | buduje Info-ZIP 3.0 ze źródeł do `build/host-tools/bin/zip`, bo `configure` go wymaga |
-| 3 | `unpack` + `overlay` | rozpakowuje źródła, kopiuje `ports/java/overlay` (nowe pliki) i nakłada `ports/java/patches/*.patch` (zmiany w plikach upstream) |
+| 3 | `unpack` + `overlay` | rozpakowuje źródła, kopiuje `ports/archiwe/java/overlay` (nowe pliki) i nakłada `ports/archiwe/java/patches/*.patch` (zmiany w plikach upstream) |
 | 4 | `jdk_headers` | wypakowuje same nagłówki fontconfig 2.15.0 i CUPS 2.4.11. JDK kompiluje się z nimi, ale bibliotek nie potrzebuje (otwiera je przez `dlopen`, gdy są) |
 | 5 | `build_host_jdk` | buduje z tego samego drzewa zwykły JDK dla hosta (Linux) w `build/ports/work/jdk-host`. To tzw. *build JDK*: `jlink` przyjmuje moduły tylko z identycznej wersji, a `configure` OpenJDK nie potrafi sam zbudować build JDK, gdy system hosta i celu się różnią (flagi `-DLINUX`/`-DKOSIX` liczy wtedy dla celu) |
 | 6 | `build_jdk` | `configure --openjdk-target=x86_64-kosix --with-sysroot=build/sysroot --with-build-jdk=…`, potem `make images` |
@@ -191,7 +193,7 @@ Binarki są dynamiczne: interpreter `/lib/ld-musl-x86_64.so.1`, jedyna zależno�
 
 ## Łaty
 
-Łaty powstają z roboczego repozytorium git (`git diff` względem czystych źródeł). Nowe pliki leżą w `ports/java/overlay` w tych samych ścieżkach co w źródłach JDK.
+Łaty powstają z roboczego repozytorium git (`git diff` względem czystych źródeł). Nowe pliki leżą w `ports/archiwe/java/overlay` w tych samych ścieżkach co w źródłach JDK.
 
 ### `0001-kosix-build-system.patch` (autoconf i make)
 
@@ -309,19 +311,19 @@ Sprawdzone 19.12.2026 (KVM, 4 procesory, 4 GB):
 mkdir -p build/ports/patchwork && cd build/ports/patchwork
 tar xf ../src/jdk27u-jdk-27.0.1.1-ga.tar.gz && cd jdk27u-jdk-27.0.1.1-ga
 git init -q && git add -A && git commit -qm upstream
-cp -a ../../../../ports/java/overlay/. . && for p in ../../../../ports/java/patches/*.patch; do patch -p1 < "$p"; done
+cp -a ../../../../ports/archiwe/java/overlay/. . && for p in ../../../../ports/archiwe/java/patches/*.patch; do patch -p1 < "$p"; done
 # … zmiany, budowanie w build/ports/work/jdk-build …
-git diff -- make > ../../../../ports/java/patches/0001-kosix-build-system.patch   # i analogicznie 0002–0004
+git diff -- make > ../../../../ports/archiwe/java/patches/0001-kosix-build-system.patch   # i analogicznie 0002–0004
 ```
 
-Nowe pliki (`git ls-files --others`) kopiuje się do `ports/java/overlay` z zachowaniem ścieżek. Pliki wyprowadzone z OpenJDK zachowują nagłówek GPLv2 z wyjątkiem Classpath i prawa autorskie Oracle; pliki napisane od zera mają nagłówek „Copyright (c) 2026, KosixOS contributors” na tej samej licencji.
+Nowe pliki (`git ls-files --others`) kopiuje się do `ports/archiwe/java/overlay` z zachowaniem ścieżek. Pliki wyprowadzone z OpenJDK zachowują nagłówek GPLv2 z wyjątkiem Classpath i prawa autorskie Oracle; pliki napisane od zera mają nagłówek „Copyright (c) 2026, KosixOS contributors” na tej samej licencji.
 
 # Duże porty: środowisko Alpine
 
-Projektów, których nie da się rozsądnie zbudować cross-toolchainem (Servo, Wine, `kosix-fetch`), nie buduje się przepisem `recipe.sh`, tylko własnym skryptem `build.sh`. Skrypt `ports/servo/alpine.sh` uruchamia polecenie w kontenerze Alpine Linux (`bwrap`, katalog `build/alpine`, repozytorium zamontowane jako `/kosix`), gdzie dostępne są gotowe pakiety (`apk add`) i natywne kompilatory dla musl:
+Projektów, których nie da się rozsądnie zbudować cross-toolchainem (Servo, Wine, `kosix-fetch`), nie buduje się przepisem `recipe.sh`, tylko własnym skryptem `build.sh`. Skrypt `ports/archiwe/servo/alpine.sh` uruchamia polecenie w kontenerze Alpine Linux (`bwrap`, katalog `build/alpine`, repozytorium zamontowane jako `/kosix`), gdzie dostępne są gotowe pakiety (`apk add`) i natywne kompilatory dla musl:
 
 ```sh
-ports/servo/alpine.sh "apk add build-base && cd /kosix/userspace/kosix-fetch && cargo build --release --target x86_64-unknown-linux-musl"
+ports/archiwe/servo/alpine.sh "apk add build-base && cd /kosix/userspace/archiwe/kosix-fetch && cargo build --release --target x86_64-unknown-linux-musl"
 ```
 
 Programy zbudowane dla `x86_64-linux-musl` mogą wykonywać surowe wywołania systemowe Linuksa (bez przechodzenia przez funkcje musl). Nakładka musl rejestruje dla nich dyspozytora (`SYS_FOREIGN_ENTRY`): jądro przekazuje takie wywołanie do `__kosix_foreign_syscall`, który tłumaczy je tak samo jak zwykłe wywołania musl.
@@ -542,7 +544,7 @@ RustPython to interpreter Pythona 3 napisany w Ruście. Jego źródła są w `us
 just ports rustpython     # bash ports/build.sh rustpython
 ```
 
-Przepis `ports/rustpython/recipe.sh`:
+Przepis `ports/archiwe/rustpython/recipe.sh`:
 
 1. Jeśli trzeba, buduje toolchain `kosix`.
 2. Wykonuje `cargo +kosix build --release --target x86_64-unknown-kosix -Zbuild-std=std,panic_abort`. Funkcje: `malachite-bigint`, `threading`, `stdlib`, `stdio`, `importlib`, `host_env`, `doc`, `ucd_3_2_0`, bez `ssl` i `mimalloc`.
@@ -602,10 +604,10 @@ Sprawdzone: liczby całkowite dowolnej wielkości, `math`, `json`, `re`, `os.get
 | `llvm` | działa | LLVM 23, clang, lld dla KosixOS; `clang` kompiluje i linkuje programy w samym systemie |
 | `xore` | działa | kompilator xore działający w KosixOS (`xore build`, `xore run`) |
 | `java` | działa | OpenJDK 27 zbudowany ze źródeł dla KosixOS: `java`, `javac`, `jshell` (`--execution local`), `jar`, `javap`; patrz [OpenJDK](#openjdk-port-java) |
-| `minecraft` | działa | `just minecraft`: SDL3 z backendem `kosix`, OpenAL, nakładka glibc |
+| `minecraft` | działa | `ports/archiwe/minecraft`: SDL3 z backendem `kosix`, OpenAL, nakładka glibc |
 | `ffmpeg`, `vlc-kosix` | w budowie | moduły VLC: obraz przez `kx_window`, dźwięk do `audio:pcm` |
-| `servo` | w budowie | `just browser`, budowany w środowisku Alpine; potrzebuje TLS, renderowania GL, pełnego libstdc++ |
-| `wine` | eksperymentalny | `ports/wine/build.sh`: Wine z pakietów Alpine i własny loader |
+| `servo` | w budowie | `ports/archiwe/servo/build.sh`, budowany w środowisku Alpine; potrzebuje TLS, renderowania GL, pełnego libstdc++ |
+| `wine` | eksperymentalny | `ports/archiwe/wine/build.sh`: Wine z pakietów Alpine i własny loader |
 
 # Ograniczenia, które trzeba znać
 
@@ -621,4 +623,4 @@ Lista zmienia się szybko: aktualny stan fundamentów systemu jest w `TODO.md`. 
 
 # Licencje portów
 
-Port zachowuje licencję oryginału. Łaty i nakładki w `ports/` są częścią KosixOS. Nie umieszczaj w repozytorium plików, których licencja nie pozwala na redystrybucję (np. plików gry Minecraft: `just minecraft-gra` pobiera je tylko do własnego obrazu).
+Port zachowuje licencję oryginału. Łaty i nakładki w `ports/` są częścią KosixOS. Nie umieszczaj w repozytorium plików, których licencja nie pozwala na redystrybucję (np. plików gry Minecraft: launcher `minecraft.jar pobierz` pobiera je tylko do własnego obrazu).
