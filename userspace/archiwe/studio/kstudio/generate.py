@@ -371,7 +371,7 @@ def compile_project(project):
         'edition = "2024"\n'
         f'license = "{project.license}"\n\n'
         "[dependencies]\n"
-        'rt = { path = "../../rt" }\n'
+        'rt = { path = "../../../rt" }\n'
         'sys-studio = { path = "../../sys/studio" }\n'
     )
     main = (

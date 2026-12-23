@@ -1,3 +1,0 @@
-public fn tokenize_count(src: str) -> usize {
-    src.len()
-}

@@ -5,5 +5,5 @@ edition = "2024"
 license = "GPL-3.0-only"
 
 [dependencies]
-rt = { path = "../../rt" }
+rt = { path = "../../../rt" }
 sys-studio = { path = "../../sys/studio" }

@@ -1,3 +1,0 @@
-public fn parse_macro_count(token_count: usize) -> usize {
-    token_count
-}
