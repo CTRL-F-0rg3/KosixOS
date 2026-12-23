@@ -9,7 +9,7 @@ kicker: Komponent · Grafika
 | Repozytorium | Rola | Stan |
 |---|---|---|
 | [workshop-gate](../workshop-gate.md) | droga gotowej klatki na ekran | działa |
-| `vise` | rysuje zawartość jednego okna | struktura, część etapów zaczęta |
+| [Vise](../vise.md) | rysuje zawartość jednego okna | shadery działają, tekstu i obrazów jeszcze nie ma |
 | `diamond` | decyduje, gdzie są okna i które jest aktywne | struktura |
 | `amber-draw` | składa okna i rysuje cały ekran | struktura |
 | `titanus-de` | wygląd: pasek, dok, motyw, ramki | struktura |
@@ -50,7 +50,7 @@ Każda część zna sąsiada tylko w jednym pliku. Zmiana protokołu to zmiana d
 | amber-draw do workshop-gate | `amber-draw/output/gate.xro` |
 | Diamond do amber-draw | `diamond/output/amber.xro`, `amber-draw/protocol/` |
 | Titanus DE do Diamond | `titanus-de/compositor/client.xro`, `diamond/protocol/` |
-| Vise do workshop-gate | `vise/target/gate.xro` |
+| Vise do workshop-gate | `vise/lib/vise/target/gate.xro` |
 
 Szkic wiadomości amber-draw jest w `userspace/amber-draw/docs/protokol.md`, a droga klatki w `docs/architektura.md` obok.
 
@@ -62,7 +62,7 @@ Szkic wiadomości amber-draw jest w `userspace/amber-draw/docs/protokol.md`, a d
 | `diamond/config/diamond.json` | protokoły, skróty, reguły okien |
 | `titanus-de/config/titanus.json` | które moduły i gdzie, motyw |
 | `titanus-de/config/themes/` | kolory, promienie, czcionki |
-| `vise/config/vise.json` | czcionki, limity |
+| `vise/config/vise.json` | czcionki, limity (jeszcze nieczytane) |
 
 # Od czego zacząć
 

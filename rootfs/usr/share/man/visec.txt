@@ -1,0 +1,15 @@
+VISEC — kompilator shaderów Vise
+
+  visec plik.vise...          zapisuje moduł xore plik.xro obok pliku
+  visec -o wynik.xro plik.vise
+  visec --check plik.vise     tylko szuka błędów
+  visec --version
+
+PRZYKŁADY
+  vise-background, vise-interface, vise-cube   shadery na ekranie
+  vise-test                                    testy, bez ekranu
+
+  #include <ui> szuka pliku w /usr/lib/xore/vise/include, a wcześniej
+  w vise/include każdego katalogu z XORE_PATH.
+
+Dla programistów: docs/manual/vise.md w repozytorium.

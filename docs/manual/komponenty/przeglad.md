@@ -48,6 +48,7 @@ kicker: Komponent · Start
 | [rt](rt.md) | podstawa programów w Rust |
 | [biblioteki xore](biblioteki-xore.md) | `kosix`, `json`, `config` |
 | [workshop-gate](../workshop-gate.md) | ekran dla programów w xore |
+| [Vise](../vise.md) | shadery i rysowanie dla programów w xore |
 | [nowa grafika](nowa-grafika.md) | Vise, Diamond, Titanus DE, amber-draw, aplikacje |
 
 # Gdy coś nie działa

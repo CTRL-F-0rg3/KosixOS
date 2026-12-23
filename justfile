@@ -161,9 +161,12 @@ xore_out := build_dir + "/xore"
 
 # Directories of xore programs to build: each one with an xore.toml goes to /usr/bin.
 # Add e.g. "userspace/titanus-de" once the project has its `main`.
-xore_projects := "userspace/xore/* userspace/workshop-gate/tool userspace/workshop-gate/tests"
+xore_projects := "userspace/xore/* userspace/workshop-gate/tool userspace/workshop-gate/tests userspace/vise userspace/vise/tests userspace/vise/examples/*"
 # Directories with xore libraries, searched in this order and copied to /usr/lib/xore.
-xore_libraries := "userspace/xore/lib userspace/workshop-gate/lib"
+xore_libraries := "userspace/xore/lib userspace/workshop-gate/lib userspace/vise/lib"
+# visec for this machine: turns shaders/*.vise of every project into xore modules before building it.
+vise_repo := "userspace/vise"
+visec := xore_out + "/host/visec"
 # Default settings of xore components, copied to /etc/sys.
 xore_settings := "userspace/workshop-gate/config/gate.json"
 submodules := "Xore-L userspace/workshop-gate userspace/vise userspace/titanus-de userspace/diamond userspace/amber-draw userspace/xore-apps"
@@ -178,8 +181,11 @@ xore: ports-toolchain submodules
     mkdir -p {{build_dir}}/root/usr/bin {{build_dir}}/root/usr/lib/xore {{build_dir}}/root/etc/sys
     export XORE_LIB="$PWD/{{xore_repo}}/lib" PATH="$PWD/build/toolchain/bin:$PATH"; \
     export XORE_PATH="$(for l in {{xore_libraries}}; do printf '%s:' "$PWD/$l"; done)"; \
+    {{xore}} build {{vise_repo}}/vise.xore --name visec --out-dir "$(dirname {{visec}})" | { grep -v '^ *Compiling' || true; }; \
     for d in {{xore_projects}}; do \
-        [ -f "$d/xore.toml" ] || continue; n=$(sed -n 's/^name = "\(.*\)"/\1/p' "$d/xore.toml" | head -1); out={{xore_out}}/$n; \
+        [ -f "$d/xore.toml" ] || continue; \
+        if ls "$d"/shaders/*.vise > /dev/null 2>&1; then {{visec}} "$d"/shaders/*.vise || exit 1; fi; \
+        n=$(sed -n 's/^name = "\(.*\)"/\1/p' "$d/xore.toml" | head -1); out={{xore_out}}/$n; \
         {{xore}} build "$d" --out-dir "$out" | { grep -v '^ *Compiling' || true; }; \
         if [ -f "$out/$n.elf" ]; then cp "$out/$n.elf" {{build_dir}}/root/usr/bin/$n; else cp "$out/$n" {{build_dir}}/root/usr/bin/$n; fi; \
     done

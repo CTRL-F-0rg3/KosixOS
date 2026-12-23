@@ -97,9 +97,9 @@ class Lang:
         return in_order(self.sources / COMPONENT_DIR, COMPONENTS)
 
 
-PL = Lang("pl", "", DOCS / "manual", ["aplikacje", "sterowniki", "system", "porty", "bootloader", "workshop-gate"], {
+PL = Lang("pl", "", DOCS / "manual", ["aplikacje", "sterowniki", "system", "porty", "bootloader", "workshop-gate", "vise"], {
     "docs": "Dokumentacja", "start": "Start", "toc": "Spis treści", "download": "Pobierz PDF",
-    "nav": ["Aplikacje", "Sterowniki", "System", "Porty", "Bootloader", "GPU"], "other": "EN",
+    "nav": ["Aplikacje", "Sterowniki", "System", "Porty", "Bootloader", "GPU", "Vise"], "other": "EN",
     "hero": "Dokumentacja KosixOS",
     "lead": "Podręczniki dla twórców aplikacji, sterowników i portów oraz pełna dokumentacja API bibliotek systemu.",
     "manuals": "Podręczniki", "manuals_sub": "Do czytania w przeglądarce albo jako PDF.",
@@ -116,9 +116,9 @@ PL = Lang("pl", "", DOCS / "manual", ["aplikacje", "sterowniki", "system", "port
     "components_lead": "Każda działająca część KosixOS: co robi, jak działa w środku, jak ją ustawić, sprawdzić i zmienić.",
 })
 
-EN = Lang("en", "en/", DOCS / "manual" / "en", ["applications", "drivers", "system", "porting", "bootloader", "workshop-gate"], {
+EN = Lang("en", "en/", DOCS / "manual" / "en", ["applications", "drivers", "system", "porting", "bootloader", "workshop-gate", "vise"], {
     "docs": "Documentation", "start": "Home", "toc": "Contents", "download": "Download PDF",
-    "nav": ["Applications", "Drivers", "System", "Porting", "Bootloader", "GPU"], "other": "PL",
+    "nav": ["Applications", "Drivers", "System", "Porting", "Bootloader", "GPU", "Vise"], "other": "PL",
     "hero": "KosixOS Documentation",
     "lead": "Manuals for application, driver and port developers, and the complete API reference of the system libraries.",
     "manuals": "Manuals", "manuals_sub": "Read them in the browser or as PDF.",

@@ -8,6 +8,7 @@
 | Podręcznik portowania | [manual/porty.md](manual/porty.md) | [manual/pdf/porty.pdf](manual/pdf/porty.pdf) |
 | kboot, bootloader | [manual/bootloader.md](manual/bootloader.md) | [manual/pdf/bootloader.pdf](manual/pdf/bootloader.pdf) |
 | workshop-gate, warstwa GPU | [manual/workshop-gate.md](manual/workshop-gate.md) | [manual/pdf/workshop-gate.pdf](manual/pdf/workshop-gate.pdf) |
+| Vise, język shaderów | [manual/vise.md](manual/vise.md) | [manual/pdf/vise.pdf](manual/pdf/vise.pdf) |
 | Podręcznik komponentów | [manual/komponenty/przeglad.md](manual/komponenty/przeglad.md) | [manual/pdf/komponenty.pdf](manual/pdf/komponenty.pdf) |
 
 English versions:
@@ -20,6 +21,7 @@ English versions:
 | Porting Manual | [manual/en/porting.md](manual/en/porting.md) | [manual/en/pdf/porting.pdf](manual/en/pdf/porting.pdf) |
 | kboot, the bootloader | [manual/en/bootloader.md](manual/en/bootloader.md) | [manual/en/pdf/bootloader.pdf](manual/en/pdf/bootloader.pdf) |
 | workshop-gate, the GPU layer | [manual/en/workshop-gate.md](manual/en/workshop-gate.md) | [manual/en/pdf/workshop-gate.pdf](manual/en/pdf/workshop-gate.pdf) |
+| Vise, the shader language | [manual/en/vise.md](manual/en/vise.md) | [manual/en/pdf/vise.pdf](manual/en/pdf/vise.pdf) |
 
 Po zmianie podręcznika polskiego zaktualizuj też jego angielski odpowiednik w `manual/en/`.
 
@@ -67,7 +69,7 @@ Rozdziały to `#` (w PDF każdy od nowej strony), podrozdziały `##` i `###`; nu
 | `[sysd](komponenty/sysd.md)` | strona komponentu (ze strony komponentu do podręcznika: `../system.md`) |
 | `[rt](api:system/rt/index.html)` | API bibliotek no_std |
 | `[egui](api:std/egui/index.html)` | API bibliotek std |
-| `[vise](man:vise)` | strona `man` |
+| `[visec](man:visec)` | strona `man` |
 
 Strony w `manual/komponenty/` są osobne w HTML, a w PDF tworzą jeden dokument, po rozdziale na komponent. Kolejność ustala lista `COMPONENTS` w `tools/docs/build.py`.
 

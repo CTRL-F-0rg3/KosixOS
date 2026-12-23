@@ -314,11 +314,11 @@ displayd: tryby, EDID, wyjścia
 - **`vgpu`** trzyma bufor ramki (`CAP_FB`) i pokazuje obraz klienta przypisanego do widocznej konsoli. Sterownik GPU może przyspieszać kopiowanie (`gpu-accel`).
 - **[workshop-gate](workshop-gate.md)** to wspólna warstwa nad `vgpu` dla programów w xore.
 
-Nowe środowisko graficzne powstaje w osobnych repozytoriach, podłączonych jako submoduły. Na razie jest to sama struktura:
+Nowe środowisko graficzne powstaje w osobnych repozytoriach, podłączonych jako submoduły. [Vise](vise.md) już rysuje, reszta to na razie sama struktura:
 
 | Submoduł | Rola |
 |---|---|
-| `userspace/vise` | język i biblioteka grafiki |
+| `userspace/vise` | język shaderów i biblioteka rysowania |
 | `userspace/diamond` | kompozytor: określa zachowanie okien, ale ich nie rysuje |
 | `userspace/amber-draw` | składa okna i rysuje cały ekran |
 | `userspace/titanus-de` | środowisko: wygląd i układ pulpitu |

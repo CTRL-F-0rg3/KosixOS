@@ -312,11 +312,11 @@ displayd: modes, EDID, outputs
 - **`vgpu`** owns the framebuffer (`CAP_FB`) and shows the image of the client bound to the visible console. A GPU driver can accelerate copying (`gpu-accel`).
 - **[workshop-gate](workshop-gate.md)** is the shared layer over `vgpu` for xore programs.
 
-The new graphical environment is developed in separate repositories, attached as submodules. For now they contain only the structure:
+The new graphical environment is developed in separate repositories, attached as submodules. [Vise](vise.md) already draws; the others contain only the structure:
 
 | Submodule | Role |
 |---|---|
-| `userspace/vise` | graphics language and library |
+| `userspace/vise` | shader language and drawing library |
 | `userspace/diamond` | compositor: decides how windows behave but does not draw them |
 | `userspace/amber-draw` | composes the windows and draws the whole screen |
 | `userspace/titanus-de` | desktop environment: look and layout |
