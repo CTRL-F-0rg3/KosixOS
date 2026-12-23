@@ -87,5 +87,7 @@ tmp/
 .DS_Store
 Thumbs.db
 
-# Local clone of the VLC fork (SHA-1, cannot be a submodule of this SHA-256 repo); see ports/vlc-kosix/recipe.sh
+# Local clone of the VLC fork (SHA-1, cannot be a submodule of this SHA-256 repo); see ports/archiwe/vlc-kosix/recipe.sh
 /ports/vlc/
+__pycache__/
+*.pyc

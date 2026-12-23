@@ -30,21 +30,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "adler2"
-version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
-
-[[package]]
-name = "aktualizacje"
-version = "0.1.0"
-dependencies = [
- "rt",
- "sys-app",
- "sys-shell",
-]
-
-[[package]]
 name = "alsa"
 version = "0.1.0"
 
@@ -53,22 +38,6 @@ name = "amd-gpu"
 version = "0.1.0"
 dependencies = [
  "rt",
-]
-
-[[package]]
-name = "aurola-ide"
-version = "0.1.0"
-dependencies = [
- "rt",
- "sys-app",
-]
-
-[[package]]
-name = "aurora"
-version = "0.1.0"
-dependencies = [
- "rt",
- "sys-studio",
 ]
 
 [[package]]
@@ -157,14 +126,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "driver-manager"
-version = "0.1.0"
-dependencies = [
- "rt",
- "sys-app",
-]
-
-[[package]]
 name = "fsd"
 version = "0.1.0"
 dependencies = [
@@ -178,20 +139,6 @@ name = "gesture"
 version = "0.1.0"
 dependencies = [
  "rt",
-]
-
-[[package]]
-name = "greeter"
-version = "0.1.0"
-dependencies = [
- "accounts",
- "rt",
- "sys-shell",
- "sys-theme",
- "sys-wallpaper",
- "sys-widgets",
- "vise",
- "wire",
 ]
 
 [[package]]
@@ -219,15 +166,6 @@ version = "0.1.0"
 dependencies = [
  "gesture",
  "rt",
-]
-
-[[package]]
-name = "instalator"
-version = "0.1.0"
-dependencies = [
- "accounts",
- "rt",
- "sys-app",
 ]
 
 [[package]]
@@ -292,40 +230,10 @@ name = "kosixfs"
 version = "0.1.0"
 
 [[package]]
-name = "kterm"
-version = "0.1.0"
-dependencies = [
- "rt",
- "term",
- "vise",
- "wire",
-]
-
-[[package]]
-name = "kxpaint"
-version = "0.1.0"
-dependencies = [
- "libm",
- "rt",
- "sys-app",
-]
-
-[[package]]
 name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
-
-[[package]]
-name = "loom"
-version = "0.1.0"
-dependencies = [
- "libm",
- "rt",
- "term",
- "vise",
- "wire",
-]
 
 [[package]]
 name = "luaconf"
@@ -339,24 +247,6 @@ name = "managed"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
-
-[[package]]
-name = "miniz_oxide"
-version = "0.8.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
-dependencies = [
- "adler2",
-]
-
-[[package]]
-name = "muzyka"
-version = "0.1.0"
-dependencies = [
- "rt",
- "sound",
- "sys-app",
-]
 
 [[package]]
 name = "nanomp3"
@@ -382,15 +272,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "obrazy"
-version = "0.1.0"
-dependencies = [
- "rt",
- "sys-app",
- "sys-wallpaper",
-]
-
-[[package]]
 name = "owned_ttf_parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -411,15 +292,6 @@ name = "piped"
 version = "0.1.0"
 dependencies = [
  "rt",
-]
-
-[[package]]
-name = "pliki"
-version = "0.1.0"
-dependencies = [
- "rt",
- "sys-app",
- "sys-shell",
 ]
 
 [[package]]
@@ -457,15 +329,6 @@ name = "seriald"
 version = "0.1.0"
 dependencies = [
  "rt",
-]
-
-[[package]]
-name = "sklep"
-version = "0.1.0"
-dependencies = [
- "rt",
- "sys-app",
- "sys-shell",
 ]
 
 [[package]]
@@ -522,115 +385,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sys-app"
-version = "0.1.0"
-dependencies = [
- "rt",
- "sys-theme",
- "sys-widgets",
- "vise",
- "wire",
-]
-
-[[package]]
-name = "sys-demo"
-version = "0.1.0"
-dependencies = [
- "rt",
- "sys-dock",
- "sys-panel",
- "sys-shell",
- "sys-theme",
- "sys-wallpaper",
- "sys-widgets",
- "vise",
- "wire",
-]
-
-[[package]]
-name = "sys-dock"
-version = "0.1.0"
-dependencies = [
- "libm",
- "rt",
- "sys-theme",
- "sys-widgets",
- "vise",
- "wire",
-]
-
-[[package]]
-name = "sys-panel"
-version = "0.1.0"
-dependencies = [
- "rt",
- "sys-theme",
- "sys-widgets",
- "vise",
- "wire",
-]
-
-[[package]]
-name = "sys-shell"
-version = "0.1.0"
-dependencies = [
- "rt",
- "sys-theme",
- "sys-widgets",
- "vise",
- "wire",
-]
-
-[[package]]
-name = "sys-studio"
-version = "0.1.0"
-dependencies = [
- "libm",
- "rt",
- "sys-dock",
- "sys-panel",
- "sys-shell",
- "sys-theme",
- "sys-wallpaper",
- "sys-widgets",
- "vise",
- "wire",
-]
-
-[[package]]
-name = "sys-theme"
-version = "0.1.0"
-dependencies = [
- "rt",
- "vise",
- "wire",
-]
-
-[[package]]
-name = "sys-wallpaper"
-version = "0.1.0"
-dependencies = [
- "libm",
- "miniz_oxide",
- "rt",
- "vise",
- "zune-core",
- "zune-jpeg",
-]
-
-[[package]]
-name = "sys-widgets"
-version = "0.1.0"
-dependencies = [
- "libm",
- "rt",
- "sys-theme",
- "sys-wallpaper",
- "vise",
- "wire",
-]
-
-[[package]]
 name = "sysd"
 version = "0.1.0"
 dependencies = [
@@ -666,10 +420,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "titanus_de"
-version = "0.1.0"
-
-[[package]]
 name = "ttf-parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -701,16 +451,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ustawienia"
-version = "0.1.0"
-dependencies = [
- "accounts",
- "rt",
- "sys-app",
- "sys-wallpaper",
-]
-
-[[package]]
 name = "vgpu"
 version = "0.1.0"
 dependencies = [
@@ -730,25 +470,3 @@ dependencies = [
 [[package]]
 name = "vise-macros"
 version = "0.1.0"
-
-[[package]]
-name = "wire"
-version = "0.1.0"
-dependencies = [
- "rt",
-]
-
-[[package]]
-name = "zune-core"
-version = "0.5.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18"
-
-[[package]]
-name = "zune-jpeg"
-version = "0.5.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
-dependencies = [
- "zune-core",
-]

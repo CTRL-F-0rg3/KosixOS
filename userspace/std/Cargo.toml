@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["hello", "egui", "eframe", "egui-demo", "cube-app-meneger"]
+members = ["hello"]
 
 [profile.release]
 panic = "abort"

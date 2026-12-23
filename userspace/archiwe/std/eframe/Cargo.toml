@@ -1,0 +1,14 @@
+[package]
+name = "eframe"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Runs egui applications as KosixOS windows"
+
+[dependencies]
+egui = { path = "../egui" }
+rt = { path = "../../../rt", features = ["hosted"] }
+vise = { path = "../../vise" }
+wire = { path = "../../wire" }
+sys-theme = { path = "../../sys/theme" }
+sys-app = { path = "../../sys/app" }

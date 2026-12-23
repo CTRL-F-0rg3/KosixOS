@@ -12,8 +12,14 @@ build_dir := "build"
 obj_dir := build_dir + "/obj"
 kernel_elf := build_dir + "/kosixos.elf"
 user_target := "userspace/target/x86_64-unknown-none/release"
-drivers := "displayd ps2d seriald netd btd"
+boot_modules := "vgpu authd piped ttyd fsd sysd displayd ps2d seriald netd btd"
+std_programs := "hello-std"
 hw_drivers := "intel-gen7 intel-gen9 intel-gen12 intel-arc amd-gpu i2chidd soundd"
+bin_programs := "kosh login su"
+usr_bin_programs := "sudo passwd useradd userdel usermod groupadd id touchpad power play volume"
+source_crates := "rt sound"
+archive := "userspace/archiwe"
+archive_stage := build_dir + "/archiwe-root"
 qemu_devices := "-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-tablet,bus=xhci.0"
 qemu := "qemu-system-x86_64 -M q35 -m 7G -drive format=raw,file=" + build_dir + "/kosixos.img -serial stdio " + qemu_devices
 logo_svg := "kosix-logo-flat.svg"
@@ -79,38 +85,30 @@ kernel: logo version
 user:
     rustup target list --installed | grep -qx x86_64-unknown-none || rustup target add x86_64-unknown-none
     cd userspace && cargo build --release
-    mkdir -p {{build_dir}}
-    cp {{user_target}}/vgpu {{build_dir}}/vgpu.elf
-    cp {{user_target}}/loom {{build_dir}}/loom.elf
-    cp {{user_target}}/greeter {{build_dir}}/greeter.elf
-    cp {{user_target}}/authd {{build_dir}}/authd.elf
-    cp {{user_target}}/piped {{build_dir}}/piped.elf
-    cp {{user_target}}/ttyd {{build_dir}}/ttyd.elf
-    cp {{user_target}}/fsd {{build_dir}}/fsd.elf
-    cp {{user_target}}/sysd {{build_dir}}/sysd.elf
-    for d in {{drivers}}; do cp {{user_target}}/$d {{build_dir}}/$d.elf; done
-    mkdir -p {{build_dir}}/root/usr/lib/drivers
+    mkdir -p {{build_dir}}/root/bin {{build_dir}}/root/etc {{build_dir}}/root/usr/bin {{build_dir}}/root/usr/lib/drivers {{build_dir}}/root/usr/share/fonts
+    for m in {{boot_modules}}; do cp {{user_target}}/$m {{build_dir}}/$m.elf; done
     for d in {{hw_drivers}}; do cp {{user_target}}/$d {{build_dir}}/root/usr/lib/drivers/$d; done
-    rm -f {{build_dir}}/intel-gpu.elf {{build_dir}}/amd-gpu.elf {{build_dir}}/i2chidd.elf {{build_dir}}/soundd.elf
-    mkdir -p {{build_dir}}/root/bin
-    cp {{user_target}}/kosh {{build_dir}}/root/bin/kosh
+    for b in {{bin_programs}}; do cp {{user_target}}/$b {{build_dir}}/root/bin/$b; done
     cp {{user_target}}/kosh {{build_dir}}/root/bin/sh
-    for b in login su; do cp {{user_target}}/$b {{build_dir}}/root/bin/$b; done
-    mkdir -p {{build_dir}}/root/usr/bin
-    cp {{user_target}}/kterm {{build_dir}}/root/usr/bin/kterm
-    for b in login-screen sudo passwd useradd userdel usermod groupadd id touchpad power play volume; do cp {{user_target}}/$b {{build_dir}}/root/usr/bin/$b; done
-    cp {{user_target}}/sys-demo {{build_dir}}/root/usr/bin/sysdemo
-    for d in userspace/de/*/; do [ -f "$d/Cargo.toml" ] || continue; n=$(basename "$d"); cp {{user_target}}/$(echo "$n" | tr - _) {{build_dir}}/root/usr/bin/$n; done
-    for d in userspace/apps/*/; do [ -f "$d/Cargo.toml" ] || continue; n=$(sed -n 's/^name = "\(.*\)"/\1/p' "$d/Cargo.toml" | head -1); cp {{user_target}}/$n {{build_dir}}/root/usr/bin/$n; done
-    mkdir -p {{build_dir}}/root/usr/share/icons/apps
-    cp icons_app/ikony-bez-ramek/*.svg {{build_dir}}/root/usr/share/icons/apps/
-    mkdir -p {{build_dir}}/root/usr/share/fonts
+    for b in {{usr_bin_programs}}; do cp {{user_target}}/$b {{build_dir}}/root/usr/bin/$b; done
     cp userspace/assets/fonts/*.ttf userspace/assets/fonts/OFL.txt {{build_dir}}/root/usr/share/fonts/
     rm -rf {{build_dir}}/root/usr/src/kosix
-    for c in rt wire vise vise-macros sound sys/theme sys/widgets sys/app sys/shell sys/wallpaper; do mkdir -p {{build_dir}}/root/usr/src/kosix/$c && cp -r userspace/$c/Cargo.toml userspace/$c/src {{build_dir}}/root/usr/src/kosix/$c/; done
-    for c in egui eframe; do mkdir -p {{build_dir}}/root/usr/src/kosix/$c && cp -r userspace/std/$c/src {{build_dir}}/root/usr/src/kosix/$c/ && sed 's|"\.\./\.\./|"../|' userspace/std/$c/Cargo.toml > {{build_dir}}/root/usr/src/kosix/$c/Cargo.toml; done
-    mkdir -p {{build_dir}}/root/etc && cp {{version_file}} {{build_dir}}/root/etc/kosix-version
+    for c in {{source_crates}}; do mkdir -p {{build_dir}}/root/usr/src/kosix/$c && cp -r userspace/$c/Cargo.toml userspace/$c/src {{build_dir}}/root/usr/src/kosix/$c/; done
+    cp {{version_file}} {{build_dir}}/root/etc/kosix-version
+    just stage-archive
     just ports-check
+
+# Moves files of archived programs (userspace/archiwe/obraz.txt) out of the image staging
+# directory into build/archiwe-root. Nothing is deleted; `just unstage-archive` moves them back.
+stage-archive:
+    bash {{archive}}/obraz.sh out {{build_dir}}/root {{archive_stage}}
+
+unstage-archive:
+    bash {{archive}}/obraz.sh in {{build_dir}}/root {{archive_stage}}
+
+# Checks that the archived desktop and applications still compile (they are not in the image).
+archive-build:
+    cd {{archive}} && cargo build --release
 
 ports *names:
     bash ports/build.sh {{names}}
@@ -134,30 +132,13 @@ ports-base: ports-toolchain
 # Lists optional ports missing from build/root (they are not part of the git tree).
 ports-check:
     @missing=""; \
-    for f in lib/ld-musl-x86_64.so.1:musl usr/bin/nvim:nvim usr/bin/vim:vim usr/bin/tcc:tinycc usr/bin/sysgallery:sys usr/bin/rustc:rust usr/bin/cargo:rust usr/bin/java:java usr/bin/rustpython:rustpython usr/bin/vlc:"ffmpeg vlc-kosix"; do \
+    for f in lib/ld-musl-x86_64.so.1:musl usr/bin/nvim:nvim usr/bin/vim:vim usr/bin/rustc:rust usr/bin/cargo:rust usr/bin/xore:"llvm xore"; do \
         [ -e "{{build_dir}}/root/${f%%:*}" ] || missing="$missing ${f##*:}"; \
     done; \
     if [ -n "$missing" ]; then \
         echo "uwaga: brak portów:$missing"; \
         echo "  obraz powstanie bez nich (ok. 130 MB); pełny system: just ports, potem just iso"; \
     fi
-
-fetch:
-    ports/servo/alpine.sh "cd userspace/kosix-fetch && RUSTFLAGS='-C target-feature=-crt-static' CARGO_TARGET_DIR=/kosix/build/ports/fetch-target cargo build --release --target x86_64-unknown-linux-musl"
-    install -Dm755 build/ports/fetch-target/x86_64-unknown-linux-musl/release/kosix-fetch {{build_dir}}/root/usr/bin/kosix-fetch
-
-browser:
-    ports/servo/build.sh
-
-# SDL3 with the KosixOS video driver, OpenAL and the glibc shim for Minecraft (launcher: just ports java).
-minecraft:
-    ports/minecraft/build.sh
-
-# Puts the game files (from Mojang, ~600 MB) into the image's ~/.minecraft, so
-# the first start needs no download. Only for your own image: do not share it.
-minecraft-gra wersja="najnowsza":
-    bash ports/build.sh java
-    java -Duser.home={{build_dir}}/root/home/kosix -cp {{build_dir}}/root/usr/share/java/minecraft.jar Minecraft pobierz {{wersja}}
 
 # Rust toolchain "kosix" (rustup): std and libc patched for target_os = "kosix" (ports/rust-kosix).
 # Rebuilt when the port or the target spec changes; cargo does not track std sources, so the
@@ -168,29 +149,42 @@ rust-kosix:
         bash ports/build.sh rust-kosix && touch $stamp && rm -rf userspace/std/target/x86_64-unknown-kosix; \
     fi
 
-# Rust programs using std (target x86_64-unknown-kosix): egui apps, hello-std.
+# Rust programs using std (target x86_64-unknown-kosix).
 std: ports-toolchain rust-kosix
     cd userspace/std && RUSTC_BOOTSTRAP=1 cargo build --release
     mkdir -p {{build_dir}}/root/usr/bin
-    for b in hello-std egui-demo cube-app-meneger; do cp userspace/std/target/x86_64-unknown-kosix/release/$b {{build_dir}}/root/usr/bin/; done
+    for b in {{std_programs}}; do cp userspace/std/target/x86_64-unknown-kosix/release/$b {{build_dir}}/root/usr/bin/; done
 
 xore_repo := "Xore-L"
 xore := xore_repo + "/selfhost/build/xore"
 xore_out := build_dir + "/xore"
 
-# Programs written in xore (userspace/xore/*/xore.toml) and the xore libraries for /usr/lib/xore.
-xore: ports-toolchain
-    [ -f {{xore_repo}}/bootstrap.sh ] || git submodule update --init {{xore_repo}}
+# Directories of xore programs to build: each one with an xore.toml goes to /usr/bin.
+# Add e.g. "userspace/titanus-de" once the project has its `main`.
+xore_projects := "userspace/xore/* userspace/workshop-gate/tool userspace/workshop-gate/tests"
+# Directories with xore libraries, searched in this order and copied to /usr/lib/xore.
+xore_libraries := "userspace/xore/lib userspace/workshop-gate/lib"
+# Default settings of xore components, copied to /etc/sys.
+xore_settings := "userspace/workshop-gate/config/gate.json"
+submodules := "Xore-L userspace/workshop-gate userspace/vise userspace/titanus-de userspace/diamond userspace/xore-apps"
+
+# Downloads the submodules that are missing.
+submodules:
+    @for s in {{submodules}}; do [ -e "$s/.git" ] || git submodule update --init "$s"; done
+
+# Programs written in xore and the xore libraries for /usr/lib/xore.
+xore: ports-toolchain submodules
     [ -x {{xore}} ] || {{xore_repo}}/bootstrap.sh --quick
-    mkdir -p {{build_dir}}/root/usr/bin {{build_dir}}/root/usr/lib/xore
-    for d in userspace/xore/*/; do \
-        [ -f "$d/xore.toml" ] || continue; n=$(basename "$d"); \
-        XORE_LIB="$PWD/{{xore_repo}}/lib" XORE_PATH="$PWD/userspace/xore/lib" PATH="$PWD/build/toolchain/bin:$PATH" \
-            {{xore}} build "$d" --out-dir {{xore_out}}/$n | grep -v '^ *Compiling'; \
-        if [ -f {{xore_out}}/$n/$n.elf ]; then cp {{xore_out}}/$n/$n.elf {{build_dir}}/root/usr/bin/$n; else cp {{xore_out}}/$n/$n {{build_dir}}/root/usr/bin/$n; fi; \
+    mkdir -p {{build_dir}}/root/usr/bin {{build_dir}}/root/usr/lib/xore {{build_dir}}/root/etc/sys
+    export XORE_LIB="$PWD/{{xore_repo}}/lib" PATH="$PWD/build/toolchain/bin:$PATH"; \
+    export XORE_PATH="$(for l in {{xore_libraries}}; do printf '%s:' "$PWD/$l"; done)"; \
+    for d in {{xore_projects}}; do \
+        [ -f "$d/xore.toml" ] || continue; n=$(sed -n 's/^name = "\(.*\)"/\1/p' "$d/xore.toml" | head -1); out={{xore_out}}/$n; \
+        {{xore}} build "$d" --out-dir "$out" | { grep -v '^ *Compiling' || true; }; \
+        if [ -f "$out/$n.elf" ]; then cp "$out/$n.elf" {{build_dir}}/root/usr/bin/$n; else cp "$out/$n" {{build_dir}}/root/usr/bin/$n; fi; \
     done
-    rm -rf {{build_dir}}/root/usr/lib/xore/core {{build_dir}}/root/usr/lib/xore/std {{build_dir}}/root/usr/lib/xore/kosix
-    cp -r {{xore_repo}}/lib/core {{xore_repo}}/lib/std userspace/xore/lib/kosix {{build_dir}}/root/usr/lib/xore/
+    for l in {{xore_repo}}/lib {{xore_libraries}}; do for m in "$l"/*/; do n=$(basename "$m"); rm -rf {{build_dir}}/root/usr/lib/xore/$n; cp -r "$m" {{build_dir}}/root/usr/lib/xore/$n; done; done
+    cp {{xore_settings}} {{build_dir}}/root/etc/sys/
 
 img: kernel user std xore
     just --justfile boot/justfile --working-directory boot img
@@ -240,12 +234,6 @@ run: img
 run-tcg: img
     {{qemu}}
 
-studio project="desktops/aurora":
-    cd tools/studio && /usr/bin/python3 -m kstudio "{{justfile_directory()}}/{{project}}"
-
-studio-generate project="desktops/aurora":
-    cd tools/studio && /usr/bin/python3 -m kstudio --generate "{{justfile_directory()}}/{{project}}"
-
 docs_header := justfile_directory() + "/" + build_dir + "/docs/rustdoc-header.html"
 
 # Documentation: API of both Rust workspaces (cargo doc) and the manuals as HTML and PDF, in build/docs.
@@ -253,10 +241,8 @@ docs: docs-api docs-manual
 
 docs-api:
     /usr/bin/python3 tools/docs/build.py header
-    rm -rf userspace/target/x86_64-unknown-none/doc userspace/std/target/x86_64-unknown-kosix/doc
+    rm -rf userspace/target/x86_64-unknown-none/doc
     cd userspace && RUSTDOCFLAGS="--html-in-header {{docs_header}}" cargo doc --workspace --no-deps --lib --exclude svgvec
-    rustup component list --installed | grep -q '^rust-src' || rustup component add rust-src
-    cd userspace/std && RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="--html-in-header {{docs_header}}" cargo doc -p egui -p eframe
 
 # Manuals only (docs/manual/*.md -> build/docs and docs/manual/pdf), without rebuilding the API.
 docs-manual:

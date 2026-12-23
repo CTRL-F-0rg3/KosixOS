@@ -1,0 +1,12 @@
+[package]
+name = "egui"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Immediate mode GUI with the egui API, drawn directly with vise"
+
+[dependencies]
+rt = { path = "../../../rt", features = ["hosted"] }
+vise = { path = "../../vise" }
+sys-theme = { path = "../../sys/theme" }
+sys-widgets = { path = "../../sys/widgets" }

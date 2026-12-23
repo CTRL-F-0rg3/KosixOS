@@ -3,9 +3,12 @@
 
 extern crate alloc;
 
+mod config;
 mod console;
 
-use rt::dev::{INPUT_KEY, INPUT_REL, INPUT_VT, InputEvent, VT_FIRST, VT_TEXT_MASK, input_read, vt_active, vt_bind};
+use alloc::vec::Vec;
+
+use rt::dev::{INPUT_KEY, INPUT_REL, INPUT_VT, InputEvent, VT_FIRST, input_read, vt_active, vt_allow, vt_bind, vt_switch};
 use rt::gpu::GpuClient;
 use rt::println;
 use rt::time::now_ms;
@@ -13,6 +16,7 @@ use term::keys::{Key, Keyboard, encode};
 use term::pty;
 use term::render::{Renderer, View};
 
+use crate::config::Config;
 use crate::console::Console;
 
 rt::entry!(main);
@@ -20,15 +24,14 @@ rt::entry!(main);
 static MONO: &[u8] = include_bytes!("../../assets/fonts/NotoSansMono-Regular.ttf");
 static MONO_BOLD: &[u8] = include_bytes!("../../assets/fonts/NotoSansMono-Bold.ttf");
 
-const CONSOLES: usize = 6;
 const IDLE_MS: u64 = 1000;
-const FONT_SIZE: u16 = 16;
 
 struct Ttyd {
     gpu: GpuClient,
     renderer: Renderer,
     kb: Keyboard,
-    consoles: [Option<Console>; CONSOLES],
+    config: Config,
+    consoles: Vec<Option<Console>>,
     active: Option<usize>,
 }
 
@@ -38,11 +41,11 @@ impl Ttyd {
     }
 
     fn activate(&mut self, vt: usize) {
-        let index = vt.checked_sub(VT_FIRST).filter(|&i| i < CONSOLES);
+        let index = vt.checked_sub(VT_FIRST).filter(|&i| i < self.consoles.len());
         self.active = index;
         let Some(i) = index else { return };
         let (cols, rows) = self.renderer.grid();
-        let console = self.consoles[i].get_or_insert_with(|| Console::new(vt, cols, rows));
+        let console = self.consoles[i].get_or_insert_with(|| Console::new(vt, cols, rows, &self.config.login));
         console.ensure_session();
         self.renderer.invalidate();
     }
@@ -96,7 +99,8 @@ impl Ttyd {
 fn main() {
     vise::text::install(MONO, MONO, MONO_BOLD);
     vise::text::install_mono(MONO, MONO_BOLD);
-    if !vt_bind(VT_TEXT_MASK) {
+    let config = Config::load();
+    if !vt_bind(config.text_mask()) || !vt_allow(config.allowed_mask()) {
         println!("[ttyd] brak uprawnień do konsol");
         return;
     }
@@ -104,18 +108,17 @@ fn main() {
         println!("[ttyd] nie można utworzyć schematu tty");
         return;
     }
-    let Some(gpu) = GpuClient::connect_vt(VT_TEXT_MASK) else {
+    let Some(gpu) = GpuClient::connect_vt(config.text_mask()) else {
         println!("[ttyd] brak vgpu");
         return;
     };
-    let renderer = Renderer::new(gpu.width, gpu.height, FONT_SIZE);
+    let renderer = Renderer::new(gpu.width, gpu.height, config.font_size);
     let (cols, rows) = renderer.grid();
-    println!("[ttyd] {} konsol {}x{}", CONSOLES, cols, rows);
-    let mut ttyd = Ttyd { gpu, renderer, kb: Keyboard::new(), consoles: Default::default(), active: None };
-    let current = vt_active();
-    if current != rt::dev::VT_GRAPHICS {
-        ttyd.activate(current);
-    }
+    println!("[ttyd] konsole: {}, start: tty{}, {}x{}", config.consoles, config.start, cols, rows);
+    let consoles = (0..config.consoles).map(|_| None).collect();
+    vt_switch(config.start);
+    let mut ttyd = Ttyd { gpu, renderer, kb: Keyboard::new(), config, consoles, active: None };
+    ttyd.activate(vt_active());
     let mut events = [InputEvent::default(); 64];
     loop {
         let now = now_ms();

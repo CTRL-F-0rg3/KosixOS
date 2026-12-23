@@ -1,0 +1,46 @@
+# Pliki programów z archiwum, których nie ma w obrazie systemu (ścieżki względem build/root,
+# można używać * i {a,b}). Usuń linię i wywołaj `just unstage-archive`, żeby program wrócił.
+
+# pulpit i aplikacje w Rust
+usr/bin/{aurora,kterm,login-screen,sysdemo,sysgallery}
+usr/bin/{aktualizacje,aurola-ide,driver-manager,instalator,kxpaint,muzyka,obrazy,pliki,sklep,ustawienia}
+usr/bin/{cube-app-meneger,egui-demo,kosix-fetch,krypta,plasma-fox}
+usr/share/{apps,store,icons}
+usr/share/fonts/noto
+etc/sys/greeter.conf
+etc/fonts
+
+# libkosix, sys (C++), tcc
+usr/lib/{libkosix.a,libkosix.so,libsys.a,tcc}
+usr/include/kosix
+usr/bin/{cc,tcc}
+
+# Java i Minecraft
+usr/bin/{jar,java,javac,javap,jshell,kalkulator,minecraft,snake}
+usr/lib/{jvm,minecraft}
+usr/share/java
+home/kosix/{.java,.minecraft}
+etc/skel/.java
+
+# Wine
+usr/bin/{wine,wineboot,winecfg,wineconsole,winefile,winemine,winepath,wineserver,msiexec,notepad,regedit}
+usr/lib/wine
+usr/share/wine
+
+# RustPython
+usr/bin/{rustpython,python,python3}
+usr/lib/rustpython
+
+# VLC
+usr/bin/vlc
+usr/lib/vlc
+
+# biblioteki przeglądarki (Servo, Mesa, X11)
+usr/lib/*_dri.so
+usr/lib/dri
+usr/share/glvnd
+usr/lib/lib{EGL,GL,GLESv2,SPIRV-Tools,X11,X11-xcb,Xau,Xdmcp,Xext,Xxf86vm}.so*
+usr/lib/lib{drm,drm_amdgpu,drm_intel,gbm,pciaccess,wayland-client,xshmfence}.so*
+usr/lib/libgallium-*.so
+usr/lib/libxcb*.so*
+usr/lib/lib{brotlicommon,brotlidec,bsd,bz2,elf,expat,ffi,fontconfig,freetype,lzma,md,png16,xml2,z,zstd}.so*

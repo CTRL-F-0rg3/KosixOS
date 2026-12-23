@@ -6,5 +6,5 @@ license = "GPL-3.0-only"
 
 [dependencies]
 rt = { path = "../rt" }
-vise = { path = "../vise" }
+vise = { path = "../archiwe/vise" }
 term = { path = "../term" }
