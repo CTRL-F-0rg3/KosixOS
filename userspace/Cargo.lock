@@ -354,6 +354,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sound-tools"
+version = "0.1.0"
+dependencies = [
+ "rt",
+ "sound",
+]
+
+[[package]]
 name = "soundd"
 version = "0.1.0"
 dependencies = [

@@ -31,6 +31,7 @@ members = [
     "alsa",
     "soundd",
     "sound",
+    "sound-tools",
     "fsd",
     "sysd",
     "i2chidd",
@@ -44,6 +45,7 @@ exclude = ["archiwe"]
 default-members = [
     "vgpu",
     "sound",
+    "sound-tools",
     "soundd",
     "piped",
     "ttyd",

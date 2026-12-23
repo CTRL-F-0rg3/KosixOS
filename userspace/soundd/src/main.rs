@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use rt::fs::{Error, KIND_DIR, KIND_FILE, Result, Stat};
 use rt::hw::{self, PciDev};
 use rt::println;
-use rt::scheme::{self, Handles, OP_CLOSE, OP_FSTAT, OP_OPEN, OP_READ, OP_WRITE, Packet};
+use rt::scheme::{self, Handles, OP_CLOSE, OP_FSTAT, OP_FSYNC, OP_OPEN, OP_READ, OP_WRITE, Packet};
 use rt::time::now_ms;
 
 use codec::{Codec, Jack};
@@ -271,6 +271,7 @@ impl Sound {
                 };
                 reply(pkt.id, Ok(0), stat_bytes(&st));
             }
+            OP_FSYNC => reply(pkt.id, Ok(0), &[]),
             _ => reply(pkt.id, Err(Error::NoSys), &[]),
         }
     }
