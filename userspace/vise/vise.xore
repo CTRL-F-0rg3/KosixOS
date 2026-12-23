@@ -1,0 +1,17 @@
+use crate::lexer;
+use crate::parser;
+use crate::bytecode;
+use crate::exec;
+use crate::surface;
+use crate::draw;
+
+fn main() -> unit {
+    let tokens: usize = lexer::tokenize_count("vise");
+    let macros: usize = parser::parse_macro_count(tokens);
+    let op: u8 = bytecode::emit_noop_opcode();
+    let status: i32 = exec::run_bytecode(op);
+    let surf: u64 = surface::create_surface_handle(1280, 720);
+    let col: u32 = draw::clear_color_u32(0x1e1e2eff);
+
+    print(f"Vise LG ready | macros={macros} status={status} surf={surf} col={col}");
+}

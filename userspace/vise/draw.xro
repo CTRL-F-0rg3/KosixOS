@@ -1,0 +1,3 @@
+public fn clear_color_u32(rgba: u32) -> u32 {
+    rgba
+}

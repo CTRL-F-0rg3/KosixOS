@@ -1,0 +1,11 @@
+{
+  "fonts": {
+    "directory": "/usr/share/fonts",
+    "regular": "NotoSans-Regular.ttf",
+    "mono": "NotoSansMono-Regular.ttf",
+    "fallback": []
+  },
+  "glyph_cache_kib": 4096,
+  "antialiasing": true,
+  "max_blur_radius": 64
+}

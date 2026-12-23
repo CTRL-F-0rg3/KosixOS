@@ -1,0 +1,3 @@
+public fn run_bytecode(opcode: u8) -> i32 {
+    opcode as i32
+}

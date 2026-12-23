@@ -1,0 +1,3 @@
+public fn emit_noop_opcode() -> u8 {
+    0x00
+}

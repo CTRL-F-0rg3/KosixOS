@@ -1,0 +1,3 @@
+[submodule "workshop-gate"]
+	path = workshop-gate
+	url = git@github.com:CTRL-F-0rg3/workshop-gate.git

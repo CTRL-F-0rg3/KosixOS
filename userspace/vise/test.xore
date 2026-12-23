@@ -1,0 +1,36 @@
+fn add() -> i32{
+    let x: i32 = 32;
+    let y: i32 = 45;
+    let mut z: i32 = x + y;
+    return z;
+}
+
+public fn main() -> unit {
+    add();
+    let mut z: i32 = add();
+    print(z);
+    warunek();
+}
+
+public fn warunek() -> unit {
+    let mut warunek_a: bool = true;
+    let mut warunek_b: bool = false;
+    let mut warunek_c: i32 = 1;
+   while warunek_a { 
+        if (warunek_a == true) {
+            print(" o cie chuj");
+            let mut warunek_a: bool = false;
+            let mut warunek_b: bool = true;
+        } else if (warunek_b == true) {
+            print("po chuj tu piszesz");
+            let mut warunek_b: bool = false;
+
+        } else if (warunek_a == true or warunek_c >= 0) {
+            print("uwielbiamy to");
+            warunek_c -= 1;
+        } else {
+            print("no i chuj");
+        }
+
+   }
+}
