@@ -1,0 +1,13 @@
+{
+  "log_dir": "~/.cache/autostart",
+  "defaults": {
+    "enabled": true,
+    "delay_ms": 0,
+    "restart": "never",
+    "restart_delay_ms": 1000,
+    "max_restarts": 5,
+    "output": "log",
+    "workdir": "~"
+  },
+  "apps": []
+}

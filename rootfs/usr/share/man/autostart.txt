@@ -1,0 +1,50 @@
+AUTOSTART — programy uruchamiane po zalogowaniu
+
+  autostart list                               wypisuje wpisy
+  autostart check                              sprawdza plik i ścieżki programów
+  autostart add <nazwa> <program> [argumenty]  dodaje wpis
+  autostart remove <nazwa>                     usuwa wpis
+  autostart enable | disable <nazwa>           włącza albo wyłącza wpis
+  autostart run                                uruchamia listę (robi to login)
+
+Zmiany działają od następnego zalogowania. Przy wylogowaniu programy
+z autostartu są kończone.
+
+PLIKI
+  ~/.config/kosix/autostart.json   lista użytkownika
+  /etc/sys/autostart.json          lista systemowa, gdy nie ma osobistej
+  ~/.cache/autostart/<nazwa>.log   wyjście programu z ostatniego uruchomienia
+  /etc/sys/session                 polecenia, które uruchamia login
+
+PRZYKŁAD
+  {
+    "log_dir": "~/.cache/autostart",
+    "defaults": { "output": "log", "restart": "never" },
+    "apps": [
+      {
+        "name": "serwer",
+        "exec": "/home/kosix/bin/serwer",
+        "args": ["--port", "8080"],
+        "env": { "TRYB": "test" },
+        "delay_ms": 2000,
+        "restart": "on-failure",
+        "max_restarts": 3
+      }
+    ]
+  }
+
+POLA WPISU
+  exec               program: ścieżka albo nazwa z PATH (wymagane)
+  name               nazwa wpisu, bez niej używane jest exec
+  args               lista argumentów
+  env                dodatkowe zmienne środowiska
+  workdir            katalog startowy (~)
+  enabled            true albo false (true)
+  delay_ms           opóźnienie startu (0)
+  restart            never, on-failure albo always (never)
+  restart_delay_ms   przerwa przed ponownym startem (1000)
+  max_restarts       ile razy ponawiać (5)
+  output             log, terminal albo none (log)
+
+Pola z sekcji defaults obowiązują we wszystkich wpisach, które ich nie
+podają. Nie dotyczy to name, exec, args i env.

@@ -1,0 +1,48 @@
+// autostart — uruchamia aplikacje z pliku autostart.json i pozwala zmieniać ich listę.
+
+use import json::value::Value;
+use import std::env;
+
+use crate::commands;
+use crate::settings;
+use crate::settings::Settings;
+use crate::supervisor;
+
+const USAGE : str = "użycie: autostart run | list | check
+        autostart add <nazwa> <program> [argumenty...]
+        autostart remove | enable | disable <nazwa>";
+
+fn main() -> unit ! str {
+    let command : str = env::arg(1);
+    let count : usize = env::arg_count();
+    let mut error : str = "";
+    let known : bool = match command {
+        "run" | "list" | "check" => count == 2,
+        "remove" | "enable" | "disable" => count == 3,
+        "add" => count >= 4,
+        _ => false,
+    };
+    if not known {
+        fail USAGE;
+    }
+    if count == 2 {
+        let settings : Settings = settings::load(error) ?? { fail error; };
+        match command {
+            "run" => supervisor::run(settings),
+            "list" => commands::list(settings),
+            _ => {
+                if commands::check(settings) > 0 {
+                    fail "lista ma błędy";
+                }
+            }
+        }
+        return;
+    }
+    let root : Value = settings::document(error) ?? { fail error; };
+    match command {
+        "add" => commands::add(root)?,
+        "remove" => commands::remove(root, env::arg(2))?,
+        "enable" => commands::set_enabled(root, env::arg(2), true)?,
+        _ => commands::set_enabled(root, env::arg(2), false)?,
+    }
+}

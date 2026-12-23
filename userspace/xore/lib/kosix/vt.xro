@@ -1,0 +1,12 @@
+// kosix::vt — konsole. Numery jak w jądrze: 1–6 tekstowe, 7 graficzna.
+
+use import kosix::sys;
+
+public const GRAPHICS : u32 = 7;
+const GET : usize = 0;
+
+// Konsola widoczna na ekranie.
+public fn active() -> u32 {
+    let number : isize = sys::call1(sys::VT, GET);
+    if number > 0 { number as u32 } else { GRAPHICS }
+}

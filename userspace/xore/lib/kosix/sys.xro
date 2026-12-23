@@ -10,12 +10,18 @@ public const SLEEP_NS : usize = 5;
 public const TIME_NS : usize = 6;
 public const VM_MAP : usize = 7;
 public const VM_UNMAP : usize = 8;
+public const IPC_CALL : usize = 19;
+public const SHM_CREATE : usize = 26;
+public const SHM_MAP : usize = 27;
+public const SHM_UNMAP : usize = 28;
+public const EP_LOOKUP : usize = 32;
 public const CLOCK_REALTIME : usize = 38;
 public const SYSINFO : usize = 39;
 public const OPEN : usize = 48;
 public const READ : usize = 49;
 public const WRITE : usize = 50;
 public const CLOSE : usize = 52;
+public const VT : usize = 63;
 public const GETPPID : usize = 89;
 
 public fn call0(number : usize) -> isize {

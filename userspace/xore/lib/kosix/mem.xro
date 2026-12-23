@@ -37,3 +37,10 @@ public fn write_byte(address : usize, value : u8) -> unit {
         p[0] = value;
     }
 }
+
+public fn write_u64(address : usize, value : u64) -> unit {
+    unsafe {
+        let p : *u64 = address as *u64;
+        p[0] = value;
+    }
+}

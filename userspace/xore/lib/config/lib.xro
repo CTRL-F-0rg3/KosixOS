@@ -1,0 +1,7 @@
+// config — pliki ustawień programów.
+//
+//   config::paths  gdzie leży plik: `~/.config/kosix/<nazwa>` ma pierwszeństwo
+//                  przed `/etc/sys/<nazwa>` (te same zasady co rt::config w Rust)
+//   config::files  zapis plików i tworzenie katalogów
+
+public const VERSION : str = "0.1.0";

@@ -1,0 +1,80 @@
+// kosix::ipc — wywołania usług systemu (np. `vgpu`) przez nazwane punkty końcowe.
+//
+// Wiadomość to `struct ipc_msg` jądra (kernel/include/ipc.h): etykieta, 6 rejestrów,
+// 4 uprawnienia, ich liczba i flagi, nadawca — razem 13 słów po 8 bajtów.
+
+use import kosix::mem;
+use import kosix::proc;
+use import kosix::sys;
+
+public const REGISTERS : usize = 6;
+const MESSAGE_SIZE : usize = 104;
+const REPLY_OFFSET : usize = 512;
+const NAME_MAX : usize = 64;
+const RETRY_NS : u64 = 5000000;
+
+// Połączenie z usługą i strona pamięci na wiadomość i odpowiedź.
+public struct Channel {
+    endpoint : usize,
+    buffer   : usize,
+}
+
+public struct Reply {
+    public label     : u64,
+    public registers : [u64; 6],
+}
+
+// Uchwyt usługi o tej nazwie; 0, gdy nikt jej nie udostępnia.
+public fn lookup(name : str) -> usize {
+    let page : usize = mem::map(mem::PAGE);
+    if page == 0 or name.len() > NAME_MAX {
+        return 0;
+    }
+    for index in 0..name.len() {
+        mem::write_byte(page + index, name[index]);
+    }
+    let found : isize = sys::call2(sys::EP_LOOKUP, page, name.len());
+    mem::unmap(page, mem::PAGE);
+    if found > 0 { found as usize } else { 0 }
+}
+
+// Czeka na usługę najwyżej `timeout_ms`.
+public fn connect(name : str, timeout_ms : u64) -> Channel? {
+    let deadline : u64 = proc::now_ns() + timeout_ms * 1000000;
+    let mut endpoint : usize = lookup(name);
+    while endpoint == 0 {
+        if proc::now_ns() >= deadline {
+            return none;
+        }
+        proc::sleep_ns(RETRY_NS);
+        endpoint = lookup(name);
+    }
+    let buffer : usize = mem::map(mem::PAGE);
+    if buffer == 0 { none } else { some(Channel { endpoint, buffer }) }
+}
+
+impl Channel {
+    // Wysyła wiadomość i czeka na odpowiedź; `none`, gdy usługa zniknęła.
+    public fn call(self, label : u64, registers : [u64; 6]) -> Reply? {
+        for offset in 0..MESSAGE_SIZE / 8 {
+            mem::write_u64(self.buffer + offset * 8, 0);
+        }
+        mem::write_u64(self.buffer, label);
+        for index in 0..REGISTERS {
+            mem::write_u64(self.buffer + 8 + index * 8, registers[index]);
+        }
+        let answer : usize = self.buffer + REPLY_OFFSET;
+        if sys::call3(sys::IPC_CALL, self.endpoint, self.buffer, answer) != 0 {
+            return none;
+        }
+        let mut values : [u64; 6] = [0; 6];
+        for index in 0..REGISTERS {
+            values[index] = mem::read_u64(answer + 8 + index * 8);
+        }
+        some(Reply { label: mem::read_u64(answer), registers: values })
+    }
+
+    public fn close(self) -> unit {
+        mem::unmap(self.buffer, mem::PAGE);
+    }
+}

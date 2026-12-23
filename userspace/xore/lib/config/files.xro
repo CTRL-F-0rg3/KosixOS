@@ -1,0 +1,53 @@
+// config::files — zapis plików.
+
+use import std::fs;
+use import config::paths;
+
+extern fn fopen(path : usize, mode : str) -> usize;
+extern fn fwrite(text : str, size : usize, count : usize, file : usize) -> usize;
+extern fn fclose(file : usize) -> i32;
+extern fn rename(from : usize, to : usize) -> i32;
+extern fn mkdir(path : usize, mode : u32) -> i32;
+extern fn free(pointer : usize) -> unit;
+extern fn xore_c_string(text : str, length : usize) -> usize;
+
+const DIRECTORY_MODE : u32 = 0o755;
+
+// Tworzy katalog razem z brakującymi nadrzędnymi.
+public fn make_directory(path : str) -> bool {
+    if path == "" or fs::is_dir(path) {
+        return true;
+    }
+    if not make_directory(paths::parent(path)) {
+        return false;
+    }
+    let c_path : usize = xore_c_string(path, path.len());
+    let created : bool = mkdir(c_path, DIRECTORY_MODE) == 0;
+    free(c_path);
+    created
+}
+
+// Zapisuje cały plik: najpierw obok, potem zamiana, więc stary plik nie zostanie ucięty.
+public fn write(path : str, text : str) -> unit ! str {
+    if not make_directory(paths::parent(path)) {
+        fail f"nie można utworzyć katalogu {paths::parent(path)}";
+    }
+    let target : usize = xore_c_string(path, path.len());
+    let temporary : str = f"{path}.new";
+    let source : usize = xore_c_string(temporary, temporary.len());
+    let saved : bool = write_bytes(source, text) and rename(source, target) == 0;
+    free(source);
+    free(target);
+    if not saved {
+        fail f"nie można zapisać {path}";
+    }
+}
+
+fn write_bytes(path : usize, text : str) -> bool {
+    let file : usize = fopen(path, "wb");
+    if file == 0 {
+        return false;
+    }
+    let written : usize = fwrite(text, 1, text.len(), file);
+    fclose(file) == 0 and written == text.len()
+}

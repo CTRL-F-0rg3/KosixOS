@@ -1,0 +1,94 @@
+// Polecenia, którymi użytkownik ogląda i zmienia listę.
+
+use import json::value;
+use import json::value::{Member, Value};
+use import std::env;
+use import std::fs;
+
+use crate::settings;
+use crate::settings::Settings;
+
+public fn list(settings : Settings) -> unit {
+    print(f"# {settings.path}");
+    for app in settings.apps {
+        let state : str = if app.enabled { "wł. " } else { "wył." };
+        let mut line : str = f"{state} {app.name}: {app.exec}";
+        for argument in app.args {
+            line = f"{line} {argument}";
+        }
+        print(line);
+    }
+}
+
+// Ostrzega o programach, których nie ma pod podaną ścieżką. Zwraca liczbę problemów.
+public fn check(settings : Settings) -> i32 {
+    let mut problems : i32 = 0;
+    for app in settings.apps {
+        if app.exec[0] == '/' as u8 and not fs::is_file(app.exec) {
+            print(f"{app.name}: nie ma pliku {app.exec}");
+            problems += 1;
+        }
+    }
+    if problems == 0 {
+        print(f"{settings.path}: poprawny, wpisów: {settings.apps.len()}");
+    }
+    problems
+}
+
+// `autostart add <nazwa> <program> [argumenty...]`
+public fn add(root : Value) -> unit ! str {
+    let name : str = env::arg(2);
+    let mut apps : [Value] = value::items(root, "apps");
+    if position(apps, name) != apps.len() {
+        fail f"wpis `{name}` już istnieje";
+    }
+    let mut args : [str] = [];
+    for index in 4..env::arg_count() {
+        args.push(env::arg(index));
+    }
+    apps.push(Value::Object([
+        Member { key: "name", value: Value::Text(name) },
+        Member { key: "exec", value: Value::Text(env::arg(3)) },
+        Member { key: "args", value: value::text_list(args) },
+        Member { key: "enabled", value: Value::Boolean(true) },
+    ]));
+    settings::save_apps(root, apps)?;
+}
+
+public fn remove(root : Value, name : str) -> unit ! str {
+    let apps : [Value] = value::items(root, "apps");
+    let found : usize = position(apps, name);
+    if found == apps.len() {
+        fail f"nie ma wpisu `{name}`";
+    }
+    let mut kept : [Value] = [];
+    for index in 0..apps.len() {
+        if index != found {
+            kept.push(apps[index].clone());
+        }
+    }
+    settings::save_apps(root, kept)?;
+}
+
+public fn set_enabled(root : Value, name : str, enabled : bool) -> unit ! str {
+    let apps : [Value] = value::items(root, "apps");
+    let found : usize = position(apps, name);
+    if found == apps.len() {
+        fail f"nie ma wpisu `{name}`";
+    }
+    let mut changed : [Value] = [];
+    for index in 0..apps.len() {
+        changed.push(if index == found { value::with(apps[index], "enabled", Value::Boolean(enabled)) } else { apps[index].clone() });
+    }
+    settings::save_apps(root, changed)?;
+}
+
+// Indeks wpisu o tej nazwie albo długość listy, gdy go nie ma.
+fn position(apps : [Value], name : str) -> usize {
+    for index in 0..apps.len() {
+        if settings::name_of(apps[index]) == name {
+            return index;
+        }
+    }
+    apps.len()
+}
