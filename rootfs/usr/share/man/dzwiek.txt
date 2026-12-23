@@ -18,7 +18,7 @@ POLECENIA
   volume                       pokazuje głośność
   volume 40 | volume +10 | volume mute | volume unmute
 
-APLIKACJA MUZYKA
+APLIKACJA MUZYKA (w archiwum, nie ma jej w obrazie)
   Odtwarza utwory z ~/Muzyka (także podkatalogi) albo pliki podane
   w poleceniu: muzyka utwór.mp3. Spacja: pauza, strzałki: ±5 s.
   Głośność ustawia się też w panelu szybkich ustawień pulpitu.

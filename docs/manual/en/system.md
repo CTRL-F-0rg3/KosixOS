@@ -318,6 +318,7 @@ The new graphical environment is developed in separate repositories, attached as
 |---|---|
 | `userspace/vise` | graphics language and library |
 | `userspace/diamond` | compositor: decides how windows behave but does not draw them |
+| `userspace/amber-draw` | composes the windows and draws the whole screen |
 | `userspace/titanus-de` | desktop environment: look and layout |
 | `userspace/xore-apps` | applications |
 
@@ -329,7 +330,7 @@ Drivers (`ps2d`, `i2chidd`, USB HID in the kernel) turn device signals into `INP
 
 # Networking
 
-`netd` (smoltcp) handles PCI network cards (e1000, rtl8169) and USB networking from the kernel (`usbnet`: CDC-ECM, RNDIS, phone tethering). It provides DHCP, DNS and TCP/UDP sockets under `net:tcp` and `net:udp`; musl maps BSD sockets onto them, so `connect`, `send`, `recv` and `getaddrinfo` work. Still missing: `listen`/`accept`, IPv6, TLS and Wi-Fi.
+`netd` (smoltcp) handles PCI network cards (e1000, rtl8169) and USB networking from the kernel (`usbnet`: CDC-ECM, RNDIS, phone tethering). It provides DHCP, DNS and TCP/UDP sockets under `net:tcp` and `net:udp`; musl maps BSD sockets onto them, so `connect`, `listen`, `accept`, `send`, `recv` and `getaddrinfo` work. IPv6 and Wi-Fi are still missing.
 
 `net:/interfaces` describes the interfaces, one per line, with fields separated by two spaces: name, driver, model, MAC, link state, IPv4 address (or `brak IP`) and prefix length. It is read by Settings, the kosh `ip` command and `java.net.NetworkInterface`. New fields are only ever appended to the end of the line. `btd` handles Bluetooth adapters over HCI (device discovery for now).
 
@@ -345,7 +346,7 @@ Drivers (`ps2d`, `i2chidd`, USB HID in the kernel) turn device signals into `INP
 | `userspace/` | Rust `no_std` workspace: `rt`, daemons, drivers, libraries, applications |
 | `userspace/std/` | Rust std workspace |
 | `userspace/xore/` | system programs and libraries in xore |
-| `userspace/vise`, `workshop-gate`, `titanus-de`, `diamond`, `xore-apps` | submodules of the new graphics and applications |
+| `userspace/vise`, `workshop-gate`, `titanus-de`, `diamond`, `amber-draw`, `xore-apps` | submodules of the new graphics and applications |
 | `userspace/archiwe/` | the old desktop and applications, not in the image |
 | `Xore-L/` | submodule: the xore language and compiler |
 | `userspace/c/` | tests in C and C++ |

@@ -4,8 +4,8 @@ GŁADZIK — dotyk, przewijanie i gesty
     I2C-HID (precyzyjne, PTP)   i2chidd; kontrolery I2C Intel LPSS (PCI),
                                 AMD (AMDI0010) i Intel w trybie ACPI
     Synaptics na PS/2           ps2d, tryb absolutny z liczbą palców
-    Elantech v4 na PS/2         ps2d, do pięciu palców
-  Inne gładziki PS/2 (ALPS, starsze Elantech) i gładziki USB działają
+    Elantech v2–v4 na PS/2      ps2d, do pięciu palców
+  Inne gładziki PS/2 (ALPS, Elantech v1) i gładziki USB działają
   jak zwykła mysz, bez gestów.
   Gdy gładzik I2C nie potwierdzi trybu wielodotyku, i2chidd czyta oba
   rodzaje raportów (mysz i dotyk), więc gesty działają, jeśli przyjdą
@@ -24,7 +24,7 @@ DWA PALCE
   przesunięcie          przewijanie w pionie albo w poziomie; kierunek
                         ustala się po krótkim ruchu i trzyma do końca dotyku
 
-TRZY LUB CZTERY PALCE (gesty)
+TRZY LUB CZTERY PALCE (gesty; działały w starym pulpicie, na tty1 nic nie robią)
   w lewo                następny pulpit
   w prawo               poprzedni pulpit
   w górę                menu aplikacji

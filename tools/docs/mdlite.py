@@ -124,8 +124,9 @@ ITALIC = re.compile(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])|(?<![\w])_(?!\s)
 
 
 class Renderer:
-    def __init__(self, link_rewriter=lambda url: url):
+    def __init__(self, link_rewriter=lambda url: url, heading_shift=0):
         self.rewrite = link_rewriter
+        self.heading_shift = heading_shift
         self.headings = []
         self.slugs = set()
         self.counters = [0, 0, 0]
@@ -188,7 +189,7 @@ class Renderer:
                 attr = f' data-lang="{html.escape(lang)}"' if lang and lang != "text" else ""
                 out.append(f"<pre{attr}><code>{highlight(chr(10).join(body), lang)}</code></pre>")
             elif m := re.match(r"(#{1,4})\s+(.*)", line):
-                out.append(self.heading(len(m.group(1)), m.group(2).strip()))
+                out.append(self.heading(min(len(m.group(1)) + self.heading_shift, 4), m.group(2).strip()))
                 i += 1
             elif re.fullmatch(r"-{3,}|\*{3,}", stripped):
                 out.append("<hr>")

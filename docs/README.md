@@ -8,6 +8,7 @@
 | Podręcznik portowania | [manual/porty.md](manual/porty.md) | [manual/pdf/porty.pdf](manual/pdf/porty.pdf) |
 | kboot, bootloader | [manual/bootloader.md](manual/bootloader.md) | [manual/pdf/bootloader.pdf](manual/pdf/bootloader.pdf) |
 | workshop-gate, warstwa GPU | [manual/workshop-gate.md](manual/workshop-gate.md) | [manual/pdf/workshop-gate.pdf](manual/pdf/workshop-gate.pdf) |
+| Podręcznik komponentów | [manual/komponenty/przeglad.md](manual/komponenty/przeglad.md) | [manual/pdf/komponenty.pdf](manual/pdf/komponenty.pdf) |
 
 English versions:
 
@@ -21,6 +22,8 @@ English versions:
 | workshop-gate, the GPU layer | [manual/en/workshop-gate.md](manual/en/workshop-gate.md) | [manual/en/pdf/workshop-gate.pdf](manual/en/pdf/workshop-gate.pdf) |
 
 Po zmianie podręcznika polskiego zaktualizuj też jego angielski odpowiednik w `manual/en/`.
+
+Podręcznik komponentów jest tylko po polsku.
 
 ## Budowanie
 
@@ -61,8 +64,11 @@ Rozdziały to `#` (w PDF każdy od nowej strony), podrozdziały `##` i `###`; nu
 | Link | Prowadzi do |
 |---|---|
 | `[tekst](sterowniki.md#sekcja)` | inny podręcznik |
+| `[sysd](komponenty/sysd.md)` | strona komponentu (ze strony komponentu do podręcznika: `../system.md`) |
 | `[rt](api:system/rt/index.html)` | API bibliotek no_std |
 | `[egui](api:std/egui/index.html)` | API bibliotek std |
 | `[vise](man:vise)` | strona `man` |
+
+Strony w `manual/komponenty/` są osobne w HTML, a w PDF tworzą jeden dokument, po rozdziale na komponent. Kolejność ustala lista `COMPONENTS` w `tools/docs/build.py`.
 
 Nowy plik w `manual/` lub `manual/en/` pojawia się w portalu automatycznie; kolejność ustala pole `order` języka (`PL`, `EN`) w `tools/docs/build.py`. Angielskie ramki to `> **Note:**`, `> **Warning:**` i `> **Tip:**`.

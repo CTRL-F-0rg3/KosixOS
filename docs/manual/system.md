@@ -6,6 +6,8 @@ kicker: Podręcznik 3 · System
 
 # Przegląd
 
+> **Wskazówka:** każda działająca część systemu ma osobną stronę w [podręczniku komponentów](komponenty/przeglad.md).
+
 KosixOS jest systemem z **mikrojądrem** dla x86_64 (UEFI i BIOS), z planowanym wsparciem ARM64 i RISC-V. Jądro (C, Zig, asembler) zarządza pamięcią, procesami, przerwaniami i IPC oraz zawiera kilka sterowników, w których liczy się wydajność: USB (xHCI), dyski (NVMe, AHCI, SD) i część sieci USB. Wszystko inne, czyli system plików, sieć TCP/IP, grafika, dźwięk, logowanie, to procesy w przestrzeni użytkownika pisane głównie w Rust.
 
 ```text
@@ -318,6 +320,7 @@ Nowe środowisko graficzne powstaje w osobnych repozytoriach, podłączonych jak
 |---|---|
 | `userspace/vise` | język i biblioteka grafiki |
 | `userspace/diamond` | kompozytor: określa zachowanie okien, ale ich nie rysuje |
+| `userspace/amber-draw` | składa okna i rysuje cały ekran |
 | `userspace/titanus-de` | środowisko: wygląd i układ pulpitu |
 | `userspace/xore-apps` | aplikacje |
 
@@ -329,7 +332,7 @@ Sterowniki (`ps2d`, `i2chidd`, HID przez USB w jądrze) zamieniają sygnały urz
 
 # Sieć
 
-`netd` (smoltcp) obsługuje karty PCI (e1000, rtl8169) i sieć USB z jądra (`usbnet`: CDC-ECM, RNDIS, tethering z telefonu). Daje DHCP, DNS i gniazda TCP/UDP pod `net:tcp` i `net:udp`; musl zamienia na nie gniazda BSD, więc działają `connect`, `send`, `recv`, `getaddrinfo`. Brakuje jeszcze `listen`/`accept`, IPv6, TLS i Wi-Fi.
+`netd` (smoltcp) obsługuje karty PCI (e1000, rtl8169) i sieć USB z jądra (`usbnet`: CDC-ECM, RNDIS, tethering z telefonu). Daje DHCP, DNS i gniazda TCP/UDP pod `net:tcp` i `net:udp`; musl zamienia na nie gniazda BSD, więc działają `connect`, `listen`, `accept`, `send`, `recv`, `getaddrinfo`. Brakuje jeszcze IPv6 i Wi-Fi. Szczegóły: [netd](komponenty/netd.md).
 
 `net:/interfaces` opisuje interfejsy, po jednym w wierszu, z polami oddzielonymi dwiema spacjami: nazwa, sterownik, model, MAC, stan łącza, adres IPv4 (albo `brak IP`) i długość prefiksu. Czytają go Ustawienia, polecenie `ip` w kosh i `java.net.NetworkInterface`. Nowe pola dopisuje się tylko na końcu wiersza. `btd` obsługuje adaptery Bluetooth przez HCI (na razie wyszukiwanie urządzeń).
 
@@ -345,7 +348,7 @@ Sterowniki (`ps2d`, `i2chidd`, HID przez USB w jądrze) zamieniają sygnały urz
 | `userspace/` | workspace Rust `no_std`: `rt`, demony, sterowniki, biblioteki, aplikacje |
 | `userspace/std/` | workspace Rust std |
 | `userspace/xore/` | programy i biblioteki systemu w xore |
-| `userspace/vise`, `workshop-gate`, `titanus-de`, `diamond`, `xore-apps` | submoduły nowej grafiki i aplikacji |
+| `userspace/vise`, `workshop-gate`, `titanus-de`, `diamond`, `amber-draw`, `xore-apps` | submoduły nowej grafiki i aplikacji |
 | `userspace/archiwe/` | stare środowisko i aplikacje, poza obrazem |
 | `Xore-L/` | submoduł: język i kompilator xore |
 | `userspace/c/` | testy w C i C++ |

@@ -58,6 +58,18 @@ CRATES = {
 }
 
 
+COMPONENT_DIR = "komponenty"
+# Component pages in reading order; files not listed here come last.
+COMPONENTS = ["przeglad", "jadro", "sysd", "power", "fsd", "piped", "authd", "konta", "autostart", "kosh", "ttyd", "seriald",
+              "vgpu", "displayd", "sterowniki-gpu", "nowa-grafika", "ps2d", "i2chidd", "netd", "btd", "soundd", "rt",
+              "biblioteki-xore"]
+
+
+def in_order(folder, order):
+    known = [folder / f"{n}.md" for n in order if (folder / f"{n}.md").exists()]
+    return known + sorted(p for p in folder.glob("*.md") if p not in known)
+
+
 @dataclass
 class Lang:
     code: str
@@ -79,9 +91,10 @@ class Lang:
         return self.sources / "pdf"
 
     def manual_paths(self):
-        known = [self.sources / f"{n}.md" for n in self.order if (self.sources / f"{n}.md").exists()]
-        rest = sorted(p for p in self.sources.glob("*.md") if p not in known)
-        return known + rest
+        return in_order(self.sources, self.order)
+
+    def component_paths(self):
+        return in_order(self.sources / COMPONENT_DIR, COMPONENTS)
 
 
 PL = Lang("pl", "", DOCS / "manual", ["aplikacje", "sterowniki", "system", "porty", "bootloader", "workshop-gate"], {
@@ -98,6 +111,9 @@ PL = Lang("pl", "", DOCS / "manual", ["aplikacje", "sterowniki", "system", "port
     "api_missing": "Dokumentacja API nie została jeszcze zbudowana: uruchom <code>just docs</code>.",
     "man": "Strony man", "man_sub": "{n} stron podręcznika systemowego.",
     "generated": "wygenerowano",
+    "components": "Komponenty", "components_sub": "Osobna strona dla każdej działającej części systemu.",
+    "components_title": "Podręcznik komponentów",
+    "components_lead": "Każda działająca część KosixOS: co robi, jak działa w środku, jak ją ustawić, sprawdzić i zmienić.",
 })
 
 EN = Lang("en", "en/", DOCS / "manual" / "en", ["applications", "drivers", "system", "porting", "bootloader", "workshop-gate"], {
@@ -132,6 +148,8 @@ def page(lang, title, body, depth, active="", extra_class=""):
     t = lang.text
     links = [(f"{lang.base}index.html", t["start"])]
     links += [(f"{lang.base}manual/{name}.html", label) for name, label in zip(lang.order, t["nav"])]
+    if lang.component_paths():
+        links.append((f"{lang.base}manual/{COMPONENT_DIR}/{lang.component_paths()[0].stem}.html", t["components"]))
     links += [("api/system/rt/index.html", "API"), ("man/index.html", "man")]
     nav = "".join(f'<a href="{p}{href}"{" class=active" if href == active else ""}>{label}</a>' for href, label in links)
     other = other_lang(lang)
@@ -181,13 +199,16 @@ def copy_api():
     return found
 
 
+MANUAL_LINK = re.compile(r"^((?:[\w.-]+/)*)([\w-]+)\.md(#.*)?$")
+
+
 def web_link(depth):
     def rewrite(url):
         if url.startswith("api:"):
             return up(depth) + "api/" + url[4:]
         if url.startswith("man:"):
             return up(depth) + "man/" + url[4:] + ".html"
-        return re.sub(r"^([\w-]+)\.md(#|$)", r"\1.html\2", url)
+        return MANUAL_LINK.sub(lambda m: f"{m[1]}{m[2]}.html{m[3] or ''}", url)
 
     return rewrite
 
@@ -195,23 +216,39 @@ def web_link(depth):
 def printed_link(url):
     if url.startswith(("api:", "man:")):
         return None
-    return re.sub(r"^([\w-]+)\.md(#.*)?$", r"\1.pdf", url)
+    if m := MANUAL_LINK.match(url):
+        return f"{COMPONENT_DIR}.pdf" if m[1] else f"{m[2]}.pdf"
+    return url
 
 
-def render_manual(lang, path, for_pdf=False):
-    depth = lang.depth + 1
+def component_anchor(name):
+    return f"{COMPONENT_DIR}-{name}"
+
+
+def printed_component_link(url):
+    """Inside the combined PDF a component is a chapter, other manuals are files next to it."""
+    m = MANUAL_LINK.match(url)
+    return f"#{component_anchor(m[2])}" if m and not m[1] else printed_link(url.removeprefix("../"))
+
+
+def cover_section(kicker, title, lead):
+    return f"""<section class="kx-cover">{COVER_ART}
+<div class="kx-kicker">{html.escape(kicker)}</div>
+<h1>{html.escape(title)}</h1>
+<p class="kx-lead">{html.escape(lead)}</p>
+<p class="kx-meta">KosixOS {html.escape(version())} · {datetime.date.today().isoformat()}</p></section>"""
+
+
+def render_manual(lang, path, for_pdf=False, pdf=None, depth=None):
+    depth = depth or lang.depth + 1
     meta, source = front_matter(path.read_text())
     renderer = Renderer(printed_link if for_pdf else web_link(depth))
     content = renderer.render(source)
     name = path.stem
     t = lang.text
-    download = "" if for_pdf else f'<a class="kx-pdf" href="../pdf/{name}.pdf">{t["download"]}</a>'
+    download = "" if for_pdf else f'<a class="kx-pdf" href="{up(depth - lang.depth)}pdf/{pdf or name}.pdf">{t["download"]}</a>'
     toc = f'<nav class="kx-toc"><h2>{t["toc"]}</h2>{renderer.toc()}{download}</nav>'
-    cover = f"""<section class="kx-cover">{COVER_ART}
-<div class="kx-kicker">{html.escape(meta.get("kicker", "KosixOS"))}</div>
-<h1>{html.escape(meta.get("title", name))}</h1>
-<p class="kx-lead">{html.escape(meta.get("subtitle", ""))}</p>
-<p class="kx-meta">KosixOS {html.escape(version())} · {datetime.date.today().isoformat()}</p></section>"""
+    cover = cover_section(meta.get("kicker", "KosixOS"), meta.get("title", name), meta.get("subtitle", ""))
     if for_pdf:
         body = f'<div class="kx-layout"><main class="kx-content">{cover}{toc}{content}</main></div>'
     else:
@@ -230,6 +267,33 @@ def build_manuals(lang):
         (out / f"{path.stem}.print.html").write_text(printable)
         shutil.copy(path, out / path.name)
         metas.append((path.stem, meta))
+    return metas
+
+
+def build_components(lang):
+    """One HTML page per component and one printable document with all of them."""
+    paths = lang.component_paths()
+    if not paths:
+        return []
+    out = lang.out / "manual" / COMPONENT_DIR
+    out.mkdir(parents=True, exist_ok=True)
+    renderer = Renderer(printed_component_link, heading_shift=1)
+    chapters, metas = [], []
+    for path in paths:
+        meta, text = render_manual(lang, path, pdf=COMPONENT_DIR, depth=lang.depth + 2)
+        (out / f"{path.stem}.html").write_text(text)
+        shutil.copy(path, out / path.name)
+        metas.append((f"{COMPONENT_DIR}/{path.stem}", meta))
+        _, source = front_matter(path.read_text())
+        lead = html.escape(meta.get("subtitle", ""))
+        chapters.append(f'{renderer.heading(1, meta.get("title", path.stem))}'
+                        f'<p class="kx-lead" id="{component_anchor(path.stem)}">{lead}</p>{renderer.render(source)}')
+    t = lang.text
+    toc = f'<nav class="kx-toc"><h2>{t["toc"]}</h2>{renderer.toc(max_level=1)}</nav>'
+    cover = cover_section(t["components"], t["components_title"], t["components_lead"])
+    body = f'<div class="kx-layout"><main class="kx-content">{cover}{toc}{"".join(chapters)}</main></div>'
+    printable = page(lang, t["components_title"], body, lang.depth + 1, "", "kx-manual")
+    (lang.out / "manual" / f"{COMPONENT_DIR}.print.html").write_text(printable)
     return metas
 
 
@@ -270,7 +334,22 @@ def crate_cards(lang, kind, available):
     return "".join(cards)
 
 
-def build_index(lang, manuals, api, man_pages):
+def component_section(lang, components):
+    if not components:
+        return ""
+    t = lang.text
+    cards = "".join(
+        f"""<a class="kx-card" href="manual/{n}.html"><span class="kx-tag">{html.escape(m.get("kicker", "").split("·")[-1].strip())}</span>
+<h3>{html.escape(m.get("title", n))}</h3><p>{html.escape(m.get("subtitle", ""))}</p></a>"""
+        for n, m in components
+    )
+    return f"""<h2>{t["components"]}</h2>
+<p class="kx-sub">{t["components_sub"]} <a href="pdf/{COMPONENT_DIR}.pdf">PDF</a></p>
+<div class="kx-cards">{cards}</div>
+"""
+
+
+def build_index(lang, manuals, components, api, man_pages):
     t = lang.text
     p = up(lang.depth)
     manual_cards = "".join(
@@ -284,7 +363,7 @@ def build_index(lang, manuals, api, man_pages):
 <div class="kx-portal">
 <h2>{t["manuals"]}</h2><p class="kx-sub">{t["manuals_sub"]}</p>
 <div class="kx-cards">{manual_cards}</div>
-<h2>{t["api_system"]}</h2><p class="kx-sub">{t["api_system_sub"]}</p>
+{component_section(lang, components)}<h2>{t["api_system"]}</h2><p class="kx-sub">{t["api_system_sub"]}</p>
 {missing}<div class="kx-cards">{crate_cards(lang, "system", "system" in api)}</div>
 <h2>{t["api_std"]}</h2><p class="kx-sub">{t["api_std_sub"]}</p>
 <div class="kx-cards">{crate_cards(lang, "std", "std" in api)}</div>
@@ -340,7 +419,7 @@ def build_site():
     man_pages = build_man()
     for lang in LANGS:
         manuals = build_manuals(lang)
-        build_index(lang, manuals, api, man_pages)
+        build_index(lang, manuals, build_components(lang), api, man_pages)
         print(f"strona ({lang.code}): {lang.out / 'index.html'}")
 
 
@@ -358,6 +437,7 @@ def build_pdf():
     web = QWebEnginePage()
     layout = QPageLayout(QPageSize(QPageSize.A4), QPageLayout.Portrait, QMarginsF(16, 16, 16, 18), QPageLayout.Millimeter)
     queue = [(lang, p.stem) for lang in LANGS for p in lang.manual_paths()]
+    queue += [(lang, COMPONENT_DIR) for lang in LANGS if lang.component_paths()]
     current = {}
 
     def next_job():
