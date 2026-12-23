@@ -456,6 +456,7 @@ pub mod session {
     use rt::io::{self, STDIN, Termios};
 
     const ECHO: u32 = 0x8;
+    const SESSION: &str = "session";
 
     pub fn prompt(text: &str) -> Option<String> {
         rt::out!("{text}");
@@ -547,6 +548,47 @@ pub mod session {
         };
         io::set_foreground(STDIN, 0);
         code
+    }
+
+    /// Programs of the session file (`/etc/sys/session`, or the user's own
+    /// `~/.config/kosix/session`), one command per line, running in the background.
+    pub struct Background {
+        pids: Vec<usize>,
+    }
+
+    impl Background {
+        pub fn start(user: &User, env: &[String]) -> Self {
+            let own = format!("{}/.config/kosix/{SESSION}", user.home);
+            let system = rt::config::system_path(SESSION);
+            let text = fs::read_to_string(&own).or_else(|_| fs::read_to_string(&system)).unwrap_or_default();
+            let commands = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+            Background { pids: commands.filter_map(|c| start_command(c, env)).collect() }
+        }
+
+        /// Ends the programs together with everything they started.
+        pub fn stop(self) {
+            let processes = rt::dev::processes();
+            let mut tree = self.pids;
+            let mut next = 0;
+            while next < tree.len() {
+                let parent = tree[next] as u64;
+                tree.extend(processes.iter().filter(|p| p.parent == parent).map(|p| p.pid as usize));
+                next += 1;
+            }
+            for pid in tree {
+                let _ = rt::proc::kill(pid, 0);
+            }
+        }
+    }
+
+    fn start_command(command: &str, env: &[String]) -> Option<usize> {
+        let args: Vec<&str> = command.split_whitespace().collect();
+        let env: Vec<&str> = env.iter().map(String::as_str).collect();
+        let started = fs::read(args[0]).and_then(|image| rt::proc::spawn(&image, &args, &env, None));
+        if let Err(e) = &started {
+            rt::err!("{}: {}\n", args[0], e.message());
+        }
+        started.ok()
     }
 
     /// The current environment with the identity variables of `user`.

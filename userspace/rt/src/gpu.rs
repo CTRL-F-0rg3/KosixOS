@@ -4,6 +4,7 @@ pub const ENDPOINT: &str = "vgpu";
 pub const OP_MODE: u64 = 1;
 pub const OP_ATTACH: u64 = 2;
 pub const OP_PRESENT: u64 = 3;
+pub const OP_DETACH: u64 = 4;
 pub const OP_OK: u64 = 0;
 pub const OP_ERR: u64 = 1;
 

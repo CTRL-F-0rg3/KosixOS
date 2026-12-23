@@ -61,6 +61,11 @@ pub fn vt_bind(mask: u32) -> bool {
     call2(SYS_VT, 2, mask as usize) == 0
 }
 
+/// Limits console switching (Alt+Fn and [`vt_switch`]) to the consoles in `mask`.
+pub fn vt_allow(mask: u32) -> bool {
+    call2(SYS_VT, 3, mask as usize) == 0
+}
+
 pub fn input_read(buf: &mut [InputEvent], timeout_ns: u64) -> usize {
     let r = call3(SYS_INPUT_READ, buf.as_mut_ptr() as usize, buf.len(), timeout_ns as usize);
     if r > 0 { r as usize } else { 0 }

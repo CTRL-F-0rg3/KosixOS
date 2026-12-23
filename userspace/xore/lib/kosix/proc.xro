@@ -1,0 +1,40 @@
+// kosix::proc — proces, czas i informacje o systemie.
+
+use import kosix::sys;
+use import kosix::mem;
+
+public fn pid() -> usize = sys::call0(sys::GETPID) as usize;
+
+public fn parent_pid() -> usize = sys::call0(sys::GETPPID) as usize;
+
+// Nanosekundy od startu systemu.
+public fn now_ns() -> u64 = sys::call0(sys::TIME_NS) as u64;
+
+public fn sleep_ns(duration : u64) -> unit {
+    sys::call1(sys::SLEEP_NS, duration as usize);
+}
+
+// `struct SysInfo` jądra (userspace/rt/src/dev.rs): pięć liczb u64 i 48 bajtów wersji.
+public struct SystemInfo {
+    public memory_total : u64,
+    public memory_free  : u64,
+    public uptime_ns    : u64,
+    public processes    : u64,
+    public cpus         : u64,
+}
+
+const SYSINFO_SIZE : usize = 88;
+
+public fn system_info() -> SystemInfo {
+    let buffer : usize = mem::map(SYSINFO_SIZE);
+    sys::call1(sys::SYSINFO, buffer);
+    let info : SystemInfo = SystemInfo {
+        memory_total: mem::read_u64(buffer),
+        memory_free: mem::read_u64(buffer + 8),
+        uptime_ns: mem::read_u64(buffer + 16),
+        processes: mem::read_u64(buffer + 24),
+        cpus: mem::read_u64(buffer + 32),
+    };
+    mem::unmap(buffer, SYSINFO_SIZE);
+    info
+}

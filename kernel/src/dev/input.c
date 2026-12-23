@@ -17,6 +17,7 @@ struct ring {
 
 static struct ring g_rings[VT_COUNT];
 static unsigned g_active = VT_GRAPHICS;
+static uint32_t g_allowed = VT_ALL;
 static bool g_ctrl[2];
 static bool g_alt[2];
 
@@ -36,12 +37,19 @@ static void ring_put(struct ring *r, uint8_t type, uint16_t code, int32_t value)
 unsigned vt_active(void) { return g_active; }
 
 int vt_switch(unsigned vt) {
-  if (vt < VT_FIRST || vt >= VT_COUNT) return -1;
+  if (vt < VT_FIRST || vt >= VT_COUNT || !(g_allowed & (1u << vt))) return -1;
   if (vt == g_active) return 0;
   ring_put(&g_rings[g_active], INPUT_VT, (uint16_t)g_active, 0);
   g_active = vt;
   ring_put(&g_rings[vt], INPUT_VT, (uint16_t)vt, 1);
   proc_wake_waiting(W_INPUT, 0);
+  return 0;
+}
+
+int vt_allow(uint32_t mask) {
+  mask &= VT_ALL;
+  if (mask == 0) return -1;
+  g_allowed = mask;
   return 0;
 }
 

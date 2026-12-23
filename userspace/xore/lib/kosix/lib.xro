@@ -1,0 +1,17 @@
+// kosix — programy w xore dla KosixOS bez biblioteki C: same wywołania systemowe jądra.
+//
+//   kosix::sys   numery wywołań i `call0`..`call5` (wstawka `fasm` z instrukcją `syscall`)
+//   kosix::mem   strony pamięci od jądra (`map`, `unmap`)
+//   kosix::io    `Writer` z buforem, pliki (`open`, `read`, `close`)
+//   kosix::env   argumenty programu ze stosu startowego
+//   kosix::proc  identyfikatory procesu, czas, informacje o systemie
+//   kosix::ipc   wywołania usług przez punkty końcowe (`connect`, `Channel::call`)
+//   kosix::shm   pamięć współdzielona między procesami
+//   kosix::vt    konsole (`active`)
+//
+// `ipc`, `shm`, `vt`, `mem` i `proc` działają też w programach `exe`, które używają `std`.
+//
+// Program buduje się jako `.elf` dla platformy `x86_64-unknown-kosix`:
+//   xore build main.xore --target x86_64-unknown-kosix --emit elf
+
+public const VERSION : str = "0.1.0";

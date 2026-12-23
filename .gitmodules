@@ -1,0 +1,18 @@
+[submodule "Xore-L"]
+	path = Xore-L
+	url = https://github.com/CTRL-F-0rg3/Xore-L.git
+[submodule "userspace/vise"]
+	path = userspace/vise
+	url = https://github.com/CTRL-F-0rg3/Vise.git
+[submodule "userspace/workshop-gate"]
+	path = userspace/workshop-gate
+	url = https://github.com/CTRL-F-0rg3/workshop-gate.git
+[submodule "userspace/titanus-de"]
+	path = userspace/titanus-de
+	url = https://github.com/CTRL-F-0rg3/titanus-de.git
+[submodule "userspace/diamond"]
+	path = userspace/diamond
+	url = https://github.com/CTRL-F-0rg3/diamond.git
+[submodule "userspace/xore-apps"]
+	path = userspace/xore-apps
+	url = https://github.com/CTRL-F-0rg3/xore-apps.git

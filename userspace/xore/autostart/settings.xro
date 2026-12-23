@@ -1,0 +1,75 @@
+// Plik autostart.json: odczyt, zapis i zmiany wpisów.
+
+use import config::files;
+use import config::paths;
+use import json::reader;
+use import json::value;
+use import json::value::Value;
+use import json::writer;
+use import std::fs;
+
+use crate::app;
+use crate::app::App;
+
+const FILE : str = "autostart.json";
+const LOG_DIRECTORY : str = "~/.cache/autostart";
+
+public struct Settings {
+    public path    : str,
+    public log_dir : str,
+    public apps    : [App],
+}
+
+public fn active_path() -> str = paths::active(FILE) ?? paths::user(FILE);
+
+// Drzewo JSON obowiązującego pliku; brak pliku to pusty obiekt.
+public fn document(mut error : str) -> Value? {
+    let path : str = paths::active(FILE) ?? { return some(Value::Object([])); };
+    let text : str = fs::read_file(path) catch {
+        error = f"nie można odczytać {path}";
+        return none;
+    };
+    let mut reason : str = "";
+    let root : Value = reader::parse(text, reason) ?? {
+        error = f"{path}:{reason}";
+        return none;
+    };
+    if not value::is_object(root) {
+        error = f"{path}: plik musi zawierać obiekt";
+        return none;
+    }
+    some(root)
+}
+
+public fn load(mut error : str) -> Settings? {
+    let root : Value = document(error) ?? { return none; };
+    let defaults : Value = value::get(root, "defaults") ?? Value::Null;
+    let mut apps : [App] = [];
+    for item in value::items(root, "apps") {
+        let mut reason : str = "";
+        let entry : App = app::read(item, defaults, reason) ?? {
+            error = f"{active_path()}: {reason}";
+            return none;
+        };
+        for other in apps {
+            if other.name == entry.name {
+                error = f"{active_path()}: nazwa `{entry.name}` jest użyta dwa razy";
+                return none;
+            }
+        }
+        apps.push(entry);
+    }
+    some(Settings {
+        path: active_path(),
+        log_dir: paths::expand(value::text_or(root, "log_dir", LOG_DIRECTORY)),
+        apps,
+    })
+}
+
+// Nazwa wpisu tak, jak widzi ją użytkownik: `name`, a bez niego `exec`.
+public fn name_of(item : Value) -> str = value::text_or(item, "name", value::text_or(item, "exec", ""));
+
+// Zmiany trafiają zawsze do pliku osobistego, więc nie wymagają uprawnień administratora.
+public fn save_apps(root : Value, own apps : [Value]) -> unit ! str {
+    files::write(paths::user(FILE), writer::write(value::with(root, "apps", Value::List(apps))))?;
+}

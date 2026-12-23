@@ -1,0 +1,5 @@
+use import kboot;
+
+fn main() -> unit {
+    kboot::run();
+}

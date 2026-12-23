@@ -1,0 +1,142 @@
+// Plik konfiguracji w składni Limine (`limine.conf`), więc obecne pliki KosixOS działają bez zmian:
+//
+//     timeout: 5
+//     default_entry: 1
+//     interface_branding: KosixOS
+//
+//     /KosixOS
+//         comment: opis pod nazwą
+//         protocol: limine
+//         path: boot():/boot/kosixos.elf
+//         cmdline: ...
+//         resolution: 1280x800
+//         module_path: boot():/boot/fsd.elf
+//         module_string: caps=blk
+//
+// Nieznane klucze są pomijane. Ścieżki `boot():/...` wskazują partycję, z której wystartował kboot.
+
+use import kboot::text;
+
+public struct Module {
+    public path   : str,
+    public string : str,
+}
+
+public struct Entry {
+    public name       : str,
+    public comment    : str,
+    public protocol   : str,
+    public path       : str,
+    public cmdline    : str,
+    public width      : u64,
+    public height     : u64,
+    public modules    : [Module],
+}
+
+public struct Config {
+    // Sekundy do uruchomienia domyślnej pozycji; `none` — czekamy na wybór.
+    public timeout       : u64?,
+    // Numer pozycji od 1, jak w Limine.
+    public default_entry : usize,
+    public branding      : str,
+    public entries       : [Entry],
+}
+
+fn empty_entry(name : str) -> Entry = Entry {
+    name,
+    comment: "",
+    protocol: "limine",
+    path: "",
+    cmdline: "",
+    width: 0,
+    height: 0,
+    modules: [],
+};
+
+public fn parse(source : str) -> Config {
+    let mut config : Config = Config { timeout: some(5), default_entry: 1, branding: "", entries: [] };
+    let mut current : Entry = empty_entry("");
+    let mut in_entry : bool = false;
+    let mut line_start : usize = 0;
+    while line_start < source.len() {
+        let mut line_end : usize = line_start;
+        while line_end < source.len() and source[line_end] != '\n' as u8 {
+            line_end += 1;
+        }
+        let line : str = text::trim(source[line_start..line_end]);
+        line_start = line_end + 1;
+        if line.len() == 0 or line[0] == '#' as u8 {
+            continue;
+        }
+        if line[0] == '/' as u8 {
+            if in_entry {
+                config.entries.push(current);
+            }
+            let mut name_start : usize = 0;
+            while name_start < line.len() and line[name_start] == '/' as u8 {
+                name_start += 1;
+            }
+            current = empty_entry(text::trim(line[name_start..line.len()]));
+            in_entry = true;
+            continue;
+        }
+        let colon : usize = text::find(line, ':' as u8) ?? continue;
+        let key : str = text::trim(line[0..colon]);
+        let value : str = text::trim(line[colon + 1..line.len()]);
+        if in_entry {
+            apply_entry_key(current, key, value);
+        } else {
+            apply_global_key(config, key, value);
+        }
+    }
+    if in_entry {
+        config.entries.push(current);
+    }
+    if config.default_entry == 0 or config.default_entry > config.entries.len() {
+        config.default_entry = 1;
+    }
+    config
+}
+
+fn apply_global_key(mut config : Config, key : str, value : str) -> unit {
+    if key == "timeout" {
+        config.timeout = if value == "no" { none } else { some(text::parse_number(value) ?? 5) };
+    } elif key == "default_entry" {
+        config.default_entry = (text::parse_number(value) ?? 1) as usize;
+    } elif key == "interface_branding" {
+        config.branding = value;
+    }
+}
+
+fn apply_entry_key(mut entry : Entry, key : str, value : str) -> unit {
+    if key == "protocol" {
+        entry.protocol = value;
+    } elif key == "path" or key == "kernel_path" {
+        entry.path = value;
+    } elif key == "cmdline" or key == "kernel_cmdline" {
+        entry.cmdline = value;
+    } elif key == "comment" {
+        entry.comment = value;
+    } elif key == "resolution" {
+        let x : usize = text::find(value, 'x' as u8) ?? return;
+        entry.width = text::parse_number(value[0..x]) ?? 0;
+        let rest : str = value[x + 1..value.len()];
+        let end : usize = text::find(rest, 'x' as u8) ?? rest.len();
+        entry.height = text::parse_number(rest[0..end]) ?? 0;
+    } elif key == "module_path" {
+        entry.modules.push(Module { path: value, string: "" });
+    } elif key == "module_string" or key == "module_cmdline" {
+        let count : usize = entry.modules.len();
+        if count > 0 {
+            entry.modules[count - 1].string = value;
+        }
+    }
+}
+
+// `boot():/boot/x.elf` → `/boot/x.elf`; ścieżki bez zasobu zostają bez zmian.
+public fn file_path(resource : str) -> str {
+    match text::find(resource, ':' as u8) {
+        some(colon) => resource[colon + 1..resource.len()],
+        none => resource,
+    }
+}

@@ -1,0 +1,105 @@
+// json::value — drzewo JSON i wygodny odczyt pól.
+
+public enum Value {
+    Null,
+    Boolean(bool),
+    Integer(i64),
+    Float(f64),
+    Text(str),
+    List([Value]),
+    // Pary w kolejności z pliku.
+    Object([Member]),
+}
+
+public struct Member {
+    public key   : str,
+    public value : Value,
+}
+
+public fn get(object : Value, key : str) -> Value? {
+    match object {
+        Value::Object(members) => {
+            for member in members {
+                if member.key == key {
+                    return some(member.value.clone());
+                }
+            }
+            none
+        }
+        _ => none,
+    }
+}
+
+public fn is_object(value : Value) -> bool = match value {
+    Value::Object(_) => true,
+    _ => false,
+};
+
+public fn text_or(object : Value, key : str, default : str) -> str = match get(object, key) {
+    some(Value::Text(text)) => text,
+    _ => default,
+};
+
+public fn integer_or(object : Value, key : str, default : i64) -> i64 = match get(object, key) {
+    some(Value::Integer(number)) => number,
+    _ => default,
+};
+
+public fn bool_or(object : Value, key : str, default : bool) -> bool = match get(object, key) {
+    some(Value::Boolean(flag)) => flag,
+    _ => default,
+};
+
+// Elementy listy; brak klucza albo inny typ to pusta lista.
+public fn items(object : Value, key : str) -> [Value] = match get(object, key) {
+    some(Value::List(values)) => values.clone(),
+    _ => [],
+};
+
+public fn members(object : Value, key : str) -> [Member] = match get(object, key) {
+    some(Value::Object(pairs)) => pairs.clone(),
+    _ => [],
+};
+
+// Napisy z listy; inne elementy są pomijane.
+public fn texts(object : Value, key : str) -> [str] {
+    let mut result : [str] = [];
+    for item in items(object, key) {
+        match item {
+            Value::Text(text) => result.push(text),
+            _ => {}
+        }
+    }
+    result
+}
+
+public fn text_list(texts : [str]) -> Value {
+    let mut values : [Value] = [];
+    for text in texts {
+        values.push(Value::Text(text));
+    }
+    Value::List(values)
+}
+
+// Kopia obiektu z polem `key` ustawionym na `value` (nowe pole trafia na koniec).
+public fn with(object : Value, key : str, value : Value) -> Value {
+    let mut pairs : [Member] = [];
+    let mut replaced : bool = false;
+    match object {
+        Value::Object(old) => {
+            for member in old {
+                if member.key == key {
+                    pairs.push(Member { key, value: value.clone() });
+                    replaced = true;
+                } else {
+                    pairs.push(member.clone());
+                }
+            }
+        }
+        _ => {}
+    }
+    if not replaced {
+        pairs.push(Member { key, value: value.clone() });
+    }
+    Value::Object(pairs)
+}

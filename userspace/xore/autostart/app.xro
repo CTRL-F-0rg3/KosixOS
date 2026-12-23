@@ -1,0 +1,87 @@
+// Jeden wpis autostartu i jego zapis w JSON.
+
+use import json::value;
+use import json::value::{Member, Value};
+
+public enum Restart {
+    Never,
+    OnFailure,
+    Always,
+}
+
+public enum Output {
+    Terminal,
+    Log,
+    Discard,
+}
+
+public struct App {
+    public name             : str,
+    public exec             : str,
+    public args             : [str],
+    public env              : [Member],
+    public workdir          : str,
+    public enabled          : bool,
+    public delay_ms         : i64,
+    public restart          : Restart,
+    public restart_delay_ms : i64,
+    public max_restarts     : i64,
+    public output           : Output,
+}
+
+// Wpis z obiektu JSON; brakujące pola biorą się z `defaults`.
+public fn read(item : Value, defaults : Value, mut error : str) -> App? {
+    if not value::is_object(item) {
+        error = "wpis w `apps` musi być obiektem";
+        return none;
+    }
+    let exec : str = value::text_or(item, "exec", "");
+    if exec == "" {
+        error = "wpis nie ma pola `exec`";
+        return none;
+    }
+    let name : str = value::text_or(item, "name", exec);
+    let restart : Restart = restart_from(text(item, defaults, "restart", "never")) ?? {
+        error = f"{name}: `restart` to never, on-failure albo always";
+        return none;
+    };
+    let output : Output = output_from(text(item, defaults, "output", "log")) ?? {
+        error = f"{name}: `output` to log, terminal albo none";
+        return none;
+    };
+    some(App {
+        name,
+        exec,
+        args: value::texts(item, "args"),
+        env: value::members(item, "env"),
+        workdir: text(item, defaults, "workdir", "~"),
+        enabled: value::bool_or(item, "enabled", value::bool_or(defaults, "enabled", true)),
+        delay_ms: number(item, defaults, "delay_ms", 0),
+        restart,
+        restart_delay_ms: number(item, defaults, "restart_delay_ms", 1000),
+        max_restarts: number(item, defaults, "max_restarts", 5),
+        output,
+    })
+}
+
+fn text(item : Value, defaults : Value, key : str, fallback : str) -> str =
+    value::text_or(item, key, value::text_or(defaults, key, fallback));
+
+fn number(item : Value, defaults : Value, key : str, fallback : i64) -> i64 {
+    let found : i64 = value::integer_or(item, key, value::integer_or(defaults, key, fallback));
+    if found < 0 { 0 } else { found }
+}
+
+fn restart_from(name : str) -> Restart? = match name {
+    "never" => some(Restart::Never),
+    "on-failure" => some(Restart::OnFailure),
+    "always" => some(Restart::Always),
+    _ => none,
+};
+
+fn output_from(name : str) -> Output? = match name {
+    "terminal" => some(Output::Terminal),
+    "log" => some(Output::Log),
+    "none" => some(Output::Discard),
+    _ => none,
+};

@@ -1,0 +1,53 @@
+// seq — ciąg liczb całkowitych: `seq OSTATNIA`, `seq PIERWSZA OSTATNIA`,
+// `seq PIERWSZA KROK OSTATNIA`.
+
+use import kosix::io;
+use import kosix::env;
+
+fn parse(text : io::Bytes) -> i64? {
+    if text.length == 0 {
+        return none;
+    }
+    let negative : bool = text.at(0) == '-' as u8;
+    let start : usize = if negative or text.at(0) == '+' as u8 { 1 } else { 0 };
+    if start == text.length {
+        return none;
+    }
+    let mut value : i64 = 0;
+    for index in start..text.length {
+        let digit : u8 = text.at(index);
+        if digit < '0' as u8 or digit > '9' as u8 {
+            return none;
+        }
+        value = value * 10 + (digit - '0' as u8) as i64;
+    }
+    some(if negative { -value } else { value })
+}
+
+fn usage() -> i32 {
+    io::write_str(io::STDERR, "usage: seq [FIRST [STEP]] LAST\n");
+    1
+}
+
+fn main() -> i32 {
+    let count : usize = env::arg_count();
+    if count < 2 or count > 4 {
+        return usage();
+    }
+    let last : i64 = parse(env::arg(count - 1)) ?? return usage();
+    let first : i64 = if count >= 3 { parse(env::arg(1)) ?? return usage() } else { 1 };
+    let step : i64 = if count == 4 { parse(env::arg(2)) ?? return usage() } else { 1 };
+    if step == 0 {
+        io::write_str(io::STDERR, "seq: STEP must not be 0\n");
+        return 1;
+    }
+    let mut out : io::Writer = io::writer(io::STDOUT);
+    let mut value : i64 = first;
+    while (step > 0 and value <= last) or (step < 0 and value >= last) {
+        out.signed(value);
+        out.byte('\n' as u8);
+        value += step;
+    }
+    out.close();
+    0
+}

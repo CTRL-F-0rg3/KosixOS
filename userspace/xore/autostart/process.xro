@@ -1,0 +1,131 @@
+// Uruchamianie procesów przez bibliotekę C.
+
+use import config::files;
+use import config::paths;
+use import json::value::{Member, Value};
+
+use crate::app::{App, Output};
+
+extern fn fork() -> i32;
+extern fn execvp(file : usize, arguments : usize) -> i32;
+extern fn waitpid(pid : i32, mut status : i32, options : i32) -> i32;
+extern fn _exit(code : i32) -> unit;
+extern fn open(path : usize, flags : i32, mode : u32) -> i32;
+extern fn dup2(from : i32, to : i32) -> i32;
+extern fn close(descriptor : i32) -> i32;
+extern fn chdir(path : usize) -> i32;
+extern fn setenv(name : usize, value : usize, replace : i32) -> i32;
+extern fn calloc(count : usize, size : usize) -> usize;
+extern fn usleep(microseconds : u32) -> i32;
+extern fn fflush(stream : usize) -> i32;
+extern fn xore_c_string(text : str, length : usize) -> usize;
+
+const O_WRONLY_CREAT_TRUNC : i32 = 0o1101;
+const O_RDWR : i32 = 2;
+const LOG_MODE : u32 = 0o644;
+const WNOHANG : i32 = 1;
+const NOT_FOUND : i32 = 127;
+const NULL_DEVICE : str = "/dev/null";
+
+public struct Ended {
+    public pid  : i32,
+    public code : i32,
+}
+
+public fn log_path(app : App, log_dir : str) -> str = f"{log_dir}/{file_name(app.name)}.log";
+
+// Numer nowego procesu albo -1.
+public fn start(app : App, log_dir : str) -> i32 {
+    if app.output == Output::Log {
+        files::make_directory(log_dir);
+    }
+    fflush(0);
+    let pid : i32 = fork();
+    if pid == 0 {
+        become(app, log_dir);
+    }
+    pid
+}
+
+// Zakończony proces potomny; bez `block` zwraca `none`, gdy wszystkie jeszcze działają.
+public fn wait(block : bool) -> Ended? {
+    let mut status : i32 = 0;
+    let pid : i32 = waitpid(-1, status, if block { 0 } else { WNOHANG });
+    if pid <= 0 {
+        return none;
+    }
+    let signal : i32 = status & 0x7F;
+    some(Ended { pid, code: if signal != 0 { 128 + signal } else { (status >> 8) & 0xFF } })
+}
+
+public fn sleep_ms(duration : i64) -> unit {
+    usleep((duration * 1000) as u32);
+}
+
+fn become(app : App, log_dir : str) -> unit {
+    match app.output {
+        Output::Terminal => {}
+        Output::Log => redirect(log_path(app, log_dir), O_WRONLY_CREAT_TRUNC),
+        Output::Discard => redirect(NULL_DEVICE, O_RDWR),
+    }
+    chdir(c_text(paths::expand(app.workdir)));
+    for variable in app.env {
+        match variable.value {
+            Value::Text(text) => {
+                setenv(c_text(variable.key), c_text(text), 1);
+            }
+            _ => {}
+        }
+    }
+    let program : str = paths::expand(app.exec);
+    execvp(c_text(program), arguments(program, app.args));
+    std::rt::write_error(f"autostart: nie można uruchomić {program}\n");
+    _exit(NOT_FOUND);
+}
+
+// Standardowe wyjście i błędy do pliku, wejście puste.
+fn redirect(path : str, flags : i32) -> unit {
+    let input : i32 = open(c_text(NULL_DEVICE), O_RDWR, 0);
+    let output : i32 = open(c_text(path), flags, LOG_MODE);
+    if input >= 0 {
+        dup2(input, 0);
+    }
+    if output >= 0 {
+        dup2(output, 1);
+        dup2(output, 2);
+    }
+    if input > 2 {
+        close(input);
+    }
+    if output > 2 {
+        close(output);
+    }
+}
+
+// Tablica `char *argv[]` zakończona zerem.
+fn arguments(program : str, args : [str]) -> usize {
+    let block : usize = calloc(args.len() + 2, 8);
+    unsafe {
+        let slots : *usize = block as *usize;
+        slots[0] = c_text(program);
+        for index in 0..args.len() {
+            slots[index + 1] = c_text(args[index]);
+        }
+    }
+    block
+}
+
+fn c_text(text : str) -> usize = xore_c_string(text, text.len());
+
+// Nazwa wpisu bywa ścieżką, a w nazwie pliku nie może być `/`.
+fn file_name(name : str) -> str {
+    let mut result : str = "";
+    let mut start : usize = 0;
+    for index in 0..name.len() {
+        if name[index] == '/' as u8 {
+            result = f"{result}{name[start..index]}_";
+            start = index + 1;
+        }
+    }
+    f"{result}{name[start..name.len()]}"
+}

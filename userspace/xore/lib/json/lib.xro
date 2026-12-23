@@ -1,0 +1,8 @@
+// json — czytanie i zapis JSON dla programów w xore.
+//
+//   json::reader  `parse(text, error)` — tekst na drzewo `Value`; przy błędzie `none` i opis
+//                 `<linia>: <co jest nie tak>` w `error`
+//   json::value   `Value`, wyszukiwanie w obiekcie i odczyt z wartością domyślną
+//   json::writer  `write(value)` — drzewo na czytelny tekst z wcięciami
+
+public const VERSION : str = "0.1.0";

@@ -1,0 +1,370 @@
+// kboot — bootloader KosixOS w xore. Wczytuje jądro protokołem Limine z partycji FAT,
+// pokazuje menu z pozycjami z `limine.conf` i przekazuje jądru mapę pamięci, ekran,
+// moduły i tablice ACPI. Ten sam kod działa pod BIOS-em i UEFI (biblioteka `platform`)
+// na x86-64, AArch64 i RISC-V (biblioteka `cpu`).
+
+use import platform;
+use import cpu;
+use import kboot::acpi;
+use import kboot::acpi::Processor;
+use import kboot::config;
+use import kboot::config::{Config, Entry};
+use import kboot::draw;
+use import kboot::draw::Canvas;
+use import kboot::elf;
+use import kboot::elf::Image;
+use import kboot::fat;
+use import kboot::fat::{File, Volume};
+use import kboot::heap;
+use import kboot::limine;
+use import kboot::limine::{Boot, LoadedFile, Scan};
+use import kboot::mem;
+use import kboot::memmap;
+use import kboot::memmap::Region;
+use import kboot::menu;
+use import kboot::paging;
+use import kboot::paging::Space;
+use import kboot::partition;
+use import kboot::smp;
+use import kboot::text;
+
+public const VERSION : str = "0.1";
+
+const CONFIG_PATHS : [str; 5] = ["/boot/kboot.conf", "/boot/limine.conf", "/boot/limine/limine.conf", "/limine.conf", "/EFI/BOOT/limine.conf"];
+
+const GIB : u64 = 0x40000000;
+const FOUR_GIB : u64 = 0x100000000;
+const PAGE : u64 = 4096;
+const STACK_SIZE : u64 = 0x10000;
+const PAGE_TABLE_POOL : u64 = 0x200000;
+const RESPONSE_ARENA : u64 = 0x80000;
+
+fn log(message : str) -> unit {
+    for i in 0..message.len() {
+        cpu::debug_byte(message[i]);
+    }
+    cpu::debug_byte('\n' as u8);
+}
+
+fn log_text(text : str) -> unit {
+    for i in 0..text.len() {
+        cpu::debug_byte(text[i]);
+    }
+}
+
+fn log_decimal(value : u64) -> unit {
+    let mut divisor : u64 = 1;
+    while value / divisor >= 10 {
+        divisor *= 10;
+    }
+    while divisor > 0 {
+        cpu::debug_byte('0' as u8 + (value / divisor % 10) as u8);
+        divisor /= 10;
+    }
+}
+
+public fn run() -> unit {
+    platform::init();
+    match acpi::serial_port(platform::rsdp()) {
+        some(port) => cpu::set_debug_port(port.address, port.interface_type),
+        none => {}
+    }
+    log("kboot: start");
+    let screen : platform::Framebuffer = platform::framebuffer(0, 0) ?? {
+        log("kboot: brak ekranu");
+        cpu::halt();
+        return;
+    };
+    log_text("kboot: ekran ");
+    log_decimal(screen.width);
+    log_text("x");
+    log_decimal(screen.height);
+    log("");
+    let canvas : Canvas = draw::canvas(screen);
+
+    let mut error : str = "";
+    let mut volume : Volume = open_boot_volume(error) ?? {
+        menu::failure(canvas, "Nie znaleziono partycji startowej", error);
+        cpu::halt();
+        return;
+    };
+    let config : Config = read_config(volume) ?? {
+        menu::failure(canvas, "Brak pliku konfiguracji", "kboot szuka /boot/kboot.conf albo /boot/limine.conf");
+        cpu::halt();
+        return;
+    };
+    if config.entries.len() == 0 {
+        menu::failure(canvas, "Konfiguracja nie ma żadnej pozycji", "Dodaj pozycję w rodzaju „/KosixOS” z kluczem path");
+        cpu::halt();
+        return;
+    }
+    while true {
+        let choice : usize = menu::choose(canvas, config);
+        log("kboot: wybrano pozycję");
+        boot_entry(canvas, volume, config.entries[choice], error);
+        log(error);
+        menu::failure(canvas, error, config.entries[choice].name);
+        while platform::read_key() == platform::KEY_NONE {
+            platform::sleep_ms(20);
+        }
+    }
+}
+
+fn open_boot_volume(mut error : str) -> Volume? {
+    let disk : platform::Disk = platform::boot_disk() ?? {
+        error = "firmware nie podał dysku, z którego wystartował kboot";
+        return none;
+    };
+    let mut start : u64 = 0;
+    if platform::whole_disk() {
+        let found : partition::Partition = partition::find_boot_partition(disk) ?? {
+            error = "na dysku nie ma partycji EFI ani FAT";
+            return none;
+        };
+        start = found.start;
+    }
+    let volume : Volume = fat::open_volume(disk, start) ?? {
+        error = "partycja startowa nie jest w formacie FAT";
+        return none;
+    };
+    some(volume)
+}
+
+// Cały plik w nowych stronach pamięci; wynik: adres fizyczny (rozmiar w `size`).
+fn load_file(mut volume : Volume, path : str, mut size : u64, mut error : str) -> u64? {
+    let file : File = fat::open(volume, path) ?? {
+        error = "nie ma pliku";
+        return none;
+    };
+    if file.directory {
+        error = "to katalog, nie plik";
+        return none;
+    }
+    let pages : u64 = mem::align_up(file.size + 1, PAGE) / PAGE;
+    let address : u64 = platform::allocate_pages(pages, 0);
+    if address == 0 {
+        error = "za mało pamięci";
+        return none;
+    }
+    mem::zero(address as usize, (pages * PAGE) as usize);
+    if not fat::read_file(volume, file, address as usize, file.size) {
+        error = "błąd odczytu z dysku";
+        return none;
+    }
+    size = file.size;
+    some(address)
+}
+
+fn read_config(mut volume : Volume) -> Config? {
+    for path in CONFIG_PATHS {
+        let mut size : u64 = 0;
+        let mut error : str = "";
+        match load_file(volume, path, size, error) {
+            some(address) => return some(config::parse(text::at(address as usize)[0..size as usize])),
+            none => {}
+        }
+    }
+    none
+}
+
+// Bloki po 1 GiB, które trzeba zmapować w HHDM: dolne 4 GiB i wszystko z mapy pamięci.
+fn hhdm_blocks(regions : [Region]) -> [u64] {
+    let mut blocks : [u64] = [];
+    for block in 0..4 as u64 {
+        blocks.push(block);
+    }
+    for region in regions {
+        if region.length == 0 {
+            continue;
+        }
+        let first : u64 = region.base / GIB;
+        let last : u64 = (region.base + region.length - 1) / GIB;
+        for block in first..last + 1 {
+            let mut known : bool = false;
+            for existing in blocks {
+                if existing == block {
+                    known = true;
+                }
+            }
+            if not known {
+                blocks.push(block);
+            }
+        }
+    }
+    blocks
+}
+
+// Rodzaj pamięci dla bloku 1 GiB: zwykła, gdy jest w nim RAM, ekran, gdy jest tylko bufor
+// ekranu, a urządzenie, gdy nie ma w nim nic z mapy pamięci (MMIO).
+fn block_kind(regions : [Region], block : u64) -> u64 {
+    let start : u64 = block * GIB;
+    let end : u64 = start + GIB;
+    let mut framebuffer : bool = false;
+    for region in regions {
+        if region.length == 0 or region.base >= end or region.base + region.length <= start {
+            continue;
+        }
+        if region.kind == memmap::FRAMEBUFFER {
+            framebuffer = true;
+        } elif region.kind != memmap::RESERVED and region.kind != memmap::BAD_MEMORY {
+            return paging::NORMAL;
+        }
+    }
+    if framebuffer { paging::FRAMEBUFFER } else { paging::DEVICE }
+}
+
+fn boot_entry(canvas : Canvas, mut volume : Volume, entry : Entry, mut error : str) -> unit {
+    if not text::equal_ignore_case(entry.protocol, "limine") {
+        error = "kboot obsługuje na razie tylko protokół limine";
+        return;
+    }
+    let total : u64 = entry.modules.len() as u64 + 2;
+    let title : str = entry.name;
+    menu::progress(canvas, title, "Wczytywanie jądra", 0, total);
+    let mut claims : [Region] = [];
+
+    // 1. jądro
+    let kernel_path : str = config::file_path(entry.path);
+    let mut kernel_size : u64 = 0;
+    let kernel_file : u64 = load_file(volume, kernel_path, kernel_size, error) ?? {
+        error = "Nie można wczytać jądra";
+        return;
+    };
+    let image : Image = elf::parse(kernel_file as usize, kernel_size, cpu::ELF_MACHINE, error) ?? return;
+    let kernel_bytes : u64 = image.high - image.low;
+    let kernel_physical : u64 = platform::allocate_pages(kernel_bytes / PAGE, 0);
+    if kernel_physical == 0 {
+        error = "Za mało pamięci na jądro";
+        return;
+    }
+    elf::load(image, kernel_file as usize, kernel_physical);
+    cpu::sync_code(kernel_physical, kernel_bytes);
+    claims.push(Region { base: kernel_physical, length: kernel_bytes, kind: memmap::EXECUTABLE_AND_MODULES });
+    claims.push(Region { base: kernel_file, length: mem::align_up(kernel_size, PAGE), kind: memmap::EXECUTABLE_AND_MODULES });
+    let scan : Scan = limine::scan(kernel_physical, kernel_bytes);
+
+    // 2. moduły
+    let mut modules : [LoadedFile] = [];
+    for i in 0..entry.modules.len() {
+        let path : str = config::file_path(entry.modules[i].path);
+        menu::progress(canvas, title, path, i as u64 + 1, total);
+        let mut size : u64 = 0;
+        let address : u64 = load_file(volume, path, size, error) ?? {
+            error = "Nie można wczytać modułu";
+            return;
+        };
+        claims.push(Region { base: address, length: mem::align_up(size + 1, PAGE), kind: memmap::EXECUTABLE_AND_MODULES });
+        modules.push(LoadedFile { address, size, path, string: entry.modules[i].string, partition_index: 0 });
+    }
+    menu::progress(canvas, title, "Uruchamianie", total, total);
+
+    // 3. pamięć dla jądra: tablice stron, stos, odpowiedzi, tablice procesora
+    let stack_size : u64 = mem::align_up(if limine::requested_stack_size(scan) > STACK_SIZE { limine::requested_stack_size(scan) } else { STACK_SIZE }, PAGE);
+    let pool : u64 = platform::allocate_pages(PAGE_TABLE_POOL / PAGE, FOUR_GIB);
+    let stack : u64 = platform::allocate_pages(stack_size / PAGE, FOUR_GIB);
+    let arena_base : u64 = platform::allocate_pages(RESPONSE_ARENA / PAGE, FOUR_GIB);
+    let arch_page : u64 = platform::allocate_pages(1, FOUR_GIB);
+    if pool == 0 or stack == 0 or arena_base == 0 or arch_page == 0 {
+        error = "Za mało pamięci dla jądra";
+        return;
+    }
+
+    // 4. ekran w trybie z konfiguracji
+    let fb : platform::Framebuffer? = platform::framebuffer(entry.width, entry.height);
+    let mut framebuffer : limine::Framebuffer? = none;
+    match fb {
+        some(screen) => {
+            claims.push(Region { base: screen.address, length: mem::align_up(screen.pitch * screen.height, PAGE), kind: memmap::FRAMEBUFFER });
+            framebuffer = some(limine::Framebuffer {
+                address: screen.address,
+                width: screen.width,
+                height: screen.height,
+                pitch: screen.pitch,
+                bpp: screen.bpp,
+                red_size: screen.red_size,
+                red_shift: screen.red_shift,
+                green_size: screen.green_size,
+                green_shift: screen.green_shift,
+                blue_size: screen.blue_size,
+                blue_shift: screen.blue_shift,
+            });
+        }
+        none => {}
+    }
+    let rsdp : u64 = platform::rsdp();
+    let device_tree : u64 = platform::device_tree();
+    let system_table : u64 = platform::system_table_address();
+    let hart_id : u64 = platform::boot_hart_id();
+
+    // procesory pomocnicze: trampolina poniżej 1 MiB i stosy, póki firmware przydziela pamięć
+    let processors : [Processor] = if cpu::SMP { acpi::processors(rsdp) } else { [] };
+    let mp_request : u64 = limine::mp_request(scan);
+    let mut trampoline : u64 = 0;
+    let mut ap_stacks : u64 = 0;
+    if mp_request != 0 and processors.len() > 1 {
+        trampoline = platform::low_page();
+        ap_stacks = platform::allocate_pages((processors.len() as u64 - 1) * smp::STACK_SIZE / PAGE, FOUR_GIB);
+    }
+    log("kboot: wyjście z firmware'u");
+
+    // 5. koniec usług firmware'u i ostateczna mapa pamięci
+    let mut regions : [Region] = [];
+    if not platform::exit_firmware(regions) {
+        error = "Firmware nie pozwolił zakończyć swoich usług";
+        return;
+    }
+    for claim in claims {
+        regions.push(Region { base: claim.base, length: claim.length, kind: claim.kind });
+    }
+    let memory_map : [Region] = memmap::normalize(regions);
+    log("kboot: mapa pamięci gotowa");
+
+    // 6. tablice stron: HHDM, przejściowe 1:1 dla dolnych 4 GiB, jądro według segmentów
+    let hhdm : u64 = cpu::hhdm_base();
+    let mut space : Space = paging::new_space(pool, PAGE_TABLE_POOL, cpu::has_nx());
+    let blocks : [u64] = hhdm_blocks(memory_map);
+    for block in blocks {
+        paging::map(space, hhdm + block * GIB, block * GIB, GIB, true, true, block_kind(memory_map, block));
+    }
+    for block in 0..4 as u64 {
+        paging::map(space, block * GIB, block * GIB, GIB, true, true, block_kind(memory_map, block));
+    }
+    for segment in image.segments {
+        let start : u64 = mem::align_down(segment.address, PAGE);
+        let end : u64 = mem::align_up(segment.address + segment.size, PAGE);
+        paging::map(space, start, kernel_physical + (start - image.low), end - start, segment.write, segment.execute, paging::NORMAL);
+    }
+
+    log("kboot: tablice stron gotowe");
+
+    // 7. odpowiedzi protokołu Limine
+    let boot : Boot = Boot {
+        hhdm,
+        firmware_type: platform::firmware_type(),
+        paging_mode: cpu::limine_paging_mode(),
+        kernel: LoadedFile { address: kernel_file, size: kernel_size, path: kernel_path, string: entry.cmdline, partition_index: 0 },
+        kernel_physical,
+        kernel_virtual: image.low,
+        cmdline: entry.cmdline,
+        framebuffer,
+        modules,
+        memory_map,
+        rsdp,
+        system_table,
+        device_tree,
+        hart_id,
+    };
+    let mut arena : limine::Arena = limine::arena(arena_base, RESPONSE_ARENA, hhdm);
+    limine::answer(arena, scan, boot);
+
+    if trampoline != 0 and ap_stacks != 0 {
+        let started : u64 = smp::start(arena, mp_request, processors, trampoline, ap_stacks, space.root, arch_page, hhdm);
+        log_text("kboot: procesory ");
+        log_decimal(started);
+        log("");
+    }
+    log("kboot: skok do jądra");
+    let requested : u64 = limine::requested_entry(scan);
+    let entry_point : u64 = if requested != 0 { requested } else { image.entry };
+    cpu::enter(space.root, space.root_high, entry_point, hhdm + stack + stack_size, hhdm, arch_page);
+}

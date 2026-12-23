@@ -36,7 +36,9 @@ KosixOS jest systemem z **mikrojądrem** dla x86_64 (UEFI i BIOS), z planowanym 
 2. `kmain` ustawia GDT, IDT, FPU, wywołania systemowe, ACPI, zegar (niezmiennik TSC), zarządzanie energią i PCI, potem sterowniki dysków i USB.
 3. `spawn_modules` uruchamia moduły w kolejności z pliku konfiguracji, każdy z uprawnieniami z `module_string: caps=…`.
 4. `fsd` montuje KosixFS (`file:`) i partycję FAT (`boot:`); w trybie live korzeniem jest ramdysk.
-5. `greeter` prowadzi sesję: uruchamia `login-screen`, a po zalogowaniu `kterm` jako użytkownik; `kterm` startuje programy z `/etc/sys/session` (np. środowisko Aurora).
+5. `ttyd` czyta `/etc/sys/tty.conf`, przełącza ekran na tty1 i uruchamia `/bin/login`. Po zalogowaniu `login` startuje w tle programy z `/etc/sys/session` (domyślnie [autostart](#autostart)), a potem powłokę użytkownika.
+
+Zamiast Limine obraz może startować własnym bootloaderem **kboot** (xore i FASM, ten sam protokół i ten sam `limine.conf`): `just img-kboot`, `just run-kboot`. Opis: [kboot, bootloader KosixOS](bootloader.md).
 
 | Moduł | Uprawnienia | Rola |
 |---|---|---|
@@ -48,9 +50,8 @@ KosixOS jest systemem z **mikrojądrem** dla x86_64 (UEFI i BIOS), z planowanym 
 | `displayd` | `dev` | wyjścia obrazu |
 | `intel-gen7`, `intel-gen9`, `intel-gen12`, `intel-arc`, `amd-gpu`, `soundd`, `i2chidd` | `dev` | uruchamiane przez `sysd` tylko przy obecnym sprzęcie (`/etc/sys/drivers.conf`, stan w `sys:/drivers`) |
 | `netd`, `btd` | `dev` | sieć, Bluetooth |
-| `vgpu` | `fb` | bufor ramki dla kompozytora |
-| `loom` | `input` | kompozytor okien |
-| `greeter`, `ttyd` | brak / `input` | sesja i terminale tekstowe |
+| `vgpu` | `fb` | serwer obrazu: bufor ramki dla terminala i programów |
+| `ttyd` | `input` | konsole tekstowe, domyślnie tylko tty1 |
 
 # Jądro
 
@@ -235,17 +236,60 @@ Dodatkowe mechanizmy:
 
 | Plik | Znaczenie |
 |---|---|
-| `/etc/sys/theme.conf` | motyw, akcent, szkło (`man wyglad`) |
-| `/etc/sys/windows.conf` | dekoracje i przezroczystość okien (`man okna`) |
-| `/etc/sys/wallpaper.conf` | tapeta (`man tapeta`) |
 | `/etc/sys/locale.conf` | język systemu |
-| `/etc/sys/session` | programy uruchamiane w sesji |
-| `/etc/sys/greeter.conf` | automatyczne logowanie |
+| `/etc/sys/tty.conf` | konsole tekstowe (`man konsole`) |
+| `/etc/sys/session` | polecenia uruchamiane w tle po zalogowaniu |
+| `/etc/sys/autostart.json` | programy autostartu (`man autostart`) |
+| `/etc/sys/gate.json` | warstwa GPU ([workshop-gate](workshop-gate.md)) |
+| `/etc/sys/drivers.conf` | sterowniki uruchamiane przez `sysd` |
 | `/etc/passwd`, `/etc/group`, `/etc/shadow` | konta (hasła PBKDF2-SHA256) |
 | `/etc/hostname`, `/etc/resolv.conf` | nazwa hosta, serwery DNS |
-| `/usr/share/apps/*.app` | aplikacje w launcherze |
 
 Plik w `~/.config/kosix/` ma pierwszeństwo nad tym samym plikiem w `/etc/sys/` (`rt::config`).
+
+# Konsole i sesja
+
+## Konsole
+
+`ttyd` obsługuje konsole tekstowe. Domyślnie działa tylko tty1, a klawisze Alt+F2…F7 nic nie robią.
+
+| Klucz w `tty.conf` | Domyślnie | Znaczenie |
+|---|---|---|
+| `consoles` | `1` | liczba konsol tekstowych, 1–6 |
+| `start` | `1` | konsola widoczna po starcie |
+| `graphics` | `false` | `true` odblokowuje konsolę graficzną 7 dla kompozytora |
+| `font_size` | `16` | wielkość pisma w pikselach |
+| `login` | `/bin/login` | program uruchamiany na konsoli |
+
+Zbiór dozwolonych konsol trzyma jądro. Ustawia go wywołanie `SYS_VT` z operacją `VT_ALLOW` (3) i maską konsol, które wymaga `CAP_INPUT` (`rt::dev::vt_allow`). Przełączenie na konsolę spoza maski jest odrzucane.
+
+## Autostart
+
+`autostart` (`userspace/xore/autostart`, xore) uruchamia programy z pliku JSON i pilnuje ich do końca sesji. Obowiązuje `~/.config/kosix/autostart.json`, a gdy go nie ma, `/etc/sys/autostart.json`.
+
+```json
+{
+  "defaults": { "output": "log" },
+  "apps": [
+    { "name": "serwer", "exec": "/home/kosix/bin/serwer", "args": ["--port", "8080"],
+      "delay_ms": 2000, "restart": "on-failure", "max_restarts": 3 }
+  ]
+}
+```
+
+Listę zmieniają polecenia `autostart add | remove | enable | disable`, które zapisują plik osobisty. Wszystkie pola opisuje `man autostart`.
+
+| Plik | Rola |
+|---|---|
+| `app.xro` | jeden wpis: pola, wartości domyślne, sprawdzanie |
+| `settings.xro` | odczyt i zapis pliku |
+| `process.xro` | uruchomienie procesu, przekierowanie wyjścia, czekanie |
+| `supervisor.xro` | opóźnienia, ponowne uruchomienia i ich limit |
+| `commands.xro` | polecenia dla użytkownika |
+
+Gdy wszystkie programy już działają, `autostart` śpi w `waitpid` i nie zużywa procesora. Po wyjściu z powłoki `login` kończy autostart i wszystkie jego procesy potomne.
+
+Ograniczenia: zmiana pliku działa od następnego zalogowania, a program, który sam odłączy się od rodzica, przeżyje wylogowanie. Sprawdzone w QEMU: start, logi, brak programu, zakończenie przy wylogowaniu; na Linuksie także opóźnienie, zmienne środowiska i limit ponownych uruchomień.
 
 # Użytkownicy i bezpieczeństwo
 
@@ -255,22 +299,33 @@ System nie ma plików setuid. Zmiana tożsamości przechodzi przez `authd`: prog
 
 Uprawnienia sprzętowe (`CAP_*`) są osobne od użytkowników: ma je tylko proces uruchomiony przez jądro jako moduł, niezależnie od uid.
 
-# Grafika i okna
+# Grafika
 
 ```text
-  aplikacja ──wire──▶ loom ──vgpu──▶ bufor ramki / intel-gen7/gen12 (gpu-accel) ──▶ ekran
-   (Surface w shm)     kompozycja,     displayd: tryby, EDID, wyjścia
-                       dekoracje, szkło
+terminal (ttyd) ------------------+
+                                  +--> vgpu --> bufor ramki albo gpu-accel --> ekran
+program w xore --> workshop-gate -+
+
+displayd: tryby, EDID, wyjścia
 ```
 
-- **`vgpu`** udostępnia bufor ramki (`CAP_FB`), a sterownik GPU może przyspieszać kopiowanie (`gpu-accel`).
-- **`loom`** to kompozytor: trzyma powierzchnie okien w pamięci współdzielonej, rysuje dekoracje, cienie, rozmycie tła i przezroczystość, rozdziela wejście.
-- **Środowisko** (np. Aurora generowana przez KosixOS Studio na `sys-studio` i `sys-shell`) jest zwykłym klientem z rolą powłoki: rysuje tapetę, panel i dok, a reguły z `windows.conf` stosuje przez `WM_DECORATION`/`WM_OPACITY`. Zasada: kompozytor tylko rysuje, o wyglądzie decyduje środowisko.
-- Aplikacje używają `sys-app`, `eframe`, `libkosix` albo bezpośrednio `wire` (patrz [Podręcznik aplikacji](aplikacje.md)).
+- **`vgpu`** trzyma bufor ramki (`CAP_FB`) i pokazuje obraz klienta przypisanego do widocznej konsoli. Sterownik GPU może przyspieszać kopiowanie (`gpu-accel`).
+- **[workshop-gate](workshop-gate.md)** to wspólna warstwa nad `vgpu` dla programów w xore.
+
+Nowe środowisko graficzne powstaje w osobnych repozytoriach, podłączonych jako submoduły. Na razie jest to sama struktura:
+
+| Submoduł | Rola |
+|---|---|
+| `userspace/vise` | język i biblioteka grafiki |
+| `userspace/diamond` | kompozytor: określa zachowanie okien, ale ich nie rysuje |
+| `userspace/titanus-de` | środowisko: wygląd i układ pulpitu |
+| `userspace/xore-apps` | aplikacje |
+
+Poprzednia grafika (kompozytor `loom`, środowisko Aurora, aplikacje) leży w `userspace/archiwe`.
 
 # Wejście
 
-Sterowniki (`ps2d`, `i2chidd`, HID przez USB w jądrze) zamieniają sygnały urządzeń na zdarzenia `INPUT_KEY`, `INPUT_REL`, `INPUT_ABS`, `INPUT_BTN` i `INPUT_GESTURE` w jądrze. Kolejkę czytają `loom` (tryb graficzny, terminal wirtualny 7) i `ttyd` (terminale tekstowe 1–6). Kompozytor tłumaczy kody HID na znaki według układu klawiatury (polski z AltGr), obsługuje powtarzanie klawiszy i wysyła `EV_KEY`/`EV_POINTER` do okna z fokusem.
+Sterowniki (`ps2d`, `i2chidd`, HID przez USB w jądrze) zamieniają sygnały urządzeń na zdarzenia `INPUT_KEY`, `INPUT_REL`, `INPUT_ABS`, `INPUT_BTN` i `INPUT_GESTURE` w jądrze. Kolejkę widocznej konsoli czyta program, który ją zajął: dziś `ttyd`, a po włączeniu grafiki kompozytor na konsoli 7.
 
 # Sieć
 
@@ -288,11 +343,14 @@ Sterowniki (`ps2d`, `i2chidd`, HID przez USB w jądrze) zamieniają sygnały urz
 |---|---|
 | `kernel/` | jądro: `src/` (C, Zig, asembler), `include/` (nagłówki, numery wywołań) |
 | `userspace/` | workspace Rust `no_std`: `rt`, demony, sterowniki, biblioteki, aplikacje |
-| `userspace/std/` | workspace Rust std: `egui`, `eframe`, programy std |
-| `userspace/c/` | `libkosix`, gry i testy w C |
-| `ports/` | przepisy portów (musl, toolchain, vim, nvim, tcc, Rust, Java…) |
-| `desktops/` | projekty środowisk dla KosixOS Studio |
-| `tools/` | narzędzia hosta: `studio` (KosixOS Studio), `docs` (ta dokumentacja) |
+| `userspace/std/` | workspace Rust std |
+| `userspace/xore/` | programy i biblioteki systemu w xore |
+| `userspace/vise`, `workshop-gate`, `titanus-de`, `diamond`, `xore-apps` | submoduły nowej grafiki i aplikacji |
+| `userspace/archiwe/` | stare środowisko i aplikacje, poza obrazem |
+| `Xore-L/` | submoduł: język i kompilator xore |
+| `userspace/c/` | testy w C i C++ |
+| `ports/` | przepisy portów (musl, toolchain, vim, nvim, Rust, LLVM, xore), stare w `ports/archiwe` |
+| `tools/` | narzędzia hosta: `docs` (ta dokumentacja) |
 | `boot/` | budowa obrazu dysku i ISO |
 | `rootfs/` | pliki kopiowane do obrazu |
 | `docs/` | podręczniki (Markdown, PDF) i motyw dokumentacji |

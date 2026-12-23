@@ -1096,7 +1096,8 @@ pub fn close_fds_raw(above: i32, keep: &[i32]) {
 }
 
 fn close_fds_impl<Fd: AsRawFd>(above: i32, keep: &[Fd]) {
-    #[cfg(not(target_os = "redox"))]
+    // KosixOS has no per-process fd directory: the brute-force loop is used.
+    #[cfg(not(any(target_os = "redox", target_os = "kosix")))]
     if close_dir_fds(above, keep).is_ok() {
         return;
     }
@@ -2248,7 +2249,7 @@ fn should_keep<Fd: AsRawFd>(above: i32, keep: &[Fd], fd: i32) -> bool {
     fd > above && keep.binary_search_by_key(&fd, AsRawFd::as_raw_fd).is_err()
 }
 
-#[cfg(not(target_os = "redox"))]
+#[cfg(not(any(target_os = "redox", target_os = "kosix")))]
 fn close_dir_fds<Fd: AsRawFd>(above: i32, keep: &[Fd]) -> nix::Result<()> {
     use nix::{dir::Dir, fcntl::OFlag};
     use std::os::fd::AsRawFd;

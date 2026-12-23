@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["egui", "eframe", "egui-demo", "cube-app-meneger"]
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.dev]
+panic = "abort"
+
+[patch.crates-io]
+libc = { path = "../../../build/rust-kosix/crates/libc-0.2.191" }

@@ -259,6 +259,7 @@ pub mod sys {
         target_os = "ios" => c"ios",
         windows => c"win32",
         target_os = "wasi" => c"wasi",
+        target_os = "kosix" => c"kosix",
         _ => c"unknown",
     };
 

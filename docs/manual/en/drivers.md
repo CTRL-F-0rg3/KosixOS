@@ -106,7 +106,7 @@ rt = { path = "../rt" }
     module_string: caps=dev
 ```
 
-5. Optionally add the device class to the `driver-manager` application (`userspace/apps/driver-manager`) so the Driver Manager shows which daemon handles it.
+5. Optionally add the device class to the `driver-manager` application (`userspace/archiwe/apps/driver-manager`) so the Driver Manager shows which daemon handles it.
 
 Modules start in the order of `limine.conf`. A daemon that needs another one (for example the file system) should wait for its scheme instead of relying on the order.
 

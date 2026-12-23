@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["hello", "egui", "eframe", "egui-demo"]
+members = ["hello"]
 
 [profile.release]
 panic = "abort"
@@ -11,3 +11,6 @@ strip = true
 
 [profile.dev]
 panic = "abort"
+
+[patch.crates-io]
+libc = { path = "../../build/rust-kosix/crates/libc-0.2.191" }

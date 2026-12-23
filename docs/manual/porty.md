@@ -6,6 +6,8 @@ kicker: Podręcznik 4 · Porty
 
 # Jak działają porty
 
+> **Uwaga:** porty Java, Minecraft, VLC, FFmpeg, Servo, Wine, RustPython, tcc, `sys` i `libkosix` są w archiwum (`ports/archiwe`). `bash ports/build.sh <nazwa>` dalej je buduje, ale nie ma ich w obrazie systemu. Testy C i C++ buduje port `c-tests`.
+
 Programy z innych systemów (vim, Neovim, tcc, Lua, Rust, Java, VLC) trafiają do KosixOS jako **porty**: przepis w `ports/<nazwa>/recipe.sh` pobiera źródła, nakłada łaty i buduje je cross-toolchainem dla targetu `x86_64-kosix`. Wynik ląduje w `build/root` (pliki obrazu) i `build/sysroot` (nagłówki i biblioteki dla kolejnych portów).
 
 ```sh
@@ -96,7 +98,7 @@ Stary toolchain był gcc hosta z plikiem specs i definiował `__linux__`, więc 
 
 | Port | Zmiana | Dlaczego |
 |---|---|---|
-| `tinycc` | `ports/tinycc/patches/0001-kosix-target.patch`, w przepisie `--targetos=Kosix` | tcc sam definiował `__linux__` w programach, które kompiluje. Łata dodaje system `Kosix` do `configure` (bez `-ldl`, interpreter `/lib/ld-musl-x86_64.so.1`), w `tcc.h` wyłącza `TARGETOS_Linux`, w `tccpp.c` predefiniuje `__kosix__` i `__unix__`, w `include/tccdefs.h` dopisuje `__kosix__` do warunków typów (`long` 64-bitowy, `wchar_t`, `HUGE_VAL`), a `tcc -v` i trójka celu mówią `KosixOS`/`kosix` |
+| `tinycc` | `ports/archiwe/tinycc/patches/0001-kosix-target.patch`, w przepisie `--targetos=Kosix` | tcc sam definiował `__linux__` w programach, które kompiluje. Łata dodaje system `Kosix` do `configure` (bez `-ldl`, interpreter `/lib/ld-musl-x86_64.so.1`), w `tcc.h` wyłącza `TARGETOS_Linux`, w `tccpp.c` predefiniuje `__kosix__` i `__unix__`, w `include/tccdefs.h` dopisuje `__kosix__` do warunków typów (`long` 64-bitowy, `wchar_t`, `HUGE_VAL`), a `tcc -v` i trójka celu mówią `KosixOS`/`kosix` |
 | `nvim` | `ports/nvim/patches/0002-kosix-process-children.patch` | `os_proc_children` (lista procesów potomnych, używana przy zamykaniu terminala i `jobstop`) miał gałęzie tylko dla Linuksa (`/proc`), BSD i macOS. Gałąź `__kosix__` czyta `sys:/proc`, gdzie każdy wiersz zaczyna się od `PID PPID`, zbiera dzieci podanego procesu i zwraca błąd, gdy proces nie istnieje |
 | `libuv` | z przepisu usunięte `-U__linux__ -U__linux -Ulinux` | wcześniej trzeba było ręcznie skasować makra Linuksa, żeby libuv nie wybrało `epoll` i `linux.c`. Teraz kompilator ich nie definiuje, a libuv sam wybiera `unix/kosix.c` z backendem `posix-poll` |
 | `libkosix`, `sys` | usunięty `userspace/c/libkosix/src/cxxrt.cpp`, z przepisów zniknęło `-nostdlib++`, `sys/base.hpp` zawsze dołącza `<new>` | dotąd C++ w KosixOS miał tylko własny szczątkowy runtime (`operator new/delete`, `__cxa_pure_virtual`), bez wyjątków i biblioteki standardowej. Teraz programy C++ linkują się z libstdc++ z GCC targetu, więc ten plik był zbędny. Podgląd w KosixOS Studio (`tools/studio/kstudio/preview.py`) nie potrzebuje już `-DSYS_HOSTED` |
@@ -172,13 +174,13 @@ Java w KosixOS to OpenJDK 27.0.1.1 (`jdk27u`, tag `jdk-27.0.1.1-ga`) zbudowany z
 
 ## Jak przebiega budowanie
 
-Przepis `ports/java/recipe.sh` (`bash ports/build.sh java`) wykonuje kolejno:
+Przepis `ports/archiwe/java/recipe.sh` (`bash ports/build.sh java`) wykonuje kolejno:
 
 | Krok | Funkcja | Co robi |
 |---|---|---|
 | 1 | `check_boot_jdk` | sprawdza, czy na hoście jest JDK 27 (`BOOT_JDK`, domyślnie `/usr/lib/jvm/java-27-openjdk`, np. `pacman -S jdk-openjdk`). OpenJDK N kompiluje się JDK N−1 albo N |
 | 2 | `host_zip` | buduje Info-ZIP 3.0 ze źródeł do `build/host-tools/bin/zip`, bo `configure` go wymaga |
-| 3 | `unpack` + `overlay` | rozpakowuje źródła, kopiuje `ports/java/overlay` (nowe pliki) i nakłada `ports/java/patches/*.patch` (zmiany w plikach upstream) |
+| 3 | `unpack` + `overlay` | rozpakowuje źródła, kopiuje `ports/archiwe/java/overlay` (nowe pliki) i nakłada `ports/archiwe/java/patches/*.patch` (zmiany w plikach upstream) |
 | 4 | `jdk_headers` | wypakowuje same nagłówki fontconfig 2.15.0 i CUPS 2.4.11. JDK kompiluje się z nimi, ale bibliotek nie potrzebuje (otwiera je przez `dlopen`, gdy są) |
 | 5 | `build_host_jdk` | buduje z tego samego drzewa zwykły JDK dla hosta (Linux) w `build/ports/work/jdk-host`. To tzw. *build JDK*: `jlink` przyjmuje moduły tylko z identycznej wersji, a `configure` OpenJDK nie potrafi sam zbudować build JDK, gdy system hosta i celu się różnią (flagi `-DLINUX`/`-DKOSIX` liczy wtedy dla celu) |
 | 6 | `build_jdk` | `configure --openjdk-target=x86_64-kosix --with-sysroot=build/sysroot --with-build-jdk=…`, potem `make images` |
@@ -191,7 +193,7 @@ Binarki są dynamiczne: interpreter `/lib/ld-musl-x86_64.so.1`, jedyna zależno�
 
 ## Łaty
 
-Łaty powstają z roboczego repozytorium git (`git diff` względem czystych źródeł). Nowe pliki leżą w `ports/java/overlay` w tych samych ścieżkach co w źródłach JDK.
+Łaty powstają z roboczego repozytorium git (`git diff` względem czystych źródeł). Nowe pliki leżą w `ports/archiwe/java/overlay` w tych samych ścieżkach co w źródłach JDK.
 
 ### `0001-kosix-build-system.patch` (autoconf i make)
 
@@ -309,19 +311,19 @@ Sprawdzone 19.12.2026 (KVM, 4 procesory, 4 GB):
 mkdir -p build/ports/patchwork && cd build/ports/patchwork
 tar xf ../src/jdk27u-jdk-27.0.1.1-ga.tar.gz && cd jdk27u-jdk-27.0.1.1-ga
 git init -q && git add -A && git commit -qm upstream
-cp -a ../../../../ports/java/overlay/. . && for p in ../../../../ports/java/patches/*.patch; do patch -p1 < "$p"; done
+cp -a ../../../../ports/archiwe/java/overlay/. . && for p in ../../../../ports/archiwe/java/patches/*.patch; do patch -p1 < "$p"; done
 # … zmiany, budowanie w build/ports/work/jdk-build …
-git diff -- make > ../../../../ports/java/patches/0001-kosix-build-system.patch   # i analogicznie 0002–0004
+git diff -- make > ../../../../ports/archiwe/java/patches/0001-kosix-build-system.patch   # i analogicznie 0002–0004
 ```
 
-Nowe pliki (`git ls-files --others`) kopiuje się do `ports/java/overlay` z zachowaniem ścieżek. Pliki wyprowadzone z OpenJDK zachowują nagłówek GPLv2 z wyjątkiem Classpath i prawa autorskie Oracle; pliki napisane od zera mają nagłówek „Copyright (c) 2026, KosixOS contributors” na tej samej licencji.
+Nowe pliki (`git ls-files --others`) kopiuje się do `ports/archiwe/java/overlay` z zachowaniem ścieżek. Pliki wyprowadzone z OpenJDK zachowują nagłówek GPLv2 z wyjątkiem Classpath i prawa autorskie Oracle; pliki napisane od zera mają nagłówek „Copyright (c) 2026, KosixOS contributors” na tej samej licencji.
 
 # Duże porty: środowisko Alpine
 
-Projektów, których nie da się rozsądnie zbudować cross-toolchainem (Servo, Wine, `kosix-fetch`), nie buduje się przepisem `recipe.sh`, tylko własnym skryptem `build.sh`. Skrypt `ports/servo/alpine.sh` uruchamia polecenie w kontenerze Alpine Linux (`bwrap`, katalog `build/alpine`, repozytorium zamontowane jako `/kosix`), gdzie dostępne są gotowe pakiety (`apk add`) i natywne kompilatory dla musl:
+Projektów, których nie da się rozsądnie zbudować cross-toolchainem (Servo, Wine, `kosix-fetch`), nie buduje się przepisem `recipe.sh`, tylko własnym skryptem `build.sh`. Skrypt `ports/archiwe/servo/alpine.sh` uruchamia polecenie w kontenerze Alpine Linux (`bwrap`, katalog `build/alpine`, repozytorium zamontowane jako `/kosix`), gdzie dostępne są gotowe pakiety (`apk add`) i natywne kompilatory dla musl:
 
 ```sh
-ports/servo/alpine.sh "apk add build-base && cd /kosix/userspace/kosix-fetch && cargo build --release --target x86_64-unknown-linux-musl"
+ports/archiwe/servo/alpine.sh "apk add build-base && cd /kosix/userspace/archiwe/kosix-fetch && cargo build --release --target x86_64-unknown-linux-musl"
 ```
 
 Programy zbudowane dla `x86_64-linux-musl` mogą wykonywać surowe wywołania systemowe Linuksa (bez przechodzenia przez funkcje musl). Nakładka musl rejestruje dla nich dyspozytora (`SYS_FOREIGN_ENTRY`): jądro przekazuje takie wywołanie do `__kosix_foreign_syscall`, który tłumaczy je tak samo jak zwykłe wywołania musl.
@@ -335,15 +337,257 @@ x86_64-kosix-dynamic-gcc -fPIC -shared plugin.c -o libplugin.so
 x86_64-kosix-dynamic-gcc main.c -o program -L. -lplugin
 ```
 
+# LLVM, clang i lld (port `llvm`)
+
+Port buduje LLVM 23.1.5 (ta sama wersja co na hoście) ze źródeł dla KosixOS: `libLLVM.so`, `clang`, `clang++`, `ld.lld` i narzędzia `llvm-*`. Potrzebują go natywny kompilator xore (`-lLLVM`), C i C++ w samym systemie oraz w przyszłości rustc ze źródeł.
+
+## Łata `0001-kosix-target.patch` i `overlay/`
+
+KosixOS jest w LLVM osobnym systemem, tak jak Serenity czy Managarm:
+
+| Plik | Zmiana |
+|---|---|
+| `llvm/include/llvm/TargetParser/Triple.h`, `TripleName.def` | `Triple::Kosix`, nazwa `kosix`, `isOSKosix()`; triple `x86_64-unknown-kosix` |
+| `llvm/include/llvm/ADT/bit.h` | `<endian.h>` dla `__kosix__` |
+| `llvm/lib/Support/Unix/Path.inc` | ścieżka programu z `argv[0]` (bez `/proc`), lokalne systemy plików (brak sieciowych) |
+| `clang/lib/Basic/Targets/OSTargets.h`, `Targets.cpp` | `KosixTargetInfo`: `__kosix__`, `__unix__`, `wint_t` bez znaku (musl), `_GNU_SOURCE` dla C++ |
+| `clang/lib/Lex/InitHeaderSearch.cpp` | ścieżki nagłówków ustala toolchain |
+| `clang/lib/Driver/Driver.cpp`, `CMakeLists.txt` | toolchain `Kosix` dla `Triple::Kosix` |
+| `overlay/clang/lib/Driver/ToolChains/Kosix.{h,cpp}` | toolchain clang dla KosixOS |
+
+Toolchain clang dla KosixOS:
+
+- nagłówki: `<sysroot>/usr/include`, a dla C++ `<sysroot>/usr/include/c++/<gcc>` (libstdc++ z portu `gcc`);
+- linker `ld.lld`;
+- domyślnie linkuje dynamicznie przez `/lib/ld-musl-x86_64.so.1`, a z `-static` statycznie (bez PIE, jak `x86_64-kosix-gcc`);
+- pliki startowe: `crt1.o`/`Scrt1.o`/`rcrt1.o` i `crti.o`/`crtn.o` z musl, `crtbegin*.o`/`crtend*.o` z `<sysroot>/usr/lib/gcc/x86_64-kosix/<wersja>`;
+- biblioteka uruchomieniowa: `libgcc` (statycznie `-lgcc -lgcc_eh`, dynamicznie `-lgcc_s`) i `libstdc++`.
+
+Przepis kopiuje te pliki z `build/cross` do `build/sysroot` i do obrazu (`/usr/lib/gcc/x86_64-kosix/16.2.0`, `/usr/include/c++/16.2.0`).
+
+## Budowanie
+
+`bash ports/build.sh llvm`. CMake z plikiem toolchaina `Kosix`, w wersji z wrapperami `x86_64-kosix-dynamic-gcc/g++`, bo `libLLVM.so` to biblioteka współdzielona i zwykłe wrappery z `-static` by jej nie zlinkowały. Ustawienia:
+
+- `LLVM_TARGETS_TO_BUILD=all`: xore inicjalizuje wszystkie platformy LLVM i w KosixOS też może kompilować na inne systemy;
+- `LLVM_HOST_TRIPLE` i `LLVM_DEFAULT_TARGET_TRIPLE` = `x86_64-unknown-kosix`;
+- `LLVM_BUILD_LLVM_DYLIB` i `LLVM_LINK_LLVM_DYLIB`;
+- bez zlib, zstd, libxml2, terminfo i testów;
+- `CMAKE_EXE_LINKER_FLAGS=-Wl,-rpath-link,build/cross/x86_64-kosix/lib`: programy w C linkowane z `libLLVM.so` (np. `clang-fuzzer-dictionary`) muszą znaleźć jej zależności `libstdc++.so.6` i `libgcc_s.so.1`;
+- `LLVM_APPEND_VC_REV=OFF`: `clang --version` nie podaje adresu repozytorium git KosixOS.
+
+Narzędzia do tablegen CMake buduje najpierw kompilatorem hosta. Na 4 rdzeniach całość trwa kilka godzin. Wynik trafia do `build/root/usr` (obraz) i do `build/sysroot/usr` (nagłówki i `libLLVM.so` do budowania programów, które go używają).
+
+W obrazie `cc` pozostaje tcc. Port dodaje `clang`, `clang++`, `c++` i `ld` (= `ld.lld`), a w `/usr/lib` `libLLVM.so.23.1` (ok. 160 MiB) i `libclang-cpp.so.23.1` (ok. 75 MiB).
+
+## Natywny kompilator xore (port `xore`)
+
+`bash ports/build.sh xore` buduje kompilator z submodułu `Xore-L` kompilatorem xore z hosta dla `x86_64-unknown-kosix` i linkuje go z `libLLVM.so`. Linkuje przez mały wrapper `x86_64-kosix-dynamic-gcc` z `-rpath-link` do bibliotek C++ cross-toolchainu, bo w `build/sysroot/usr/lib` leży zaślepka `libgcc_s.so.1` z portu `rust`. Do obrazu trafiają `/usr/bin/xore`, biblioteki `core` i `std` w `/usr/lib/xore` i podręcznik `/usr/share/doc/xore/xore-manual.pdf`. W systemie xore linkuje programy przez `clang`.
+
+## Test
+
+W QEMU (obraz `build/xore-test.img`) w terminalu KosixOS:
+
+```text
+$ xore --version
+xore 0.1.0 (LLVM 23.1.5, selfhost)
+$ clang --version
+clang version 23.1.5
+Target: x86_64-unknown-kosix
+$ xore run w.xore
+   Compiling w (x86_64-unknown-kosix)
+    Finished in 8.68s
+xore w KosixOS: 42
+$ clang c.c -o c && ./c
+clang w KosixOS: 42
+```
+
 # Rust
 
-## Programy Rust std
+## Target `x86_64-unknown-kosix`
 
-Rust std dla KosixOS to target `userspace/std/x86_64-unknown-kosix.json` (musl + nakładka KosixOS, `build-std` przez `RUSTC_BOOTSTRAP=1`, linker `x86_64-kosix-gcc`). Crate'y z crates.io, które działają na Linuksie z musl i nie używają asemblera ani `libc` w nietypowy sposób, zwykle kompilują się bez zmian. Budowanie: patrz [Podręcznik aplikacji](aplikacje.md#rust-std).
+Programy Rust std budują się na własnym targecie KosixOS. Spec leży w `userspace/std/x86_64-unknown-kosix.json`:
+
+| Pole | Wartość | Dlaczego |
+|---|---|---|
+| `os` | `kosix` | KosixOS to osobny system, nie Linux: crate'y nie mogą wybierać ścieżek linuksowych |
+| `env` | `musl` | biblioteka C systemu to musl 1.2.5 (z warstwą KosixOS), więc typy i układ struktur są jak w musl |
+| `target-family` | `unix` | API POSIX biblioteki C |
+| `llvm-target` | `x86_64-unknown-kosix` | LLVM generuje zwykły ELF; port `llvm` zna `kosix` jako system |
+| `linker` | `x86_64-kosix-gcc` | statyczne programy z crt i libc z `build/sysroot` |
+
+Wcześniej target udawał Linuksa (`os = "linux"`). Wtedy std wywoływał linuksowe wywołania systemowe (`futex`, `statx`, `getrandom` przez `syscall()`), które musl tłumaczył na wywołania KosixOS. Teraz std dla KosixOS woła tylko funkcje biblioteki C, a crate'y nie mają już numerów wywołań Linuksa.
+
+## Port `rust-kosix`
+
+`ports/rust-kosix/recipe.sh` robi z kompilatora stable na hoście toolchain rustup o nazwie `kosix`:
+
+1. Kopiuje toolchain stable do `build/rust-kosix` jako twarde linki (bez zajmowania miejsca). Kopia jest prawdziwa tylko dla `lib/rustlib/src`, czyli źródeł biblioteki standardowej.
+2. `libc-kosix.py` przerabia `libc` z `library/vendor`:
+   - każde `target_os = "linux"` zamienia na `any(target_os = "linux", target_os = "kosix")`, więc kosix dostaje definicje musl;
+   - ukrywa dla kosix stałe `SYS_*` i funkcję `syscall()`;
+   - czyści sumy kontrolne crate'u.
+
+   `library/Cargo.toml` dostaje `[patch.crates-io] libc`, bo `-Zbuild-std` bierze `libc` z crates.io, a nie z `vendor`.
+3. `patches/0001-std-kosix.patch` uczy std systemu `kosix`:
+
+| Miejsce w std | Zmiana |
+|---|---|
+| `os/kosix` (`fs`, `raw`), `os/mod.rs`, `os/unix/mod.rs` | `std::os::kosix::fs::MetadataExt` i typy surowe (pola `stat` jak w musl) |
+| `build.rs` | kosix na liście systemów z pełnym std (bez `restricted_std`) |
+| `sys/args/unix.rs` | `argc`/`argv` zapamiętane przy starcie programu |
+| `sys/paths/unix.rs` | `current_exe` przez `readlink("/proc/self/exe")`, który obsługuje warstwa musl KosixOS |
+| `sys/random/mod.rs` | losowość z funkcji `getrandom()` biblioteki C |
+| `sys/io/error/unix.rs` | `errno` przez `__errno_location` (musl) |
+| `sys/thread/mod.rs` | nazwy wątków nieobsługiwane (brak takiej funkcji w jądrze) |
+
+   Reszta std idzie ogólnymi ścieżkami unix. Blokady i zmienne warunkowe są na pthreads, bo futeksy przez `syscall()` std stosuje tylko dla Linuksa. Procesy powstają przez `fork`+`exec`, a wątki przez pthreads.
+4. Kopiuje spec do `lib/rustlib/x86_64-unknown-kosix/target.json`, więc target działa po nazwie.
+5. Pobiera z crates.io crate'y, które wybierają kod według systemu, i uczy je `kosix` (patrz niżej). Wynik trafia do `build/rust-kosix/crates/<nazwa>-<wersja>`.
+6. Wykonuje `rustup toolchain link kosix build/rust-kosix`.
+
+`just std` sam przebudowuje toolchain, gdy zmienią się pliki portu albo spec, i wtedy czyści `userspace/std/target/x86_64-unknown-kosix`. Cargo nie śledzi zmian w źródłach std przy `-Zbuild-std`, a bez tego zostałby stary std.
+
+Workspace korzystający z targetu potrzebuje:
+
+```toml
+# rust-toolchain.toml
+[toolchain]
+channel = "kosix"
+```
+
+```toml
+# .cargo/config.toml
+[build]
+target = "x86_64-unknown-kosix"
+
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[target.x86_64-unknown-kosix]
+linker = "../../build/toolchain/bin/x86_64-kosix-gcc"
+rustflags = ["-Zunstable-options"]   # własne targety wymagają tej flagi w rustc 1.100
+```
+
+```toml
+# Cargo.toml
+[patch.crates-io]
+libc = { path = "../../build/rust-kosix/crates/libc-0.2.191" }
+```
+
+Budowanie: `RUSTC_BOOTSTRAP=1 cargo build --release`.
+
+### Crate'y spoza std
+
+Crate z crates.io, który sam sprawdza `target_os`, na nowym systemie albo się nie kompiluje, albo wybiera kod bez obsługi systemu. Port `rust-kosix` trzyma listę takich crate'ów w `recipe.sh`:
+
+- `CRATES` z crates.io: nazwa, wersja, suma sha256 archiwum `.crate` i skrypt przeróbki;
+- `GIT_CRATES` z GitHuba: repozytorium, commit i suma archiwum commita.
+
+Przepis pobiera archiwum, sprawdza sumę, rozpakowuje do `build/rust-kosix/crates/<nazwa>-<wersja>` i uruchamia skrypt `ports/rust-kosix/<skrypt>-kosix.py`. Każdy skrypt na koniec czyści `.cargo-checksum.json`, bo cargo odrzuca zmienione pliki crate'u z sumami.
+
+| Crate | Skrypt | Co zmienia |
+|---|---|---|
+| `libc` 0.2.191 | `libc-kosix` | każde `target_os = "linux"` obejmuje też `kosix` (definicje musl); stałe `SYS_*` i `syscall()` ukryte dla kosix |
+| `rustix` 1.1.6 | `rustix-kosix` | backend `libc` (jak dla każdego systemu poza Linuksem); `ioctl` przyjmuje `c_int` jak w musl, bez `FALLOC_FL_NO_HIDE_STALE` |
+| `getrandom` 0.2, 0.3, 0.4 | `getrandom-kosix` | kosix obok `hurd`: losowość z funkcji `getrandom()` biblioteki C, `errno` przez `__errno_location` |
+| `cap-primitives` 4.0.3 | `cap-primitives-kosix` | kosix na liście systemów bez `O_PATH` i `O_RSYNC` |
+| `nix` 0.31, 0.32 | `nix-kosix` | jak `linux-like`. Wywołania `libc::syscall(SYS_…)` idą przez makro `nix_syscall!`: na innych systemach to ten sam `syscall`, na kosix `gettid` bierze się z biblioteki C, a `openat2`, `execveat`, `pivot_root`, `copy_file_range` i moduły jądra zwracają `ENOSYS` |
+| `socket2`, `termios`, `libloading` 0.8 i 0.9, `mac_address`, `errno`, `pymath` (git) | `linux-like` | każde `target_os = "linux"` w kodzie i w `Cargo.toml` obejmuje też `kosix`. Te crate'y rozmawiają z systemem tylko przez `libc`, więc kod dla linux-musl pasuje bez zmian |
+
+`crate_edits.py` zawiera wspólne funkcje: `linux_like`, `apply_edits` (zamiana fragmentu, który musi wystąpić dokładnie raz, inaczej przepis przerywa pracę) i `forget_checksums`.
+
+Program, który korzysta z przerobionych crate'ów, wskazuje je w swoim `Cargo.toml`. Kilka wersji tego samego crate'u dostaje osobne klucze z `package`:
+
+```toml
+[patch.crates-io]
+nix = { path = "../../build/rust-kosix/crates/nix-0.32.0" }
+nix_031 = { package = "nix", path = "../../build/rust-kosix/crates/nix-0.31.4" }
+
+[patch."https://github.com/RustPython/pymath.git"]
+pymath = { path = "../../build/rust-kosix/crates/pymath-2e5a45b9c0f7" }
+```
+
+Nowy crate dodajesz tak:
+
+1. Dopisz wiersz w `CRATES` (suma jest w `Cargo.lock` programu, pole `checksum`).
+2. Wybierz skrypt. `linux-like` wystarcza, gdy crate woła tylko funkcje `libc`. Gdy woła `libc::syscall` albo zakłada pliki Linuksa (`/proc/self/fd`), napisz własny skrypt na wzór `nix-kosix.py` lub `rustix-kosix.py`.
+3. Dodaj wpis `[patch]` w programie.
+
+### Ograniczenia
+
+- Crate'y, które same sprawdzają `target_os`, trzeba uczyć `kosix` (patrz „Crate'y spoza std”). Lista obejmuje dziś wszystko, czego potrzebują `userspace/std` i RustPython.
+- Wersja crate'u w `[patch]` musi zgadzać się z `Cargo.lock` programu. Po `cargo update` trzeba dopisać nowe wersje do `CRATES`.
+- Kompilator to wciąż binarka stable z hosta. Target jest zewnętrzny (JSON), a std budowane przez `-Zbuild-std` (`RUSTC_BOOTSTRAP=1`). Kolejny krok to rustc zbudowany ze źródeł z targetem `kosix` wbudowanym w `rustc_target`. Wtedy rustc i cargo w obrazie (port `rust`, dziś oficjalne binarki musl) zastąpi port ze źródeł.
+
+### Test
+
+Cały workspace `userspace/std` (`hello-std`, `egui-demo`, `cube-app-meneger`, `egui`/`eframe` z `rt` w trybie `hosted`) buduje się na tym targecie. `cube-app-meneger` uruchomiony w QEMU czyta `sys:/hostname` i argumenty.
 
 ## rustc i cargo w systemie
 
-Port `rust` umieszcza w obrazie oficjalne binarki rustc i cargo dla musl wraz z `~/.cargo/config.toml`, więc `cargo build` i `cargo run` działają w samym KosixOS. Jest to port bazowy: `just iso` dobudowuje go, jeśli go brakuje.
+Port `rust` umieszcza w obrazie oficjalne binarki rustc i cargo dla musl wraz z `~/.cargo/config.toml`, więc `cargo build` i `cargo run` działają w samym KosixOS. Jest to port bazowy: `just iso` dobudowuje go, jeśli go brakuje. To nadal binarki linuksowe (patrz „Porty przeniesione z udawanego Linuksa”), do zastąpienia rustc zbudowanym ze źródeł z targetem `kosix`.
+
+# RustPython (port `rustpython`)
+
+RustPython to interpreter Pythona 3 napisany w Ruście. Jego źródła są w `userspace/RustPython`. Port buduje go na własnym celu `x86_64-unknown-kosix` toolchainem `kosix` (port `rust-kosix`), bez udawania Linuksa. W obrazie daje:
+
+| Plik | Co to jest |
+|---|---|
+| `/usr/bin/rustpython` | interpreter: statyczny ELF, ok. 26 MiB po `strip` |
+| `/usr/bin/python3`, `/usr/bin/python` | dowiązania do `rustpython` |
+| `/usr/lib/rustpython` | biblioteka standardowa Pythona (`Lib/` bez `test`, `idlelib`, `tkinter`, `turtledemo`), ok. 15 MiB |
+
+## Budowanie
+
+```sh
+just ports rustpython     # bash ports/build.sh rustpython
+```
+
+Przepis `ports/archiwe/rustpython/recipe.sh`:
+
+1. Jeśli trzeba, buduje toolchain `kosix`.
+2. Wykonuje `cargo +kosix build --release --target x86_64-unknown-kosix -Zbuild-std=std,panic_abort`. Funkcje: `malachite-bigint`, `threading`, `stdlib`, `stdio`, `importlib`, `host_env`, `doc`, `ucd_3_2_0`, bez `ssl` i `mimalloc`.
+3. `BUILDTIME_RUSTPYTHONPATH=/usr/lib/rustpython` wpisuje do programu ścieżkę biblioteki standardowej, więc interpreter nie potrzebuje zmiennej `RUSTPYTHONPATH`.
+4. Kopiuje binarkę (po `x86_64-kosix-strip`) i `Lib/` do `build/root`.
+
+Pierwsze budowanie trwa ok. 25 minut na 4 rdzeniach, kolejne kilka sekund (`build/rustpython-target`).
+
+## Zmiany dla KosixOS
+
+| Miejsce | Zmiana |
+|---|---|
+| `Cargo.toml` (`[patch.crates-io]`, `[patch."…pymath.git"]`) | crate'y przerobione przez port `rust-kosix` (`libc`, `rustix`, `getrandom` ×3, `cap-primitives`, `nix` ×2, `socket2`, `termios`, `libloading` ×2, `mac_address`, `errno`, `pymath`) |
+| `crates/vm/src/stdlib/sys.rs` | `sys.platform == "kosix"` |
+| `crates/host_env/src/posix.rs` | zamykanie deskryptorów przy `fork`+`exec` pętlą po numerach, bo KosixOS nie ma katalogu `/proc/self/fd` |
+| `crates/host_env/src/socket.rs` | `SOMAXCONN` z biblioteki C (jak na Linuksie), bez zapasowej definicji |
+
+Moduły Pythona, które sprawdzają `sys.platform == "linux"`, wybierają na KosixOS ogólną ścieżkę POSIX.
+
+## Test
+
+`python3 -c 'print(2**100)'` i skrypt z testami w QEMU (obraz `build/xore-test.img`). Wynik w terminalu KosixOS:
+
+```text
+1267650600228229401496703205376
+py 3.15.0.alpha kosix posix
+math 1.4142135623730951 328350
+json {"a": [1, 2.5, null], "ok": true}
+re ['1', '22', '333']
+os /root True True
+file zapis
+thread [42]
+random True time True
+subprocess 0 4 platform kosix
+```
+
+Sprawdzone: liczby całkowite dowolnej wielkości, `math`, `json`, `re`, `os.getcwd`/`listdir`/`getpid`, zapis i odczyt pliku, `threading`, `random` (przez `getrandom()`), `time` i `subprocess.run(["nproc"])` z przechwyceniem wyjścia.
+
+## Ograniczenia
+
+- Brak `ssl`/`hashlib` z OpenSSL: KosixOS nie ma jeszcze TLS.
+- Pierwsze `import` modułu kompiluje plik `.py`, więc start z dużą liczbą importów jest wolniejszy niż w CPythonie.
+- `ctypes` ładuje biblioteki przez `dlopen` z dynamicznego linkera musl. Interpreter jest statyczny, więc `ctypes.CDLL` nie działa.
 
 # Stan portów
 
@@ -355,11 +599,15 @@ Port `rust` umieszcza w obrazie oficjalne binarki rustc i cargo dla musl wraz z 
 | `tinycc` | działa | `cc` w systemie, kompiluje programy z `libkosix` |
 | `libkosix`, `sys` | działa | biblioteki C i C++ systemu, testy `test-*`, gra `krypta`, `sysgallery` |
 | `rust` | działa | rustc i cargo w systemie |
+| `rust-kosix` | działa | toolchain rustup `kosix`: std i crate'y z `target_os = "kosix"` |
+| `rustpython` | działa | Python 3 (`python3`) na własnym celu KosixOS |
+| `llvm` | działa | LLVM 23, clang, lld dla KosixOS; `clang` kompiluje i linkuje programy w samym systemie |
+| `xore` | działa | kompilator xore działający w KosixOS (`xore build`, `xore run`) |
 | `java` | działa | OpenJDK 27 zbudowany ze źródeł dla KosixOS: `java`, `javac`, `jshell` (`--execution local`), `jar`, `javap`; patrz [OpenJDK](#openjdk-port-java) |
-| `minecraft` | działa | `just minecraft`: SDL3 z backendem `kosix`, OpenAL, nakładka glibc |
+| `minecraft` | działa | `ports/archiwe/minecraft`: SDL3 z backendem `kosix`, OpenAL, nakładka glibc |
 | `ffmpeg`, `vlc-kosix` | w budowie | moduły VLC: obraz przez `kx_window`, dźwięk do `audio:pcm` |
-| `servo` | w budowie | `just browser`, budowany w środowisku Alpine; potrzebuje TLS, renderowania GL, pełnego libstdc++ |
-| `wine` | eksperymentalny | `ports/wine/build.sh`: Wine z pakietów Alpine i własny loader |
+| `servo` | w budowie | `ports/archiwe/servo/build.sh`, budowany w środowisku Alpine; potrzebuje TLS, renderowania GL, pełnego libstdc++ |
+| `wine` | eksperymentalny | `ports/archiwe/wine/build.sh`: Wine z pakietów Alpine i własny loader |
 
 # Ograniczenia, które trzeba znać
 
@@ -375,4 +623,4 @@ Lista zmienia się szybko: aktualny stan fundamentów systemu jest w `TODO.md`. 
 
 # Licencje portów
 
-Port zachowuje licencję oryginału. Łaty i nakładki w `ports/` są częścią KosixOS. Nie umieszczaj w repozytorium plików, których licencja nie pozwala na redystrybucję (np. plików gry Minecraft: `just minecraft-gra` pobiera je tylko do własnego obrazu).
+Port zachowuje licencję oryginału. Łaty i nakładki w `ports/` są częścią KosixOS. Nie umieszczaj w repozytorium plików, których licencja nie pozwala na redystrybucję (np. plików gry Minecraft: launcher `minecraft.jar pobierz` pobiera je tylko do własnego obrazu).

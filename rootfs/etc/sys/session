@@ -1,1 +1,3 @@
-/usr/bin/aurora
+# Programy uruchamiane w tle po zalogowaniu, przed powłoką (jeden na linię, z argumentami).
+# Listę aplikacji użytkownika ustawia się w autostart.json, zobacz: man autostart
+/usr/bin/autostart run

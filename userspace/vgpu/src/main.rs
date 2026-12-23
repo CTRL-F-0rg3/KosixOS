@@ -4,6 +4,7 @@
 extern crate alloc;
 
 use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 
 use rt::dev::{self, FbInfo, VT_GRAPHICS};
 use rt::gpu::*;
@@ -44,6 +45,18 @@ impl Display {
         let Some(back) = Shm::map(id, len) else { return false };
         let vt_mask = if vt_mask == 0 { 1 << VT_GRAPHICS } else { vt_mask as u32 };
         self.clients.insert(sender, Client { back, vt_mask });
+        true
+    }
+
+    /// Forgets a client and shows what the remaining ones have on the active console.
+    fn detach(&mut self, sender: u64) -> bool {
+        if self.clients.remove(&sender).is_none() {
+            return false;
+        }
+        let remaining: Vec<u64> = self.clients.keys().copied().collect();
+        for client in remaining {
+            self.present(client, 0, 0, self.width(), self.height());
+        }
         true
     }
 
@@ -110,6 +123,7 @@ impl Display {
         match msg.label {
             OP_MODE => msg.reply_to(OP_OK, &[self.info.width, self.info.height]),
             OP_ATTACH => msg.reply_to(if self.attach(msg.sender, r[0], r[1]) { OP_OK } else { OP_ERR }, &[]),
+            OP_DETACH => msg.reply_to(if self.detach(msg.sender) { OP_OK } else { OP_ERR }, &[]),
             OP_PRESENT => {
                 self.present(msg.sender, r[0] as usize, r[1] as usize, r[2] as usize, r[3] as usize);
                 msg.reply_to(OP_OK, &[])

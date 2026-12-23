@@ -1,0 +1,289 @@
+// cpu (AArch64): wywołania UEFI (AAPCS64), format tablic stron (granula 4 KiB, 4 poziomy,
+// 48 bitów, TTBR0 dla dolnej i TTBR1 dla górnej połowy) i przejście do jądra na EL1.
+
+extern fn xore_entry_register(index : usize) -> usize;
+
+public const NAME : str = "aarch64";
+public const ELF_MACHINE : u16 = 183;
+// limine_firmware_type: 2 = UEFI 64-bit
+public const UEFI_FIRMWARE : u64 = 2;
+
+// UEFI AArch64 przekazuje uchwyt obrazu w `x0`, a tablicę systemową w `x1`.
+public fn efi_image_handle() -> usize = xore_entry_register(0);
+public fn efi_system_table() -> usize = xore_entry_register(1);
+
+// Konwencja UEFI na AArch64 to zwykłe AAPCS64: argumenty w x0-x7, wynik w x0.
+public fn efi_call(function : usize, a : usize, b : usize, c : usize, d : usize, e : usize, f : usize) -> usize {
+    let mut result : usize = a;
+    fasm {
+        mov x0, {result}
+        mov x1, {b}
+        mov x2, {c}
+        mov x3, {d}
+        mov x4, {e}
+        mov x5, {f}
+        blr {function}
+        mov {result}, x0
+    }
+    result
+}
+
+// 64 bajty w `.bss` programu na wyniki wywołań firmware'u, zanim powstanie sterta.
+// Bajty 32-47 trzymają port szeregowy do śledzenia startu.
+public fn scratch() -> usize {
+    let mut address : usize = 0;
+    fasm {
+        .comm kboot_scratch, 64, 16
+        adrp {address}, kboot_scratch
+        add {address}, {address}, :lo12:kboot_scratch
+    }
+    address
+}
+
+fn read32(address : u64) -> u32 {
+    unsafe {
+        let p : *u32 = address as *u32;
+        p.read()
+    }
+}
+
+fn write32(address : u64, value : u32) -> unit {
+    unsafe {
+        let p : *u32 = address as *u32;
+        p.write(value);
+    }
+}
+
+fn read64(address : u64) -> u64 {
+    unsafe {
+        let p : *u64 = address as *u64;
+        p.read()
+    }
+}
+
+fn write64(address : u64, value : u64) -> unit {
+    unsafe {
+        let p : *u64 = address as *u64;
+        p.write(value);
+    }
+}
+
+public fn halt() -> unit {
+    fasm {
+        msr daifset, #15
+    }
+    while true {
+        fasm {
+            wfi
+        }
+    }
+}
+
+// Port szeregowy z tablicy ACPI SPCR. Typy 3 (PL011) i 0x0E/0x0F (SBSA) mają ten sam
+// rejestr danych i rejestr flag; innych nie obsługujemy.
+public fn set_debug_port(address : u64, interface_type : u64) -> unit {
+    let usable : bool = interface_type == 3 or interface_type == 0x0E or interface_type == 0x0F;
+    write64(scratch() as u64 + 32, if usable { address } else { 0 });
+}
+
+public fn debug_byte(byte : u8) -> unit {
+    let port : u64 = read64(scratch() as u64 + 32);
+    if port == 0 {
+        return;
+    }
+    let mut spins : u32 = 0;
+    while read32(port + 0x18) & 0x20 != 0 and spins < 100000 {
+        spins += 1;
+    }
+    write32(port, byte as u32);
+}
+
+// Kod jądra wczytany przez pamięć podręczną danych: zanim procesor go wykona, trzeba
+// zapisać linie do punktu ujednolicenia i unieważnić pamięć podręczną instrukcji.
+public fn sync_code(address : u64, size : u64) -> unit {
+    let mut ctr : u64 = 0;
+    fasm {
+        mrs {ctr}, ctr_el0
+    }
+    let line : u64 = 4 << ((ctr >> 16) & 15);
+    let mut at : u64 = address & ~(line - 1);
+    while at < address + size {
+        fasm {
+            dc cvau, {at}
+        }
+        at += line;
+    }
+    fasm {
+        dsb ish
+        ic ialluis
+        dsb ish
+        isb
+    }
+}
+
+public fn has_nx() -> bool = true;
+
+// ---------- tablice stron ----------
+
+public fn levels() -> u64 = 4;
+// HHDM protokołu Limine przy 48-bitowych adresach.
+public fn hhdm_base() -> u64 = 0xffff000000000000;
+// limine_paging_mode: 0 = 4 poziomy
+public fn limine_paging_mode() -> u64 = 0;
+
+public fn table_index(virtual_address : u64, level : u64) -> u64 = (virtual_address >> (12 + 9 * (level - 1))) & 511;
+
+// Bloki 2 MiB i 1 GiB są dozwolone przy granuli 4 KiB.
+public fn leaf_allowed(level : u64) -> bool = level <= 3;
+
+const VALID : u64 = 1;
+const TABLE_OR_PAGE : u64 = 2;
+const ACCESS_FLAG : u64 = 0x400;
+const INNER_SHAREABLE : u64 = 0x300;
+const READ_ONLY : u64 = 0x80;
+const PRIVILEGED_NO_EXECUTE : u64 = 1 << 53;
+const UNPRIVILEGED_NO_EXECUTE : u64 = 1 << 54;
+const ADDRESS_MASK : u64 = 0x0000fffffffff000;
+
+// MAIR_EL1: 0 — zwykła pamięć write-back, 1 — urządzenie nGnRnE, 2 — bez pamięci podręcznej
+// (ekran), 3 — write-back jak 0 (indeks, którego używa EDK2, więc zmiana MAIR w trakcie
+// nie psuje mapowań firmware'u).
+const MAIR : u64 = 0xFF0044FF;
+
+public fn table_entry(table : u64) -> u64 = table | VALID | TABLE_OR_PAGE;
+
+// `kind`: 0 zwykła pamięć, 1 urządzenie, 2 ekran (zobacz `paging`).
+public fn leaf_entry(physical : u64, level : u64, write : bool, execute : bool, nx : bool, kind : u64) -> u64 {
+    let mut entry : u64 = physical | VALID | ACCESS_FLAG | UNPRIVILEGED_NO_EXECUTE;
+    if level == 1 {
+        entry |= TABLE_OR_PAGE;
+    }
+    let index : u64 = match kind {
+        1 => 1,
+        2 => 2,
+        _ => 0,
+    };
+    entry |= index << 2;
+    if kind != 1 {
+        entry |= INNER_SHAREABLE;
+    }
+    if not write {
+        entry |= READ_ONLY;
+    }
+    if not execute or kind == 1 {
+        entry |= PRIVILEGED_NO_EXECUTE;
+    }
+    entry
+}
+
+public fn entry_present(entry : u64) -> bool = entry & VALID != 0;
+// Na ostatnim poziomie bity 0b11 to strona, nie tablica.
+public fn entry_is_table(entry : u64, level : u64) -> bool = level > 1 and entry & 3 == 3;
+public fn entry_address(entry : u64) -> u64 = entry & ADDRESS_MASK;
+
+public fn split_roots() -> bool = true;
+
+// ---------- przejście do jądra ----------
+
+fn translation_control() -> u64 {
+    let mut features : u64 = 0;
+    fasm {
+        mrs {features}, id_aa64mmfr0_el1
+    }
+    let mut physical_bits : u64 = features & 7;
+    if physical_bits > 5 {
+        physical_bits = 5;
+    }
+    // T0SZ = T1SZ = 16 (48 bitów), granule 4 KiB, tablice w pamięci write-back, inner shareable.
+    16 | (1 << 8) | (1 << 10) | (3 << 12) | (16 << 16) | (1 << 24) | (1 << 26) | (3 << 28) | (2 << 30) | (physical_bits << 32)
+}
+
+// `arch_page` to pusta strona: po skoku do HHDM staje się tablicą TTBR0, więc dolna połowa
+// (mapowanie 1:1 z bootloadera) znika, zanim jądro wystartuje.
+public fn enter(root : u64, root_high : u64, entry : u64, stack : u64, hhdm : u64, arch_page : u64) -> unit {
+    for i in 0..512 as u64 {
+        write64(arch_page + i * 8, 0);
+    }
+    let tcr : u64 = translation_control();
+    let mair : u64 = MAIR;
+    let empty : u64 = arch_page;
+    // SCTLR_EL1 = bity zarezerwowane (0x30d00800) + MMU, pamięć podręczna danych i instrukcji.
+    fasm {
+        msr daifset, #15
+        dsb ishst
+        mrs x9, CurrentEL
+        lsr x9, x9, #2
+        cmp x9, #2
+        b.ne 1f
+
+        msr mair_el1, {mair}
+        msr tcr_el1, {tcr}
+        msr ttbr0_el1, {root}
+        msr ttbr1_el1, {root_high}
+        mov x10, #0x1805
+        movk x10, #0x30d0, lsl #16
+        msr sctlr_el1, x10
+        mov x10, #(3 << 20)
+        msr cpacr_el1, x10
+        mov x10, #(1 << 31)
+        msr hcr_el2, x10
+        mrs x10, cnthctl_el2
+        orr x10, x10, #3
+        msr cnthctl_el2, x10
+        msr cntvoff_el2, xzr
+        mov x10, #0x33ff
+        msr cptr_el2, x10
+        msr sp_el1, {stack}
+        mov x10, #0x3c5
+        msr spsr_el2, x10
+        adr x10, 2f
+        msr elr_el2, x10
+        tlbi alle1
+        dsb ish
+        isb
+        eret
+
+    1:
+        msr ttbr1_el1, {root_high}
+        msr mair_el1, {mair}
+        isb
+        msr tcr_el1, {tcr}
+        isb
+        msr ttbr0_el1, {root}
+        isb
+        tlbi vmalle1
+        dsb ish
+        isb
+        mov x10, #(3 << 20)
+        msr cpacr_el1, x10
+        isb
+
+    2:
+        adr x10, 3f
+        add x10, x10, {hhdm}
+        br x10
+
+    3:
+        msr ttbr0_el1, {empty}
+        isb
+        tlbi vmalle1
+        dsb ish
+        isb
+        mov sp, {stack}
+        mov x30, xzr
+        mov x29, xzr
+        mov x0, xzr
+        mov x1, xzr
+        mov x2, xzr
+        mov x3, xzr
+        br {entry}
+    }
+}
+
+// ---------- procesory pomocnicze ----------
+
+// Na tym procesorze kboot nie uruchamia jeszcze pozostałych rdzeni (jądro dostaje jeden).
+public const SMP : bool = false;
+public fn bsp_id() -> u32 = 0;
+public fn prepare_processors(trampoline : u64, root : u64, gdt_page : u64, hhdm : u64) -> unit {}
+public fn start_processor(trampoline : u64, apic_id : u32, stack_top : u64, info : u64) -> bool = false;

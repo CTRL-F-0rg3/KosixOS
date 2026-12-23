@@ -1,0 +1,12 @@
+GATE — sprawdzanie warstwy GPU (workshop-gate)
+
+  gate info          backend, rozmiar ekranu, akceleracja
+  gate test [ms]     obraz testowy (domyślnie 3000 ms) i pomiar
+  gate-test          testy biblioteki, bez ekranu
+
+USTAWIENIA
+  ~/.config/kosix/gate.json ma pierwszeństwo przed /etc/sys/gate.json.
+  backends: lista w kolejności prób (vgpu, memory)
+  console:  numer konsoli albo "active"
+
+Dla programistów: docs/manual/workshop-gate.md w repozytorium.

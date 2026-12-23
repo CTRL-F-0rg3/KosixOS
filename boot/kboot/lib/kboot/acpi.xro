@@ -1,0 +1,88 @@
+// Tablice ACPI, których potrzebuje sam bootloader: port szeregowy z SPCR (do śledzenia startu).
+
+use import kboot::mem;
+
+public struct SerialPort {
+    public address        : u64,
+    // Typ z SPCR: 3 PL011, 0x0E/0x0F SBSA, 0/1 16550...
+    public interface_type : u64,
+}
+
+// Tablica o podpisie `signature` z XSDT (albo RSDT dla ACPI 1.0); 0, gdy jej nie ma.
+public fn find_table(rsdp : u64, signature : str) -> u64 {
+    if rsdp == 0 {
+        return 0;
+    }
+    let base : usize = rsdp as usize;
+    let extended : bool = mem::read8(base + 15) >= 2 and mem::read64_at(base + 24) != 0;
+    let root : usize = if extended { mem::read64_at(base + 24) as usize } else { mem::read32_at(base + 16) as usize };
+    let entry_size : usize = if extended { 8 } else { 4 };
+    let length : usize = mem::read32_at(root + 4) as usize;
+    if length < 36 {
+        return 0;
+    }
+    for i in 0..(length - 36) / entry_size {
+        let at : usize = root + 36 + i * entry_size;
+        let table : u64 = if extended { mem::read64_at(at) } else { mem::read32_at(at) as u64 };
+        if table != 0 and has_signature(table as usize, signature) {
+            return table;
+        }
+    }
+    0
+}
+
+fn has_signature(table : usize, signature : str) -> bool {
+    for i in 0..4 as usize {
+        if mem::read8(table + i) != signature[i] {
+            return false;
+        }
+    }
+    true
+}
+
+public struct Processor {
+    // Numer procesora z ACPI (`processor_id` w protokole Limine).
+    public id      : u32,
+    public apic_id : u32,
+}
+
+// Włączone procesory z tablicy MADT („APIC”): wpisy Local APIC (typ 0) i x2APIC (typ 9).
+public fn processors(rsdp : u64) -> [Processor] {
+    let mut found : [Processor] = [];
+    let madt : u64 = find_table(rsdp, "APIC");
+    if madt == 0 {
+        return found;
+    }
+    let base : usize = madt as usize;
+    let length : usize = mem::read32_at(base + 4) as usize;
+    let mut at : usize = base + 44;
+    while at + 2 <= base + length {
+        let kind : u8 = mem::read8(at);
+        let size : usize = mem::read8(at + 1) as usize;
+        if size < 2 {
+            break;
+        }
+        if kind == 0 and mem::read32_at(at + 4) & 1 != 0 {
+            found.push(Processor { id: mem::read8(at + 2) as u32, apic_id: mem::read8(at + 3) as u32 });
+        }
+        if kind == 9 and mem::read32_at(at + 8) & 1 != 0 {
+            found.push(Processor { id: mem::read32_at(at + 12), apic_id: mem::read32_at(at + 4) });
+        }
+        at += size;
+    }
+    found
+}
+
+// Port konsoli z SPCR, jeśli leży w pamięci (nie w przestrzeni portów I/O x86).
+public fn serial_port(rsdp : u64) -> SerialPort? {
+    let spcr : u64 = find_table(rsdp, "SPCR");
+    if spcr == 0 {
+        return none;
+    }
+    let at : usize = spcr as usize;
+    // Generic Address Structure od bajtu 40: przestrzeń adresowa (0 = pamięć), adres od 44.
+    if mem::read8(at + 40) != 0 {
+        return none;
+    }
+    some(SerialPort { address: mem::read64_at(at + 44), interface_type: mem::read8(at + 36) as u64 })
+}

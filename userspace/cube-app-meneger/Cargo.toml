@@ -1,8 +1,0 @@
-[package]
-name = "cube-app-meneger"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-rt = {path = "userspace/rt/"}
-

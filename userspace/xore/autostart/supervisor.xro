@@ -1,0 +1,108 @@
+// Pilnuje uruchomionych aplikacji: opóźnienia, ponowne uruchomienia, limity.
+
+use crate::app::{App, Restart};
+use crate::process;
+use crate::process::Ended;
+use crate::settings::Settings;
+
+const TICK_MS : i64 = 100;
+const NOT_RUNNING : i32 = 0;
+
+enum Phase {
+    Waiting,
+    Running,
+    Finished,
+}
+
+struct Task {
+    app      : App,
+    phase    : Phase,
+    pid      : i32,
+    delay    : i64,
+    restarts : i64,
+}
+
+public fn run(settings : Settings) -> unit {
+    let mut tasks : [Task] = [];
+    for app in settings.apps {
+        if app.enabled {
+            tasks.push(Task { app: app.clone(), phase: Phase::Waiting, pid: NOT_RUNNING, delay: app.delay_ms, restarts: 0 });
+        }
+    }
+    while true {
+        start_due(tasks, settings.log_dir);
+        let waiting : usize = count(tasks, Phase::Waiting);
+        let running : usize = count(tasks, Phase::Running);
+        if waiting == 0 and running == 0 {
+            return;
+        }
+        match process::wait(waiting == 0) {
+            some(ended) => finish(tasks, ended),
+            none => pause(tasks),
+        }
+    }
+}
+
+fn start_due(mut tasks : [Task], log_dir : str) -> unit {
+    for index in 0..tasks.len() {
+        if tasks[index].phase != Phase::Waiting or tasks[index].delay > 0 {
+            continue;
+        }
+        let pid : i32 = process::start(tasks[index].app, log_dir);
+        if pid < 0 {
+            report(tasks[index].app.name, "nie można utworzyć procesu");
+            tasks[index].phase = Phase::Finished;
+            continue;
+        }
+        tasks[index].pid = pid;
+        tasks[index].phase = Phase::Running;
+    }
+}
+
+fn finish(mut tasks : [Task], ended : Ended) -> unit {
+    for index in 0..tasks.len() {
+        if tasks[index].phase != Phase::Running or tasks[index].pid != ended.pid {
+            continue;
+        }
+        tasks[index].pid = NOT_RUNNING;
+        if not wants_restart(tasks[index].app.restart, ended.code) {
+            tasks[index].phase = Phase::Finished;
+        } elif tasks[index].restarts >= tasks[index].app.max_restarts {
+            report(tasks[index].app.name, f"zakończony {tasks[index].restarts + 1} razy, ostatni kod {ended.code}; już nie uruchamiam");
+            tasks[index].phase = Phase::Finished;
+        } else {
+            tasks[index].restarts += 1;
+            tasks[index].delay = tasks[index].app.restart_delay_ms;
+            tasks[index].phase = Phase::Waiting;
+        }
+    }
+}
+
+fn wants_restart(rule : Restart, code : i32) -> bool = match rule {
+    Restart::Never => false,
+    Restart::OnFailure => code != 0,
+    Restart::Always => true,
+};
+
+fn pause(mut tasks : [Task]) -> unit {
+    process::sleep_ms(TICK_MS);
+    for index in 0..tasks.len() {
+        if tasks[index].phase == Phase::Waiting {
+            tasks[index].delay -= TICK_MS;
+        }
+    }
+}
+
+fn count(tasks : [Task], phase : Phase) -> usize {
+    let mut total : usize = 0;
+    for task in tasks {
+        if task.phase == phase {
+            total += 1;
+        }
+    }
+    total
+}
+
+fn report(name : str, message : str) -> unit {
+    std::rt::write_error(f"autostart: {name}: {message}\n");
+}

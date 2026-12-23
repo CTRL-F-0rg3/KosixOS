@@ -1,0 +1,94 @@
+// Tablice stron dla jądra, wspólne dla wszystkich procesorów: przejście po poziomach jest
+// takie samo, a format wpisów i liczbę poziomów daje biblioteka `cpu`.
+
+use import cpu;
+use import kboot::mem;
+
+public struct Space {
+    public root      : u64,
+    // Tablica górnej połowy (AArch64: TTBR1); gdzie indziej ta sama co `root`.
+    public root_high : u64,
+    pool_next        : u64,
+    pool_end         : u64,
+    public nx        : bool,
+}
+
+const PAGE : u64 = 4096;
+
+// Rodzaj pamięci pod mapowaniem (ważny na AArch64, gdzie atrybuty są w tablicach stron).
+public const NORMAL : u64 = 0;
+public const DEVICE : u64 = 1;
+public const FRAMEBUFFER : u64 = 2;
+
+// Tablice biorą strony z puli `[pool, pool + size)` (pamięć od bootloadera dla jądra).
+public fn new_space(pool : u64, size : u64, nx : bool) -> Space {
+    let mut space : Space = Space { root: 0, root_high: 0, pool_next: pool, pool_end: pool + size, nx };
+    let root : u64 = new_table(space);
+    space.root = root;
+    let high : u64 = if cpu::split_roots() { new_table(space) } else { root };
+    space.root_high = high;
+    space
+}
+
+fn new_table(mut space : Space) -> u64 {
+    if space.pool_next + PAGE > space.pool_end {
+        return 0;
+    }
+    let table : u64 = space.pool_next;
+    space.pool_next += PAGE;
+    mem::zero(table as usize, PAGE as usize);
+    table
+}
+
+public fn used(space : Space, pool : u64) -> u64 = space.pool_next - pool;
+
+fn page_size(level : u64) -> u64 = PAGE << (9 * (level - 1));
+
+fn is_high(virtual_address : u64) -> bool = virtual_address >> 63 == 1;
+
+// Jedna strona (albo duża strona) na poziomie `leaf_level`.
+fn map_one(mut space : Space, virtual_address : u64, physical : u64, leaf_level : u64, write : bool, execute : bool, kind : u64) -> bool {
+    let mut table : u64 = if is_high(virtual_address) { space.root_high } else { space.root };
+    let mut level : u64 = cpu::levels();
+    while level > leaf_level {
+        let slot : u64 = table + cpu::table_index(virtual_address, level) * 8;
+        let entry : u64 = mem::read64(slot as usize);
+        if cpu::entry_is_table(entry, level) {
+            table = cpu::entry_address(entry);
+        } else {
+            let next : u64 = new_table(space);
+            if next == 0 {
+                return false;
+            }
+            mem::write64(slot as usize, cpu::table_entry(next));
+            table = next;
+        }
+        level -= 1;
+    }
+    let slot : u64 = table + cpu::table_index(virtual_address, leaf_level) * 8;
+    mem::write64(slot as usize, cpu::leaf_entry(physical, leaf_level, write, execute, space.nx, kind));
+    true
+}
+
+// Mapuje `[virtual, virtual + size)` na `[physical, ...)`, największymi stronami, jakie pasują.
+public fn map(mut space : Space, virtual_address : u64, physical : u64, size : u64, write : bool, execute : bool, kind : u64) -> bool {
+    let mut offset : u64 = 0;
+    let total : u64 = mem::align_up(size, PAGE);
+    while offset < total {
+        let v : u64 = virtual_address + offset;
+        let p : u64 = physical + offset;
+        let mut level : u64 = cpu::levels() - 1;
+        while level > 1 {
+            let big : u64 = page_size(level);
+            if cpu::leaf_allowed(level) and v % big == 0 and p % big == 0 and total - offset >= big {
+                break;
+            }
+            level -= 1;
+        }
+        if not map_one(space, v, p, level, write, execute, kind) {
+            return false;
+        }
+        offset += page_size(level);
+    }
+    true
+}

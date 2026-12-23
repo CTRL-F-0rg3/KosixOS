@@ -1,0 +1,177 @@
+// Ekran wyboru systemu, postęp wczytywania i błędy — w stylu pulpitu KosixOS.
+
+use import platform;
+use import cpu;
+use import kboot::config::Config;
+use import kboot::draw;
+use import kboot::draw::Canvas;
+
+const BACKGROUND_TOP : u32 = 0x0d1021;
+const BACKGROUND_BOTTOM : u32 = 0x1d1540;
+const PANEL : u32 = 0xffffff;
+const ACCENT : u32 = 0x7c5cff;
+const TEXT : u32 = 0xe6e6f5;
+const DIM : u32 = 0x9fa2c4;
+const ERROR : u32 = 0xff6b7d;
+
+const ROW : u64 = 58;
+
+fn centered(c : Canvas, face : u64, y : u64, value : str, color : u32) -> unit {
+    let width : u64 = draw::text_width(face, value);
+    let x : u64 = if width < c.width { (c.width - width) / 2 } else { 0 };
+    draw::text(c, face, x, y, value, color);
+}
+
+fn backdrop(c : Canvas, title : str) -> unit {
+    draw::gradient(c, BACKGROUND_TOP, BACKGROUND_BOTTOM);
+    centered(c, draw::TITLE, c.height * 16 / 100, title, 0xffffff);
+    let footer : u64 = c.height - draw::line_height(draw::SMALL) - 14;
+    let mut x : u64 = c.width - 20;
+    let label : str = "kboot 0.1";
+    let parts : [str; 5] = [label, "  ·  ", platform::NAME, "  ·  ", cpu::NAME];
+    let mut width : u64 = 0;
+    for part in parts {
+        width += draw::text_width(draw::SMALL, part);
+    }
+    x -= width;
+    for part in parts {
+        x += draw::text(c, draw::SMALL, x, footer, part, DIM);
+    }
+}
+
+fn panel_width(c : Canvas) -> u64 = if c.width > 760 { 640 } else { c.width - 80 };
+
+fn draw_menu(c : Canvas, config : Config, selected : usize, seconds : u64?) -> unit {
+    let title : str = if config.branding.len() > 0 { config.branding } else { "KosixOS" };
+    backdrop(c, title);
+    let top : u64 = c.height * 16 / 100 + draw::line_height(draw::TITLE) + 6;
+    centered(c, draw::SMALL, top, "Wybierz system do uruchomienia", DIM);
+
+    let width : u64 = panel_width(c);
+    let x : u64 = (c.width - width) / 2;
+    let y : u64 = top + 40;
+    let height : u64 = config.entries.len() as u64 * ROW + 20;
+    draw::rounded(c, x, y, width, height, 18, PANEL, 22);
+    for i in 0..config.entries.len() {
+        let row_y : u64 = y + 10 + i as u64 * ROW;
+        let active : bool = i == selected;
+        if active {
+            draw::rounded(c, x + 10, row_y, width - 20, ROW - 6, 12, ACCENT, 235);
+        }
+        draw::rounded(c, x + 24, row_y + 13, 26, 26, 13, 0xffffff, if active { 60 } else { 28 });
+        let number_width : u64 = draw::text_width(draw::SMALL, "0");
+        draw::number(c, draw::SMALL, x + 37 - number_width / 2, row_y + 16, (i + 1) as u64, 0xffffff);
+        let name : str = config.entries[i].name;
+        let comment : str = config.entries[i].comment;
+        let has_comment : bool = comment.len() > 0;
+        let name_y : u64 = if has_comment { row_y + 6 } else { row_y + 14 };
+        draw::text(c, draw::BODY, x + 64, name_y, name, if active { 0xffffff } else { TEXT });
+        if has_comment {
+            draw::text(c, draw::SMALL, x + 64, row_y + 28, comment, if active { 0xece8ff } else { DIM });
+        }
+    }
+
+    let hint_y : u64 = y + height + 26;
+    match seconds {
+        some(left) => {
+            let label : str = "Automatyczne uruchomienie za ";
+            let total : u64 = draw::text_width(draw::SMALL, label) + draw::text_width(draw::SMALL, "0 s");
+            let mut pen : u64 = (c.width - total) / 2;
+            pen += draw::text(c, draw::SMALL, pen, hint_y, label, TEXT);
+            pen += draw::number(c, draw::SMALL, pen, hint_y, left, 0xffffff);
+            draw::text(c, draw::SMALL, pen, hint_y, " s", TEXT);
+        }
+        none => {}
+    }
+    centered(c, draw::SMALL, hint_y + 26, "↑ ↓  wybór      Enter  uruchom      1–9  szybki wybór", DIM);
+    draw::present(c);
+}
+
+// Numer wybranej pozycji (od 0).
+public fn choose(c : Canvas, config : Config) -> usize {
+    let mut selected : usize = config.default_entry - 1;
+    let mut seconds : u64? = config.timeout;
+    let count : usize = config.entries.len();
+    if count == 0 {
+        return 0;
+    }
+    match seconds {
+        some(left) => {
+            if left == 0 {
+                return selected;
+            }
+        }
+        none => {}
+    }
+    draw_menu(c, config, selected, seconds);
+    let second : u64 = platform::timer(1000);
+    let choice : usize = wait_for_choice(c, config, selected, seconds, second);
+    platform::timer_stop(second);
+    choice
+}
+
+fn wait_for_choice(c : Canvas, config : Config, mut selected : usize, mut seconds : u64?, second : u64) -> usize {
+    let count : usize = config.entries.len();
+    // Bez zegara od firmware'u sekunda to 100 obrotów pętli po 10 ms.
+    let mut turns : u64 = 0;
+    while true {
+        let key : u64 = platform::read_key();
+        if key == platform::KEY_NONE {
+            turns += 1;
+            let tick : bool = if second == 0 { turns % 100 == 0 } else { platform::timer_fired(second) };
+            match seconds {
+                some(left) => {
+                    if tick {
+                        if left <= 1 {
+                            return selected;
+                        }
+                        seconds = some(left - 1);
+                        draw_menu(c, config, selected, seconds);
+                    }
+                }
+                none => {}
+            }
+            platform::sleep_ms(10);
+            continue;
+        }
+        seconds = none;
+        if key == platform::KEY_UP {
+            selected = if selected == 0 { count - 1 } else { selected - 1 };
+        } elif key == platform::KEY_DOWN {
+            selected = if selected + 1 >= count { 0 } else { selected + 1 };
+        } elif key == platform::KEY_ENTER {
+            return selected;
+        } elif key > platform::KEY_CHARACTER + '0' as u64 and key <= platform::KEY_CHARACTER + '9' as u64 {
+            let number : usize = (key - platform::KEY_CHARACTER - '0' as u64) as usize;
+            if number <= count {
+                return number - 1;
+            }
+        }
+        draw_menu(c, config, selected, seconds);
+    }
+    selected
+}
+
+// Pasek postępu przy wczytywaniu jądra i modułów.
+public fn progress(c : Canvas, title : str, label : str, done : u64, total : u64) -> unit {
+    backdrop(c, title);
+    let width : u64 = panel_width(c);
+    let x : u64 = (c.width - width) / 2;
+    let y : u64 = c.height / 2;
+    centered(c, draw::BODY, y - 44, label, TEXT);
+    draw::rounded(c, x, y, width, 10, 5, PANEL, 40);
+    let filled : u64 = if total == 0 { width } else { width * done / total };
+    if filled >= 10 {
+        draw::rounded(c, x, y, filled, 10, 5, ACCENT, 255);
+    }
+    draw::present(c);
+}
+
+public fn failure(c : Canvas, message : str, detail : str) -> unit {
+    backdrop(c, "Nie można uruchomić systemu");
+    let y : u64 = c.height / 2 - 30;
+    centered(c, draw::BODY, y, message, ERROR);
+    centered(c, draw::SMALL, y + 34, detail, TEXT);
+    centered(c, draw::SMALL, y + 80, "Naciśnij dowolny klawisz, aby wrócić do menu", DIM);
+    draw::present(c);
+}

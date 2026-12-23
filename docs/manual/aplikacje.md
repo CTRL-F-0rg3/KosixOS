@@ -6,6 +6,8 @@ kicker: Podręcznik 1 · Aplikacje
 
 # Wprowadzenie
 
+> **Uwaga:** loom, Aurora, stare Vise w Rust, `sys-*`, egui, `libkosix`, `libsys` i aplikacje okienkowe są od wersji 0.4.2 w archiwum (`userspace/archiwe`). Nie ma ich w obrazie systemu, a rozdziały o nich opisują kod archiwalny. Nowy interfejs powstaje w xore: [workshop-gate](workshop-gate.md), Vise, Titanus DE i Diamond.
+
 KosixOS to system z mikrojądrem: jądro daje procesy, pamięć, IPC i kilka szybkich sterowników, a resztę (system plików, sieć, okna, dźwięk) obsługują demony w przestrzeni użytkownika. Aplikacja rozmawia z nimi na dwa sposoby:
 
 - przez **schematy**, czyli ścieżki w stylu `sys:/hostname` albo `audio:volume`, otwierane jak zwykłe pliki,
@@ -21,22 +23,25 @@ Biblioteki systemu ukrywają oba mechanizmy. Ten podręcznik pokazuje, z któryc
 | Rust **no_std** | `rt`, `sys-app`, `sys-widgets`, `vise`, `wire` | Aplikacje systemowe uruchamiane bardzo wcześnie, małe narzędzia, kod współdzielony z demonami. |
 | **C** | musl + `libkosix` (`kosix/ui.h`, `kosix/draw.h`) | Proste programy okienkowe, gry, porty istniejącego kodu C. Kompiluje się też w samym systemie (`cc`). |
 | **C++** | `libsys` (`sys/ui.hpp`) lub `kosix/ui.hpp` | Programy z antyaliasingiem, motywem i widżetami systemu. |
+| **xore** | `core`, `std`, `kosix` (submoduł `Xore-L`) | Małe narzędzia systemowe bez biblioteki C (same wywołania systemowe) i programy z `std`. Patrz [Programy w xore](#programy-w-xore). |
 | Inne | Java (OpenJDK 27 zbudowany ze źródeł dla KosixOS), Lua, programy przez SDL3 | Patrz [Podręcznik portowania](porty.md). |
 
-> **Wskazówka:** nowe programy w Rust pisz na **std** (workspace `userspace/std`, target `x86_64-unknown-kosix`). `no_std` zostaw dla demonów, sterowników i modułów rozruchowych.
+> **Wskazówka:** nowe programy w Rust pisz na **std** (workspace `userspace/std`, własny target `x86_64-unknown-kosix` z `target_os = "kosix"`). `no_std` zostaw dla demonów, sterowników i modułów rozruchowych.
 
 ## Gdzie co leży
 
 | Ścieżka w repozytorium | Zawartość |
 |---|---|
 | `userspace/rt` | runtime Rust: wywołania systemowe, pliki, procesy, IPC, schematy |
-| `userspace/wire`, `userspace/loom` | protokół okien i kompozytor |
-| `userspace/vise` | grafika 2D i makro `vise!` |
-| `userspace/sys/*` | biblioteki pulpitu: motyw, widżety, szkielet aplikacji, tapety, powłoka |
-| `userspace/apps/*` | aplikacje systemu (no_std): Ustawienia, Pliki, Muzyka, Obrazy… |
-| `userspace/std/*` | workspace z Rust std: `egui`, `eframe`, `hello`, `egui-demo` |
-| `userspace/c/libkosix` | biblioteka C `libkosix` |
-| `userspace/sys/cpp` | biblioteka C++ `libsys` |
+| `userspace/archiwe/wire`, `userspace/archiwe/loom` | protokół okien i kompozytor |
+| `userspace/archiwe/vise` | grafika 2D i makro `vise!` |
+| `userspace/archiwe/sys/*` | biblioteki pulpitu: motyw, widżety, szkielet aplikacji, tapety, powłoka |
+| `userspace/archiwe/apps/*` | aplikacje systemu (no_std): Ustawienia, Pliki, Muzyka, Obrazy… |
+| `userspace/std/*` | workspace z Rust std: `egui`, `eframe`, `hello`, `egui-demo`, `cube-app-meneger` |
+| `userspace/xore/*` | programy w xore (`nproc`, `seq`, `test-xore`) i biblioteka `kosix` (`userspace/xore/lib/kosix`) |
+| `Xore-L/` | submoduł git: kompilator `xore` i biblioteki `core`/`std` |
+| `userspace/archiwe/c/libkosix` | biblioteka C `libkosix` |
+| `userspace/archiwe/sys/cpp` | biblioteka C++ `libsys` |
 | `rootfs/` | pliki kopiowane do obrazu (konfiguracja, `.app`, strony man) |
 
 W gotowym systemie źródła bibliotek Rust są w `/usr/src/kosix`, nagłówki C w `/usr/include/kosix` i `/usr/include/sys`, a biblioteki statyczne w `/usr/lib`.
@@ -49,7 +54,8 @@ Wszystko buduje `just` z katalogu głównego repozytorium:
 
 ```sh
 just user        # demony, sterowniki i aplikacje no_std (userspace/)
-just std         # workspace std (userspace/std), wymaga toolchainu z portów
+just std         # workspace std (userspace/std), wymaga toolchainu z portów i toolchainu Rust „kosix”
+just xore        # programy w xore (userspace/xore) i biblioteki xore do /usr/lib/xore
 just img         # obraz dysku build/kosixos.img
 just run         # obraz + QEMU
 just iso         # obraz live na pendrive: build/kosixos-live.iso
@@ -62,7 +68,7 @@ Pierwsze `just std` buduje musl i cross-toolchain (`just ports-toolchain`), wię
 
 ## Budowanie w samym KosixOS
 
-System zawiera kompilator C `cc` (tcc), `rustc` i `cargo` (port oficjalnych binarek musl). Program okienkowy w C skompilujesz bez komputera-hosta:
+System zawiera kompilatory C `cc` (tcc) i `clang`/`clang++` (port `llvm`), kompilator `xore` (port `xore`), `rustc` i `cargo` (port oficjalnych binarek musl) oraz `python3` (RustPython). Program okienkowy w C skompilujesz bez komputera-hosta:
 
 ```sh
 cc witaj.c -lkosix -o witaj
@@ -79,7 +85,9 @@ Projekt Rust z `eframe` buduje się zwykłym `cargo build --release`; pierwsze b
 
 ## Rust std
 
-Workspace `userspace/std` ma własny target `x86_64-unknown-kosix.json` (Rust std na musl). Biblioteka standardowa działa jak na Linuksie: `std::fs`, `std::process`, `std::env`, `std::time`, `std::net`, wątki.
+Programy z workspace'u `userspace/std` budują się na własnym targecie KosixOS, `x86_64-unknown-kosix`. Kompilator widzi `target_os = "kosix"`, `target_family = "unix"` i `target_env = "musl"` (to biblioteka C systemu). To nie jest Linux: `std` dla KosixOS korzysta wyłącznie z funkcji biblioteki C (POSIX), nigdy z numerów wywołań systemowych Linuksa. Działają `std::fs`, `std::process`, `std::env`, `std::time`, `std::net` i wątki.
+
+Toolchain dostarcza port `rust-kosix` (rozdział „Rust” w [Podręczniku portowania](porty.md#rust)): rustup ma po nim toolchain `kosix`, a `userspace/std/rust-toolchain.toml` wybiera go sam. `just std` buduje go przy pierwszym uruchomieniu i po każdej zmianie portu.
 
 ```rust
 use std::fs;
@@ -95,6 +103,8 @@ fn main() -> std::io::Result<()> {
     Ok(())
 }
 ```
+
+Crate'y z crates.io, które działają na Linuksie, kompilują się bez zmian, jeśli nie sprawdzają `target_os = "linux"`. Crate, który wybiera kod według systemu, trzeba nauczyć `target_os = "kosix"` (zwykle tak samo jak innego systemu unix bez specjalnych wywołań). `libc` jest już przygotowane: workspace podmienia je w `[patch.crates-io]` na wersję z `build/rust-kosix/crates/libc`.
 
 Aby dodać program do obrazu:
 
@@ -151,7 +161,7 @@ license = "MIT"
 rt = { path = "../../rt" }
 ```
 
-Katalog dodaj do `members` (i zwykle `default-members`) w `userspace/Cargo.toml`. Aplikacje z `userspace/apps/*` `just user` kopiuje do `/usr/bin` automatycznie, pod nazwą z pola `name`.
+Katalog dodaj do `members` (i zwykle `default-members`) w `userspace/Cargo.toml`. Aplikacje z `userspace/archiwe/apps/*` `just user` kopiuje do `/usr/bin` automatycznie, pod nazwą z pola `name`.
 
 ## C
 
@@ -287,7 +297,7 @@ Katalog to bloki z dwiema liniami: tekst polski i tłumaczenie, rozdzielone pust
 
 # Aplikacje okienkowe w Rust (sys-app)
 
-`sys-app` to szkielet aplikacji systemu: otwiera okno, wczytuje czcionki i motyw, obsługuje wejście, dekoracje i przezroczystość, a ty dostarczasz tylko `draw`. Używają go Ustawienia, Pliki, Muzyka i Obrazy. API: [sys_app](api:system/sys_app/index.html).
+`sys-app` to szkielet aplikacji systemu: otwiera okno, wczytuje czcionki i motyw, obsługuje wejście, dekoracje i przezroczystość, a ty dostarczasz tylko `draw`. Używają go Ustawienia, Pliki, Muzyka i Obrazy. API: sys_app.
 
 ## Minimalna aplikacja
 
@@ -398,7 +408,7 @@ pinned = false
 
 # Grafika: vise
 
-`vise` to biblioteka rysowania używana przez kompozytor, pulpit i aplikacje: płótno ARGB z zaokrąglonymi prostokątami, gradientami, szkłem (rozmycie tła), cieniami, tekstem, ścieżkami wektorowymi, SVG i obrazami. Działa bez FPU w jądrze i bez systemu okien. API: [vise](api:system/vise/index.html).
+`vise` to biblioteka rysowania używana przez kompozytor, pulpit i aplikacje: płótno ARGB z zaokrąglonymi prostokątami, gradientami, szkłem (rozmycie tła), cieniami, tekstem, ścieżkami wektorowymi, SVG i obrazami. Działa bez FPU w jądrze i bez systemu okien. API: vise.
 
 ## Płótno
 
@@ -437,7 +447,7 @@ Węzły: `shadow`, `rect`, `glass`, `circle`, `line`, `text`, `image`, `mask`, a
 
 # egui i eframe (Rust std)
 
-`egui` na KosixOS to przebudowa egui 0.29 na `vise`, z motywem systemu. Kod pisany pod egui w większości kompiluje się bez zmian. API: [egui](api:std/egui/index.html), [eframe](api:std/eframe/index.html).
+`egui` na KosixOS to przebudowa egui 0.29 na `vise`, z motywem systemu. Kod pisany pod egui w większości kompiluje się bez zmian. API: egui, eframe.
 
 ```toml
 [dependencies]
@@ -533,7 +543,7 @@ Ikona okna w doku: `kx_window_set_icon(&w, "/ścieżka/ikona.png")` (ścieżka d
 
 ## C++ (libsys)
 
-`libsys` (`userspace/sys/cpp`, przestrzeń nazw `sys`) to odpowiednik bibliotek pulpitu w C++: płótno z antyaliasingiem, własny rasteryzer TrueType, ikony systemowe, motyw i widżety. Przykładem jest `sysgallery`.
+`libsys` (`userspace/archiwe/sys/cpp`, przestrzeń nazw `sys`) to odpowiednik bibliotek pulpitu w C++: płótno z antyaliasingiem, własny rasteryzer TrueType, ikony systemowe, motyw i widżety. Przykładem jest `sysgallery`.
 
 ```sh
 x86_64-kosix-g++ prog.cpp -lsys -lkosix -lm -o prog
@@ -544,6 +554,90 @@ Programy C++ kompiluje się z `-std=c++20 -fno-exceptions -fno-rtti -fno-threads
 ## SDL3 i OpenGL
 
 Programy z SDL3 mogą użyć `/usr/lib/minecraft/libSDL3.so` z backendem wideo `kosix` (OpenGL przez EGL, `SDL_SetWindowIcon` działa). Tak działa port Minecrafta.
+
+# Programy w xore
+
+[xore](https://github.com/CTRL-F-0rg3/Xore-L) to kompilowany język (LLVM) z własnością jak w Rust, ręcznym zarządzaniem pamięcią, wstawkami asemblera `fasm { }` i makrami. Kompilator jest napisany w samym xore i leży w submodule `Xore-L` (pełny opis języka: `Xore-L/docs/xore-manual.pdf`). KosixOS używa go na dwa sposoby:
+
+| Rodzaj programu | Plik wynikowy | Biblioteki | Do czego |
+|---|---|---|---|
+| bez biblioteki C | `.elf` (`emit = ["elf"]`) | `core` + `kosix` | części systemu: małe, statyczne programy, które rozmawiają z jądrem wyłącznie wywołaniami systemowymi |
+| z biblioteką C | program (`emit = ["exe"]`) | `core` + `std` (przez musl) | zwykłe programy: listy, napisy `f"..."`, pliki, argumenty, zmienne środowiska |
+
+W xore (razem z FASM) jest napisany także bootloader KosixOS [kboot](bootloader.md).
+
+## Platforma `x86_64-unknown-kosix`
+
+Kompilator xore zna KosixOS jako osobną platformę. Wystarczy `--target x86_64-unknown-kosix` (albo `target = "x86_64-unknown-kosix"` w `xore.toml`):
+
+- **Program bez biblioteki C** dostaje własny `_start` dla KosixOS. Ten `_start` zapamiętuje stos startowy, na którym jądro kładzie `argc`, `argv` i `envp`. Potem woła `main`, a jego wynik przekazuje do wywołania systemowego `exit` (numer 0). Do tego kompilator dokłada dwie funkcje pomocnicze: `xore_kosix_stack()` zwraca stos startowy, a `xore_kosix_address(text)` adres bajtów napisu (xore nie ma operatora adresu). Linkuje `ld.lld`.
+- **Program z biblioteką C** linkuje kompilator C KosixOS. Na komputerze jest to `x86_64-kosix-gcc` z `build/toolchain/bin` (musi być w `PATH`), w samym systemie `clang`. Zwykłe `cc` w KosixOS to tcc i go nie używamy, bo nie zna wszystkich relokacji LLVM.
+- Wstawki `fasm` znają rejestry zmieniane niejawnie przez instrukcje: `syscall` (`rax`, `rcx`, `r11`), `cpuid`, `rdtsc`, `rdtscp`, `rdmsr`. Dzięki temu wywołanie systemowe we wstawce nie psuje zmiennych trzymanych w rejestrach.
+
+Biblioteki spoza `lib/` programu wskazuje zmienna `XORE_PATH`: katalogi rozdzielone `:`, przeszukiwane przed `core`/`std`. W samym KosixOS kompilator szuka `core` i `std` w `/usr/lib/xore`, gdzie `just xore` kopiuje też bibliotekę `kosix`.
+
+## Biblioteka kosix
+
+`userspace/xore/lib/kosix` to wywołania systemowe KosixOS dla programów bez biblioteki C. Numery wywołań są te same co w `userspace/rt/src/sys.rs`.
+
+| Moduł | Zawartość |
+|---|---|
+| `kosix::sys` | stałe `EXIT`, `WRITE`, `VM_MAP`, `SYSINFO`… i `call0` … `call5`: wstawka `fasm` z instrukcją `syscall` (numer w `rax`, argumenty w `rdi`, `rsi`, `rdx`, `r10`, `r8`, wynik w `rax`, ujemny to błąd) |
+| `kosix::mem` | `map(długość)` / `unmap`: strony pamięci od jądra (`SYS_VM_MAP`, odczyt i zapis), `read_u64`, `read_byte`, `write_byte` |
+| `kosix::io` | `write`, `write_str`, `Bytes` (adres + długość), `Writer`: bufor 4 KiB z `byte`, `text`, `bytes`, `line`, `unsigned`, `signed`, `flush`, `close` |
+| `kosix::env` | `arg_count()`, `arg(i)`: argumenty ze stosu startowego jako `io::Bytes` |
+| `kosix::proc` | `pid`, `parent_pid`, `now_ns`, `sleep_ns`, `system_info()` (pamięć, czas pracy, procesy, procesory) |
+| `kosix::ipc` | `connect(nazwa, ms)` i `Channel::call`: wywołania usług przez punkty końcowe |
+| `kosix::shm` | `create`, `map`, `unmap`: pamięć współdzielona |
+| `kosix::vt` | `active()`: widoczna konsola |
+
+Obok leżą biblioteki dla programów z `std`: `json` (`json::reader::parse`, `json::value`, `json::writer::write`) i `config` (`config::paths`: plik osobisty przed systemowym, `config::files::write`: bezpieczny zapis). Ekran daje [workshop-gate](workshop-gate.md).
+
+```xore
+// nproc — liczba procesorów, które widzi jądro
+use import kosix::io;
+use import kosix::proc;
+
+fn main() -> i32 {
+    let mut out : io::Writer = io::writer(io::STDOUT);
+    out.unsigned(proc::system_info().cpus);
+    out.byte('\n' as u8);
+    out.close();
+    0
+}
+```
+
+## Nowy program
+
+1. Utwórz `userspace/xore/<nazwa>/main.xore` i `xore.toml`:
+
+```toml
+[package]
+name = "<nazwa>"
+version = "0.1.0"
+main = "main.xore"
+
+[build]
+emit = ["elf"]                  # albo ["exe"] dla programu z std
+opt-level = 2
+target = "x86_64-unknown-kosix"
+```
+
+2. `just xore` buduje każdy katalog z `xore.toml` i kopiuje wynik do `/usr/bin/<nazwa>` w obrazie. Ręcznie: `XORE_PATH=userspace/xore/lib PATH=build/toolchain/bin:$PATH Xore-L/selfhost/build/xore build userspace/xore/<nazwa>`.
+
+Kompilator na komputerze buduje się z ziarna (`Xore-L/bootstrap.sh`, potrzebne clang i LLVM). `just xore` robi to sam, gdy go brakuje.
+
+W samym KosixOS (porty `llvm` i `xore`) wystarczy `xore run program.xore` albo `xore build katalog-z-xore.toml`. Kompilator jest tam programem z biblioteką C, linkowanym z `libLLVM.so`, a programy linkuje przez `clang`. Szczegóły: [Podręcznik portowania](porty.md#natywny-kompilator-xore-port-xore).
+
+## Ograniczenia
+
+- Program bez biblioteki C nie ma sterty, list ani `print`. Pamięć bierze z `kosix::mem`, a tekst składa w `io::Writer`.
+- Biblioteka `kosix` obejmuje na razie wypisywanie, argumenty, pamięć, czas i informacje o systemie. Pliki, schematy i IPC trzeba dopisać (wzorem `rt`).
+- Platforma KosixOS jest tylko dla x86_64.
+
+## Testy
+
+`nproc`, `seq` (bez biblioteki C) i `test-xore` (z `std`: listy, napisy, liczby zmiennoprzecinkowe, argumenty, zmienne środowiska, pliki) były uruchamiane w QEMU: `nproc` podaje liczbę procesorów maszyny, `seq 10 -3 1` wypisuje 10 7 4 1, a `test-xore` kończy się „all ok”. W repozytorium Xore-L przypadek `build-kosix` (`tests/run.sh`) sprawdza `_start` dla KosixOS i to, że `syscall` we wstawce zgłasza `rcx` i `r11` jako zmieniane.
 
 # Dźwięk
 
@@ -563,7 +657,7 @@ while out.pump(&mut track) {
 
 # Niższy poziom: protokół wire
 
-`sys-app`, `eframe` i `libkosix` stoją na `wire`, protokole kompozytora `loom`. Bezpośrednio przydaje się przy pisaniu powłok, paneli i nietypowych okien. API: [wire](api:system/wire/index.html).
+`sys-app`, `eframe` i `libkosix` stoją na `wire`, protokole kompozytora `loom`. Bezpośrednio przydaje się przy pisaniu powłok, paneli i nietypowych okien. API: wire.
 
 ```rust
 use wire::{Conn, ROLE_TOPLEVEL};
@@ -591,10 +685,11 @@ conn.commit(&surface, 0, 0, 640, 480);
 
 | Rodzaj | Gdzie w repozytorium | Jak trafia do obrazu |
 |---|---|---|
-| aplikacja no_std | `userspace/apps/<nazwa>` | automatycznie, `just user` → `/usr/bin/<name>` |
-| program std | `userspace/std/<nazwa>` | pętla w przepisie `std` w `justfile` |
-| program C/C++ | `userspace/c/...` + przepis w `ports/libkosix` lub `ports/sys` | `just ports libkosix` |
-| środowisko pulpitu | `desktops/<nazwa>` (KosixOS Studio) | `just studio-generate`, potem `just user` |
+| program w xore | `userspace/xore/<nazwa>` albo submoduł | zmienna `xore_projects` w `justfile`, `just xore` |
+| program no_std | `userspace/<nazwa>` | zmienna `bin_programs` albo `usr_bin_programs` w `justfile`, `just user` |
+| program std | `userspace/std/<nazwa>` | zmienna `std_programs` w `justfile`, `just std` |
+| program C/C++ | `userspace/c/...` + przepis `ports/<nazwa>/recipe.sh` | `just ports <nazwa>` |
+| autostart | `rootfs/etc/sys/autostart.json` | lista programów uruchamianych po zalogowaniu |
 | pliki danych | `rootfs/...` | kopiowane do obrazu bez zmian |
 
 Po zmianach: `just run` (QEMU) albo `just iso` (pendrive).

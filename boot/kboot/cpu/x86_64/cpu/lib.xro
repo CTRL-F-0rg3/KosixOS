@@ -1,0 +1,476 @@
+// cpu (x86-64): to, co zależy od procesora — wywołania UEFI (konwencja Microsoft x64),
+// porty wejścia-wyjścia, format tablic stron i skok do jądra.
+
+extern fn xore_entry_register(index : usize) -> usize;
+extern fn kboot_efi_call(function : usize, a : usize, b : usize, c : usize, d : usize, e : usize, f : usize) -> usize;
+extern fn kboot_enter(root : u64, entry : u64, stack : u64, hhdm : u64, gdt : u64, nx : u64) -> unit;
+
+public const NAME : str = "x86_64";
+public const ELF_MACHINE : u16 = 62;
+// limine_firmware_type: 0 BIOS, 2 UEFI 64-bit
+public const UEFI_FIRMWARE : u64 = 2;
+public const PAGE_TABLE_ENTRIES : u64 = 512;
+
+// UEFI x86-64 przekazuje uchwyt obrazu w `rcx`, a tablicę systemową w `rdx`.
+public fn efi_image_handle() -> usize = xore_entry_register(3);
+public fn efi_system_table() -> usize = xore_entry_register(2);
+
+public fn efi_call(function : usize, a : usize, b : usize, c : usize, d : usize, e : usize, f : usize) -> usize =
+    kboot_efi_call(function, a, b, c, d, e, f);
+
+fasm {
+    section '.text' executable align 16
+
+    public kboot_efi_call
+    public kboot_enter
+    public kboot_outb
+    public kboot_inb
+    public kboot_cpuid_edx
+    public kboot_halt
+    public kboot_scratch_address
+    public kboot_rdmsr
+    public kboot_wrmsr
+    public kboot_trampoline_address
+    public kboot_trampoline_size
+
+; kboot_efi_call(function, a, b, c, d, e, f): System V → Microsoft x64.
+; Argumenty 1-4 w rcx, rdx, r8, r9; 5 i 6 na stosie nad 32 bajtami „shadow space”.
+kboot_efi_call:
+    push rbp
+    mov rbp, rsp
+    and rsp, -16
+    sub rsp, 64
+    mov rax, [rbp + 16]
+    mov [rsp + 40], rax
+    mov [rsp + 32], r9
+    mov rax, rdi
+    mov r9, r8
+    mov r8, rcx
+    mov rcx, rsi
+    call rax
+    mov rsp, rbp
+    pop rbp
+    ret
+
+kboot_outb:
+    mov edx, edi
+    mov eax, esi
+    out dx, al
+    ret
+
+kboot_inb:
+    mov edx, edi
+    xor eax, eax
+    in al, dx
+    ret
+
+; cpuid(leaf) → edx
+kboot_cpuid_edx:
+    push rbx
+    mov eax, edi
+    xor ecx, ecx
+    cpuid
+    mov eax, edx
+    pop rbx
+    ret
+
+kboot_halt:
+    cli
+.loop:
+    hlt
+    jmp .loop
+
+; kboot_enter(root, entry, stack, hhdm, gdt, nx)
+; Działamy na mapowaniu 1:1 firmware'u. Nowe tablice (root) mapują: jądro, HHDM i — na czas
+; przejścia — dolne 4 GiB 1:1. Po zmianie CR3 skaczemy do kopii tego kodu w HHDM,
+; ładujemy GDT przez jej adres w HHDM, czyścimy dolną połowę PML4 i skaczemy do jądra.
+kboot_enter:
+    cli
+    cld
+    mov r12, rdi
+    mov r13, rsi
+    mov r14, rdx
+    mov r15, rcx
+    mov rbx, r8
+    test r9, r9
+    jz .no_nx
+    mov ecx, 0xC0000080
+    rdmsr
+    or eax, 1 shl 11
+    wrmsr
+.no_nx:
+    mov rax, cr0
+    or rax, 1 shl 16
+    mov cr0, rax
+    mov cr3, r12
+    lea rax, [.high]
+    add rax, r15
+    jmp rax
+; Od tego miejsca RIP jest w HHDM, więc adresy RIP-relative są już wysokie.
+.high:
+    lea rax, [rbx + r15]
+    mov [rbx + r15 + 58], rax
+    lgdt [rbx + r15 + 56]
+    push 0x28
+    lea rax, [.reload]
+    push rax
+    retfq
+.reload:
+    mov ax, 0x30
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov fs, ax
+    mov gs, ax
+    lea rdi, [r12 + r15]
+    xor eax, eax
+    mov ecx, 256
+    rep stosq
+    mov rax, cr3
+    mov cr3, rax
+    mov rsp, r14
+    xor eax, eax
+    push rax
+    push 0x2
+    popfq
+    xor ebx, ebx
+    xor ecx, ecx
+    xor edx, edx
+    xor esi, esi
+    xor edi, edi
+    xor ebp, ebp
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
+    xor r11d, r11d
+    xor r12d, r12d
+    xor r14d, r14d
+    xor r15d, r15d
+    jmp r13
+
+kboot_scratch_address:
+    lea rax, [kboot_scratch]
+    ret
+
+kboot_rdmsr:
+    mov ecx, edi
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    ret
+
+kboot_wrmsr:
+    mov ecx, edi
+    mov eax, esi
+    mov rdx, rsi
+    shr rdx, 32
+    wrmsr
+    ret
+
+kboot_trampoline_address:
+    lea rax, [kboot_trampoline]
+    ret
+
+kboot_trampoline_size:
+    mov eax, kboot_trampoline_end - kboot_trampoline
+    ret
+
+; Trampolina procesora pomocniczego, kopiowana na stronę T poniżej 1 MiB. AP startuje
+; w trybie rzeczywistym z CS = T >> 4, IP = 0, włącza stronicowanie z tablicami jądra,
+; przechodzi do kopii trampoliny w HHDM, zgłasza gotowość i czeka na `goto_address`.
+align 16
+kboot_trampoline:
+    use16
+    db 0xEB, .start - kboot_trampoline - 2
+    rb 8 - ($ - kboot_trampoline)
+; +8 GDTR (limit, baza), +16 skok daleki (przesunięcie, selektor 0x28), +24 CR3, +28 EFER,
+; +32 HHDM, +40 stos, +48 limine_mp_info, +56 gotowość
+    dw 0
+    dd 0
+    dw 0
+    dd .long - kboot_trampoline
+    dw 0x28
+    dw 0
+    dd 0
+    dd 0
+    dq 0
+    dq 0
+    dq 0
+    dd 0
+    dd 0
+.start:
+    cli
+    cld
+    mov ax, cs
+    mov ds, ax
+    db 0x66
+    lgdt [8]
+    mov eax, cr4
+    or eax, (1 shl 5) or (1 shl 9) or (1 shl 10)
+    mov cr4, eax
+    mov eax, [24]
+    mov cr3, eax
+    mov ecx, 0xC0000080
+    rdmsr
+    or eax, [28]
+    wrmsr
+    mov eax, cr0
+    and eax, not (1 shl 2)
+    or eax, 0x80010003
+    mov cr0, eax
+    jmp pword [16]
+    use64
+.long:
+    mov ax, 0x30
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov fs, ax
+    mov gs, ax
+    lea rbx, [kboot_trampoline]
+    mov rax, [rbx + 32]
+    lea rcx, [.high]
+    add rcx, rax
+    jmp rcx
+.high:
+    add rbx, rax
+    mov rsp, [rbx + 40]
+    mov rdi, [rbx + 48]
+    mov dword [rbx + 56], 1
+.wait:
+    pause
+    mov rax, [rdi + 16]
+    test rax, rax
+    jz .wait
+    xor ebp, ebp
+    push 0
+    jmp rax
+kboot_trampoline_end:
+
+section '.bss' writeable align 16
+kboot_scratch rb 64
+}
+
+extern fn kboot_scratch_address() -> usize;
+
+// 64 bajty pamięci programu na wyniki wywołań firmware'u, zanim powstanie sterta.
+public fn scratch() -> usize = kboot_scratch_address();
+
+extern fn kboot_outb(port : u16, value : u8) -> unit;
+extern fn kboot_inb(port : u16) -> u8;
+extern fn kboot_cpuid_edx(leaf : u32) -> u32;
+extern fn kboot_halt() -> unit;
+
+public fn halt() -> unit = kboot_halt();
+
+// Bajt na port szeregowy COM1 (QEMU `-serial`), do śledzenia startu.
+public fn debug_byte(byte : u8) -> unit {
+    let mut spins : u32 = 0;
+    while kboot_inb(0x3FD) & 0x20 == 0 and spins < 100000 {
+        spins += 1;
+    }
+    kboot_outb(0x3F8, byte);
+}
+
+// COM1 jest zawsze pod portem 0x3F8, więc port z ACPI nie jest potrzebny.
+public fn set_debug_port(address : u64, interface_type : u64) -> unit {}
+
+// x86-64 sam dba o spójność pamięci podręcznej instrukcji.
+public fn sync_code(address : u64, size : u64) -> unit {}
+
+public fn has_nx() -> bool = kboot_cpuid_edx(0x80000001) & (1 << 20) != 0;
+public fn has_huge_pages() -> bool = kboot_cpuid_edx(0x80000001) & (1 << 26) != 0;
+
+// ---------- tablice stron (4 poziomy, 48 bitów) ----------
+
+public fn levels() -> u64 = 4;
+public fn hhdm_base() -> u64 = 0xffff800000000000;
+// limine_paging_mode: 0 = 4 poziomy
+public fn limine_paging_mode() -> u64 = 0;
+
+const PRESENT : u64 = 1;
+const WRITABLE : u64 = 2;
+const HUGE : u64 = 0x80;
+const NO_EXECUTE : u64 = 0x8000000000000000;
+const ADDRESS_MASK : u64 = 0x000ffffffffff000;
+
+// Indeks w tablicy poziomu `level` (4 = PML4 ... 1 = PT).
+public fn table_index(virtual_address : u64, level : u64) -> u64 = (virtual_address >> (12 + 9 * (level - 1))) & 511;
+
+// Na których poziomach może kończyć się mapowanie (2 MiB, a 1 GiB gdy procesor pozwala).
+public fn leaf_allowed(level : u64) -> bool = level == 1 or level == 2 or (level == 3 and has_huge_pages());
+
+public fn table_entry(table : u64) -> u64 = table | PRESENT | WRITABLE;
+
+// `kind` (zwykła pamięć, urządzenie, ekran) na x86-64 ustalają rejestry MTRR, nie tablice stron.
+public fn leaf_entry(physical : u64, level : u64, write : bool, execute : bool, nx : bool, kind : u64) -> u64 {
+    let mut entry : u64 = physical | PRESENT;
+    if write {
+        entry |= WRITABLE;
+    }
+    if level > 1 {
+        entry |= HUGE;
+    }
+    if not execute and nx {
+        entry |= NO_EXECUTE;
+    }
+    entry
+}
+
+public fn entry_present(entry : u64) -> bool = entry & PRESENT != 0;
+public fn entry_is_table(entry : u64, level : u64) -> bool = entry & PRESENT != 0 and (level == 1 or entry & HUGE == 0);
+public fn entry_address(entry : u64) -> u64 = entry & ADDRESS_MASK;
+
+// Druga tablica główna (AArch64 ma osobną dla górnej połowy); x86-64 ma jedną.
+public fn split_roots() -> bool = false;
+
+
+// GDT dla jądra: null, 16/32/64-bit kod i dane (selektory jak w protokole Limine).
+const GDT : [u64; 7] = [
+    0,
+    0x00009a000000ffff,
+    0x000092000000ffff,
+    0x00cf9a000000ffff,
+    0x00cf92000000ffff,
+    0x00af9b000000ffff,
+    0x00af93000000ffff,
+];
+
+fn read32(address : u64) -> u32 {
+    unsafe {
+        let p : *u32 = address as *u32;
+        p.read()
+    }
+}
+
+fn write32(address : u64, value : u32) -> unit {
+    unsafe {
+        let p : *u32 = address as *u32;
+        p.write(value);
+    }
+}
+
+fn write64(address : u64, value : u64) -> unit {
+    unsafe {
+        let p : *u64 = address as *u64;
+        p.write(value);
+    }
+}
+
+// GDT z protokołu Limine na stronie `page` (poniżej 4 GiB); jej deskryptor leży pod +56.
+fn write_gdt(page : u64) -> unit {
+    for index in 0..7 as u64 {
+        write64(page + index * 8, GDT[index as usize]);
+    }
+    unsafe {
+        let limit : *u16 = (page + 56) as *u16;
+        limit.write(55);
+    }
+}
+
+// Przejście do jądra. `arch_page` to strona poniżej 4 GiB na GDT i jej deskryptor.
+public fn enter(root : u64, root_high : u64, entry : u64, stack : u64, hhdm : u64, arch_page : u64) -> unit {
+    write_gdt(arch_page);
+    let nx : u64 = if has_nx() { 1 } else { 0 };
+    kboot_enter(root, entry, stack, hhdm, arch_page, nx);
+}
+
+// ---------- procesory pomocnicze (AP) ----------
+
+extern fn kboot_rdmsr(msr : u32) -> u64;
+extern fn kboot_wrmsr(msr : u32, value : u64) -> unit;
+extern fn kboot_trampoline_address() -> u64;
+extern fn kboot_trampoline_size() -> u64;
+
+// Procesory pomocnicze uruchamia się tu przez INIT-SIPI-SIPI.
+public const SMP : bool = true;
+
+const APIC_BASE_MSR : u32 = 0x1B;
+const X2APIC_ENABLED : u64 = 1 << 10;
+// Pola trampoliny (zobacz `kboot_trampoline`).
+const TRAMPOLINE_GDTR : u64 = 8;
+const TRAMPOLINE_JUMP : u64 = 16;
+const TRAMPOLINE_CR3 : u64 = 24;
+const TRAMPOLINE_EFER : u64 = 28;
+const TRAMPOLINE_HHDM : u64 = 32;
+const TRAMPOLINE_STACK : u64 = 40;
+const TRAMPOLINE_INFO : u64 = 48;
+const TRAMPOLINE_READY : u64 = 56;
+
+fn x2apic() -> bool = kboot_rdmsr(APIC_BASE_MSR) & X2APIC_ENABLED != 0;
+fn apic_base() -> u64 = kboot_rdmsr(APIC_BASE_MSR) & 0xFFFFF000;
+
+public fn bsp_id() -> u32 = if x2apic() { kboot_rdmsr(0x802) as u32 } else { read32(apic_base() + 0x20) >> 24 };
+
+fn send_ipi(apic_id : u32, command : u32) -> unit {
+    if x2apic() {
+        kboot_wrmsr(0x830, (apic_id as u64) << 32 | command as u64);
+        return;
+    }
+    let base : u64 = apic_base();
+    write32(base + 0x310, apic_id << 24);
+    write32(base + 0x300, command);
+    let mut spins : u32 = 0;
+    while read32(base + 0x300) & (1 << 12) != 0 and spins < 1000000 {
+        spins += 1;
+    }
+}
+
+// Port 0x80 nic nie robi, a każdy odczyt trwa około mikrosekundy (działa też bez firmware'u).
+fn delay_us(microseconds : u64) -> unit {
+    for i in 0..microseconds {
+        kboot_inb(0x80);
+    }
+}
+
+// Trampolina na stronie `trampoline` (poniżej 1 MiB) z tablicami jądra i GDT z `gdt_page`.
+public fn prepare_processors(trampoline : u64, root : u64, gdt_page : u64, hhdm : u64) -> unit {
+    write_gdt(gdt_page);
+    let source : u64 = kboot_trampoline_address();
+    let size : u64 = kboot_trampoline_size();
+    for i in 0..size {
+        unsafe {
+            let from : *u8 = (source + i) as *u8;
+            let to : *u8 = (trampoline + i) as *u8;
+            to.write(from.read());
+        }
+    }
+    unsafe {
+        let limit : *u16 = (trampoline + TRAMPOLINE_GDTR) as *u16;
+        limit.write(55);
+    }
+    write32(trampoline + TRAMPOLINE_GDTR + 2, gdt_page as u32);
+    write32(trampoline + TRAMPOLINE_JUMP, read32(trampoline + TRAMPOLINE_JUMP) + trampoline as u32);
+    write32(trampoline + TRAMPOLINE_CR3, root as u32);
+    write32(trampoline + TRAMPOLINE_EFER, if has_nx() { 0x900 } else { 0x100 });
+    write64(trampoline + TRAMPOLINE_HHDM, hhdm);
+}
+
+// Budzi procesor `apic_id`; ten zapisuje się w `info` (adres w HHDM) i czeka na `goto_address`.
+public fn start_processor(trampoline : u64, apic_id : u32, stack_top : u64, info : u64) -> bool {
+    write64(trampoline + TRAMPOLINE_STACK, stack_top);
+    write64(trampoline + TRAMPOLINE_INFO, info);
+    write32(trampoline + TRAMPOLINE_READY, 0);
+    send_ipi(apic_id, 0x4500);
+    delay_us(10000);
+    for attempt in 0..2 {
+        send_ipi(apic_id, 0x4600 | (trampoline >> 12) as u32);
+        let mut waited : u64 = 0;
+        while waited < 100 {
+            if read32(trampoline + TRAMPOLINE_READY) != 0 {
+                return true;
+            }
+            delay_us(100);
+            waited += 1;
+        }
+    }
+    let mut waited : u64 = 0;
+    while waited < 1000 {
+        if read32(trampoline + TRAMPOLINE_READY) != 0 {
+            return true;
+        }
+        delay_us(100);
+        waited += 1;
+    }
+    false
+}

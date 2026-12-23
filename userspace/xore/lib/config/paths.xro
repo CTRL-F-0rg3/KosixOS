@@ -1,0 +1,47 @@
+// config::paths — ścieżki ustawień osobistych i systemowych.
+
+use import std::env;
+use import std::fs;
+
+const SYSTEM_DIRECTORY : str = "/etc/sys";
+const USER_DIRECTORY : str = ".config/kosix";
+
+public fn home() -> str = env::var("HOME") ?? "/";
+
+public fn user(name : str) -> str = f"{home()}/{USER_DIRECTORY}/{name}";
+
+public fn system(name : str) -> str = f"{SYSTEM_DIRECTORY}/{name}";
+
+// Plik, który obowiązuje; `none`, gdy nie ma żadnego.
+public fn active(name : str) -> str? {
+    if fs::is_file(user(name)) {
+        return some(user(name));
+    }
+    if fs::is_file(system(name)) {
+        return some(system(name));
+    }
+    none
+}
+
+// `~` i `~/...` na początku ścieżki to katalog domowy.
+public fn expand(path : str) -> str {
+    if path == "~" {
+        return home();
+    }
+    if path.len() >= 2 and path[0..2] == "~/" {
+        return f"{home()}{path[1..path.len()]}";
+    }
+    path
+}
+
+// Katalog, w którym leży `path`; pusty, gdy ścieżka nie ma `/`.
+public fn parent(path : str) -> str {
+    let mut index : usize = path.len();
+    while index > 0 {
+        index -= 1;
+        if path[index] == '/' as u8 {
+            return if index == 0 { "/" } else { path[0..index] };
+        }
+    }
+    ""
+}

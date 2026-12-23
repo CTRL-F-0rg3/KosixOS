@@ -1,0 +1,78 @@
+// json::writer — z `Value` na tekst z wcięciami.
+
+use import json::value;
+use import json::value::Value;
+
+const INDENT : str = "  ";
+const HEX : str = "0123456789abcdef";
+
+public fn write(root : Value) -> str = f"{element(root, "")}\n";
+
+fn element(item : Value, margin : str) -> str {
+    match item {
+        Value::Null => "null",
+        Value::Boolean(flag) => if flag { "true" } else { "false" },
+        Value::Integer(number) => f"{number}",
+        Value::Float(number) => f"{number}",
+        Value::Text(text) => quote(text),
+        Value::List(values) => {
+            if values.len() == 0 {
+                return "[]";
+            }
+            let inner : str = f"{margin}{INDENT}";
+            let mut lines : str = "";
+            for index in 0..values.len() {
+                let separator : str = if index == 0 { "" } else { ",\n" };
+                lines = f"{lines}{separator}{inner}{element(values[index], inner)}";
+            }
+            f"[\n{lines}\n{margin}]"
+        }
+        Value::Object(members) => {
+            if members.len() == 0 {
+                return "\{\}";
+            }
+            let inner : str = f"{margin}{INDENT}";
+            let mut lines : str = "";
+            for index in 0..members.len() {
+                let separator : str = if index == 0 { "" } else { ",\n" };
+                lines = f"{lines}{separator}{inner}{quote(members[index].key)}: {element(members[index].value, inner)}";
+            }
+            f"\{\n{lines}\n{margin}\}"
+        }
+    }
+}
+
+public fn quote(text : str) -> str {
+    let mut result : str = "\"";
+    let mut start : usize = 0;
+    for index in 0..text.len() {
+        let byte : u8 = text[index];
+        if byte >= 32 and byte != '"' as u8 and byte != '\\' as u8 {
+            continue;
+        }
+        result = f"{result}{text[start..index]}{escape(byte)}";
+        start = index + 1;
+    }
+    f"{result}{text[start..text.len()]}\""
+}
+
+fn escape(byte : u8) -> str {
+    if byte == '"' as u8 {
+        return "\\\"";
+    }
+    if byte == '\\' as u8 {
+        return "\\\\";
+    }
+    if byte == '\n' as u8 {
+        return "\\n";
+    }
+    if byte == '\t' as u8 {
+        return "\\t";
+    }
+    if byte == '\r' as u8 {
+        return "\\r";
+    }
+    let high : usize = (byte / 16) as usize;
+    let low : usize = (byte % 16) as usize;
+    f"\\u00{HEX[high..high + 1]}{HEX[low..low + 1]}"
+}

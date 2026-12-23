@@ -1,0 +1,12 @@
+// nproc — liczba procesorów (rdzeni logicznych), które widzi jądro KosixOS.
+
+use import kosix::io;
+use import kosix::proc;
+
+fn main() -> i32 {
+    let mut out : io::Writer = io::writer(io::STDOUT);
+    out.unsigned(proc::system_info().cpus);
+    out.byte('\n' as u8);
+    out.close();
+    0
+}

@@ -1,0 +1,9 @@
+[build]
+target = "x86_64-unknown-kosix"
+
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[target.x86_64-unknown-kosix]
+linker = "../../../build/toolchain/bin/x86_64-kosix-gcc"
+rustflags = ["-Zunstable-options"]

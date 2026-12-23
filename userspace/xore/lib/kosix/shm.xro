@@ -1,0 +1,26 @@
+// kosix::shm — pamięć współdzielona. Drugi proces dostaje `id` i mapuje ten sam obszar.
+
+use import kosix::sys;
+
+public struct Segment {
+    public id      : u64,
+    public address : usize,
+    public length  : usize,
+}
+
+public fn create(length : usize) -> Segment? {
+    let id : isize = sys::call1(sys::SHM_CREATE, length);
+    if id <= 0 {
+        return none;
+    }
+    map(id as u64, length)
+}
+
+public fn map(id : u64, length : usize) -> Segment? {
+    let address : isize = sys::call1(sys::SHM_MAP, id as usize);
+    if address <= 0 { none } else { some(Segment { id, address: address as usize, length }) }
+}
+
+public fn unmap(segment : Segment) -> unit {
+    sys::call2(sys::SHM_UNMAP, segment.id as usize, segment.address);
+}

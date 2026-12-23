@@ -1,9 +1,9 @@
 use alloc::format;
+use alloc::string::String;
 
 use term::pty;
 use term::vt::Screen;
 
-const LOGIN: &str = "/bin/login";
 const ENV: [&str; 4] = ["PATH=/bin:/usr/bin", "HOME=/", "TERM=xterm-256color", "LANG=pl_PL.UTF-8"];
 
 pub struct Console {
@@ -11,14 +11,15 @@ pub struct Console {
     pub screen: Screen,
     pub scroll: usize,
     pub dirty: bool,
+    login: String,
     session: Option<usize>,
 }
 
 impl Console {
-    pub fn new(vt: usize, cols: usize, rows: usize) -> Self {
+    pub fn new(vt: usize, cols: usize, rows: usize, login: &str) -> Self {
         let mut screen = Screen::new(cols, rows);
         screen.feed(format!("\x1b[1mKosixOS\x1b[0m  tty{vt}\r\n\r\n").as_bytes());
-        Console { vt, screen, scroll: 0, dirty: true, session: None }
+        Console { vt, screen, scroll: 0, dirty: true, login: String::from(login), session: None }
     }
 
     pub fn ensure_session(&mut self) {
@@ -29,9 +30,9 @@ impl Console {
             self.screen.feed(b"\x1b[31mttyd: brak schematu tty\x1b[0m\r\n");
             return;
         };
-        let path = LOGIN;
+        let path = self.login.as_str();
         let Ok(image) = rt::fs::read(path) else {
-            self.screen.feed("\x1b[31mttyd: nie znaleziono /bin/login\x1b[0m\r\n".as_bytes());
+            self.screen.feed(format!("\x1b[31mttyd: nie znaleziono {path}\x1b[0m\r\n").as_bytes());
             pty::close(id);
             return;
         };

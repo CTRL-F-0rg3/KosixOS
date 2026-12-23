@@ -16,6 +16,15 @@ log() {
 	printf '\033[1;36m[ports]\033[0m %s\n' "$*" >&2
 }
 
+# Directory of a port: ports/<name>, or ports/archiwe/<name> for archived ones.
+port_dir() {
+	local dir
+	for dir in "$PORTS/$1" "$PORTS/archiwe/$1"; do
+		[ -d "$dir" ] && { echo "$dir"; return; }
+	done
+	return 1
+}
+
 fetch() {
 	local url=$1 sum=$2 file=$SRC/$(basename "$1")
 	mkdir -p "$SRC"
@@ -41,12 +50,13 @@ unpack() {
 }
 
 overlay() {
-	local name=$1 dest=$2
-	if [ -d "$PORTS/$name/overlay" ]; then
-		cp -a "$PORTS/$name/overlay/." "$dest/"
+	local name=$1 dest=$2 port
+	port=$(port_dir "$name")
+	if [ -d "$port/overlay" ]; then
+		cp -a "$port/overlay/." "$dest/"
 	fi
-	if [ -d "$PORTS/$name/patches" ]; then
-		for p in "$PORTS/$name/patches"/*.patch; do
+	if [ -d "$port/patches" ]; then
+		for p in "$port/patches"/*.patch; do
 			[ -e "$p" ] || continue
 			log "łatka $(basename "$p")"
 			patch -d "$dest" -p1 --forward --quiet < "$p"

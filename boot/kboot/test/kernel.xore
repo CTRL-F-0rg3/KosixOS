@@ -1,0 +1,196 @@
+// Jądro testowe kboot: sprawdza odpowiedzi protokołu Limine, wypisuje je na port szeregowy
+// i rysuje na ekranie, że start się udał. Działa na x86-64, AArch64 i RISC-V.
+
+extern fn test_response(index : u64) -> u64;
+extern fn test_putc(hhdm : u64, byte : u8) -> unit;
+
+const BASE_REVISION : u64 = 0;
+const BOOTLOADER_INFO : u64 = 1;
+const FIRMWARE_TYPE : u64 = 2;
+const HHDM : u64 = 3;
+const FRAMEBUFFER : u64 = 4;
+const MEMMAP : u64 = 5;
+const MODULE : u64 = 6;
+const CMDLINE : u64 = 7;
+const DTB : u64 = 8;
+const RSDP : u64 = 9;
+const HARTID : u64 = 10;
+
+fn read8(address : u64) -> u8 {
+    unsafe {
+        let p : *u8 = address as *u8;
+        p.read()
+    }
+}
+
+fn read16(address : u64) -> u16 {
+    unsafe {
+        let p : *u16 = address as *u16;
+        p.read()
+    }
+}
+
+fn read64(address : u64) -> u64 {
+    unsafe {
+        let p : *u64 = address as *u64;
+        p.read()
+    }
+}
+
+fn write32(address : u64, value : u32) -> unit {
+    unsafe {
+        let p : *u32 = address as *u32;
+        p.write(value);
+    }
+}
+
+fn put(hhdm : u64, text : str) -> unit {
+    for i in 0..text.len() {
+        test_putc(hhdm, text[i]);
+    }
+}
+
+fn put_c_string(hhdm : u64, address : u64) -> unit {
+    if address == 0 {
+        put(hhdm, "(brak)");
+        return;
+    }
+    let mut at : u64 = address;
+    while read8(at) != 0 and at < address + 200 {
+        test_putc(hhdm, read8(at));
+        at += 1;
+    }
+}
+
+fn put_number(hhdm : u64, value : u64) -> unit {
+    let mut divisor : u64 = 1;
+    while value / divisor >= 10 {
+        divisor *= 10;
+    }
+    while divisor > 0 {
+        test_putc(hhdm, '0' as u8 + (value / divisor % 10) as u8);
+        divisor /= 10;
+    }
+}
+
+fn put_hex(hhdm : u64, value : u64) -> unit {
+    let digits : str = "0123456789abcdef";
+    put(hhdm, "0x");
+    let mut shift : u64 = 64;
+    while shift > 0 {
+        shift -= 4;
+        test_putc(hhdm, digits[((value >> shift) & 15) as usize]);
+    }
+}
+
+fn line(hhdm : u64, label : str, value : u64) -> unit {
+    put(hhdm, label);
+    put_hex(hhdm, value);
+    put(hhdm, "\n");
+}
+
+fn draw(hhdm : u64, framebuffer : u64) -> unit {
+    let address : u64 = read64(framebuffer);
+    let width : u64 = read64(framebuffer + 8);
+    let height : u64 = read64(framebuffer + 16);
+    let pitch : u64 = read64(framebuffer + 24);
+    for y in 0..height {
+        for x in 0..width {
+            let red : u64 = x * 255 / width;
+            let blue : u64 = y * 255 / height;
+            let inside : bool = x > width / 3 and x < width * 2 / 3 and y > height / 3 and y < height * 2 / 3;
+            let color : u64 = if inside { 0x7c5cff } else { (red << 16) | (40 << 8) | blue };
+            write32(address + y * pitch + x * 4, color as u32);
+        }
+    }
+    put(hhdm, "ekran: ");
+    put_number(hhdm, width);
+    put(hhdm, "x");
+    put_number(hhdm, height);
+    put(hhdm, " bpp ");
+    put_number(hhdm, read16(framebuffer + 32) as u64);
+    put(hhdm, "\n");
+}
+
+fn main() -> unit {
+    let hhdm_response : u64 = test_response(HHDM);
+    let hhdm : u64 = if hhdm_response != 0 { read64(hhdm_response + 8) } else { 0 };
+    put(hhdm, "\nkboot-test: jądro działa\n");
+    put(hhdm, if test_response(BASE_REVISION) == 1 { "rewizja bazowa: obsługiwana\n" } else { "rewizja bazowa: NIE\n" });
+    line(hhdm, "hhdm: ", hhdm);
+
+    let info : u64 = test_response(BOOTLOADER_INFO);
+    if info != 0 {
+        put(hhdm, "bootloader: ");
+        put_c_string(hhdm, read64(info + 8));
+        put(hhdm, " ");
+        put_c_string(hhdm, read64(info + 16));
+        put(hhdm, "\n");
+    }
+    let firmware : u64 = test_response(FIRMWARE_TYPE);
+    if firmware != 0 {
+        line(hhdm, "firmware: ", read64(firmware + 8));
+    }
+
+    let memmap : u64 = test_response(MEMMAP);
+    if memmap != 0 {
+        let count : u64 = read64(memmap + 8);
+        let entries : u64 = read64(memmap + 16);
+        let mut usable : u64 = 0;
+        for i in 0..count {
+            let entry : u64 = read64(entries + i * 8);
+            if read64(entry + 16) == 0 {
+                usable += read64(entry + 8);
+            }
+        }
+        put(hhdm, "mapa pamięci: ");
+        put_number(hhdm, count);
+        put(hhdm, " obszarów, wolne ");
+        put_number(hhdm, usable / 1048576);
+        put(hhdm, " MiB\n");
+    }
+
+    let modules : u64 = test_response(MODULE);
+    if modules != 0 {
+        let count : u64 = read64(modules + 8);
+        let list : u64 = read64(modules + 16);
+        for i in 0..count {
+            let file : u64 = read64(list + i * 8);
+            put(hhdm, "moduł: ");
+            put_c_string(hhdm, read64(file + 24));
+            put(hhdm, " (");
+            put_number(hhdm, read64(file + 16));
+            put(hhdm, " B) \"");
+            put_c_string(hhdm, read64(file + 32));
+            put(hhdm, "\" treść: ");
+            put_c_string(hhdm, read64(file + 8));
+            put(hhdm, "\n");
+        }
+    }
+
+    let cmdline : u64 = test_response(CMDLINE);
+    if cmdline != 0 {
+        put(hhdm, "cmdline: ");
+        put_c_string(hhdm, read64(cmdline + 8));
+        put(hhdm, "\n");
+    }
+    let dtb : u64 = test_response(DTB);
+    if dtb != 0 {
+        line(hhdm, "dtb: ", read64(dtb + 8));
+    }
+    let rsdp : u64 = test_response(RSDP);
+    if rsdp != 0 {
+        line(hhdm, "rsdp: ", read64(rsdp + 8));
+    }
+    let hartid : u64 = test_response(HARTID);
+    if hartid != 0 {
+        line(hhdm, "hart: ", read64(hartid + 8));
+    }
+
+    let framebuffers : u64 = test_response(FRAMEBUFFER);
+    if framebuffers != 0 and read64(framebuffers + 8) > 0 {
+        draw(hhdm, read64(read64(framebuffers + 16)));
+    }
+    put(hhdm, "kboot-test: OK\n");
+    while true {}
+}

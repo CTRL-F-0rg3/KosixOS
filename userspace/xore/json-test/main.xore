@@ -1,0 +1,35 @@
+// json-test — testy biblioteki `json`; działa w KosixOS i na komputerze, na którym się buduje.
+
+use import json::reader;
+use import json::value;
+use import json::value::Value;
+use import json::writer;
+
+fn round_trip(text : str) -> str {
+    let mut error : str = "";
+    let tree : Value = reader::parse(text, error) ?? { return f"error {error}"; };
+    writer::write(tree)
+}
+
+fn check(name : str, got : str, wanted : str) -> unit ! str {
+    if got != wanted {
+        fail f"{name}: jest `{got}`, powinno być `{wanted}`";
+    }
+    print(f"{name}: ok");
+}
+
+fn main() -> unit ! str {
+    check("puste", round_trip(" \{ \} "), "\{\}\n")?;
+    check("proste", round_trip("[1,-2,true,null,\"a\"]"), "[\n  1,\n  -2,\n  true,\n  null,\n  \"a\"\n]\n")?;
+    check("ułamek", round_trip("2.5"), "2.5\n")?;
+    check("ucieczki", round_trip("\"\\u0041\\n\\\"\\\\ż\""), "\"A\\n\\\"\\\\ż\"\n")?;
+    check("emoji", round_trip("\"\\uD83D\\uDE00\""), "\"\u{1F600}\"\n")?;
+    check("zagnieżdżone", round_trip("\{\"a\":\{\"b\":[]\}\}"), "\{\n  \"a\": \{\n    \"b\": []\n  \}\n\}\n")?;
+    check("brak przecinka", round_trip("[1\n2]"), "error 2: tu powinno być `,` albo `]`, a jest `2`")?;
+    check("ucięty napis", round_trip("\"abc"), "error 1: niezamknięty napis")?;
+    check("śmieci", round_trip("1 x"), "error 1: niepotrzebny `x` po końcu dokumentu")?;
+    check("pusty plik", round_trip(""), "error 1: tu powinna być wartość, a jest koniec pliku")?;
+    let object : Value = value::with(value::with(Value::Null, "x", Value::Integer(1)), "x", Value::Integer(2));
+    check("zmiana pola", f"{value::integer_or(object, "x", 0)}", "2")?;
+    print("json-test: all ok");
+}

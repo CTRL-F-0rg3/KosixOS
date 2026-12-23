@@ -395,11 +395,14 @@ kret_t sys_vt(ARGS) {
     return vt_switch((unsigned)a1) == 0 ? K_OK : K_EINVAL;
   case VT_BIND: {
     if (!has_cap(CAP_INPUT)) return K_EPERM;
-    uint32_t mask = (uint32_t)a1 & ((1u << VT_COUNT) - 1) & ~((1u << VT_FIRST) - 1);
+    uint32_t mask = (uint32_t)a1 & VT_ALL;
     if (mask == 0) return K_EINVAL;
     proc_current()->vt_mask = mask;
     return K_OK;
   }
+  case VT_ALLOW:
+    if (!has_cap(CAP_INPUT)) return K_EPERM;
+    return vt_allow((uint32_t)a1) == 0 ? K_OK : K_EINVAL;
   default:
     return K_EINVAL;
   }

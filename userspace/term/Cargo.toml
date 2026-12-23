@@ -6,4 +6,4 @@ license = "Apache-2.0"
 
 [dependencies]
 rt = { path = "../rt" }
-vise = { path = "../vise" }
+vise = { path = "../archiwe/vise" }

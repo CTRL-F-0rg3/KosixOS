@@ -147,6 +147,24 @@ panic = "abort"
 
 [patch.crates-io]
 parking_lot_core = { git = "https://github.com/youknowone/parking_lot", branch = "rustpython" }
+# KosixOS: crates taught target_os = "kosix" by ports/rust-kosix
+libc = { path = "../../build/rust-kosix/crates/libc-0.2.191" }
+rustix = { path = "../../build/rust-kosix/crates/rustix-1.1.6" }
+getrandom_02 = { package = "getrandom", path = "../../build/rust-kosix/crates/getrandom-0.2.17" }
+getrandom_03 = { package = "getrandom", path = "../../build/rust-kosix/crates/getrandom-0.3.4" }
+getrandom = { path = "../../build/rust-kosix/crates/getrandom-0.4.3" }
+cap-primitives = { path = "../../build/rust-kosix/crates/cap-primitives-4.0.3" }
+nix_031 = { package = "nix", path = "../../build/rust-kosix/crates/nix-0.31.4" }
+nix = { path = "../../build/rust-kosix/crates/nix-0.32.0" }
+socket2 = { path = "../../build/rust-kosix/crates/socket2-0.6.5" }
+termios = { path = "../../build/rust-kosix/crates/termios-0.3.3" }
+libloading_0_8_9 = { package = "libloading", path = "../../build/rust-kosix/crates/libloading-0.8.9" }
+libloading = { path = "../../build/rust-kosix/crates/libloading-0.9.0" }
+mac_address = { path = "../../build/rust-kosix/crates/mac_address-1.2.2" }
+errno = { path = "../../build/rust-kosix/crates/errno-0.3.14" }
+
+[patch."https://github.com/RustPython/pymath.git"]
+pymath = { path = "../../build/rust-kosix/crates/pymath-2e5a45b9c0f7" }
 # REDOX START, Uncomment when you want to compile/check with redoxer
 # REDOX END
 

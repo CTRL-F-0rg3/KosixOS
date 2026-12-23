@@ -36,7 +36,9 @@ KosixOS is a **microkernel** system for x86_64 (UEFI and BIOS), with ARM64 and R
 2. `kmain` sets up the GDT, IDT, FPU, system calls, ACPI, the clock (invariant TSC), power management and PCI, then the disk and USB drivers.
 3. `spawn_modules` starts the modules in the order of the configuration file, each with the capabilities from `module_string: caps=…`.
 4. `fsd` mounts KosixFS (`file:`) and the FAT partition (`boot:`); in live mode the root is a ramdisk.
-5. `greeter` runs the session: it starts `login-screen`, and after login `kterm` as the user; `kterm` starts the programs listed in `/etc/sys/session` (for example the Aurora desktop).
+5. `ttyd` reads `/etc/sys/tty.conf`, switches the screen to tty1 and runs `/bin/login`. After login, `login` starts the programs of `/etc/sys/session` in the background ([autostart](#autostart) by default) and then the user's shell.
+
+Instead of Limine the image can boot with the own **kboot** bootloader (xore and FASM, the same protocol and the same `limine.conf`): `just img-kboot`, `just run-kboot`. See [kboot, the KosixOS bootloader](bootloader.md).
 
 | Module | Capabilities | Role |
 |---|---|---|
@@ -48,9 +50,8 @@ KosixOS is a **microkernel** system for x86_64 (UEFI and BIOS), with ARM64 and R
 | `displayd` | `dev` | display outputs |
 | `intel-gen7`, `intel-gen9`, `intel-gen12`, `intel-arc`, `amd-gpu`, `soundd`, `i2chidd` | `dev` | started by `sysd` only when their hardware is present (`/etc/sys/drivers.conf`, state in `sys:/drivers`) |
 | `netd`, `btd` | `dev` | networking, Bluetooth |
-| `vgpu` | `fb` | framebuffer for the compositor |
-| `loom` | `input` | window compositor |
-| `greeter`, `ttyd` | none / `input` | session and text terminals |
+| `vgpu` | `fb` | display server: framebuffer for the terminal and programs |
+| `ttyd` | `input` | text consoles, tty1 only by default |
 
 # The kernel
 
@@ -235,17 +236,60 @@ Additional mechanisms:
 
 | File | Meaning |
 |---|---|
-| `/etc/sys/theme.conf` | theme, accent, glass (`man wyglad`) |
-| `/etc/sys/windows.conf` | window decorations and transparency (`man okna`) |
-| `/etc/sys/wallpaper.conf` | wallpaper (`man tapeta`) |
 | `/etc/sys/locale.conf` | system language |
-| `/etc/sys/session` | programs started in the session |
-| `/etc/sys/greeter.conf` | automatic login |
+| `/etc/sys/tty.conf` | text consoles (`man konsole`) |
+| `/etc/sys/session` | commands started in the background after login |
+| `/etc/sys/autostart.json` | autostart programs (`man autostart`) |
+| `/etc/sys/gate.json` | GPU layer ([workshop-gate](workshop-gate.md)) |
+| `/etc/sys/drivers.conf` | drivers started by `sysd` |
 | `/etc/passwd`, `/etc/group`, `/etc/shadow` | accounts (PBKDF2-SHA256 passwords) |
 | `/etc/hostname`, `/etc/resolv.conf` | host name, DNS servers |
-| `/usr/share/apps/*.app` | applications in the launcher |
 
 A file in `~/.config/kosix/` takes precedence over the same file in `/etc/sys/` (`rt::config`).
+
+# Consoles and the session
+
+## Consoles
+
+`ttyd` runs the text consoles. By default only tty1 works, and Alt+F2…F7 do nothing.
+
+| Key in `tty.conf` | Default | Meaning |
+|---|---|---|
+| `consoles` | `1` | number of text consoles, 1–6 |
+| `start` | `1` | console visible after boot |
+| `graphics` | `false` | `true` unlocks graphics console 7 for a compositor |
+| `font_size` | `16` | font size in pixels |
+| `login` | `/bin/login` | program run on the console |
+
+The kernel keeps the set of allowed consoles. It is set by the `SYS_VT` call with the `VT_ALLOW` operation (3) and a console mask, which needs `CAP_INPUT` (`rt::dev::vt_allow`). Switching to a console outside the mask is refused.
+
+## Autostart
+
+`autostart` (`userspace/xore/autostart`, xore) starts the programs of a JSON file and supervises them until the session ends. `~/.config/kosix/autostart.json` applies, or `/etc/sys/autostart.json` when the personal file does not exist.
+
+```json
+{
+  "defaults": { "output": "log" },
+  "apps": [
+    { "name": "server", "exec": "/home/kosix/bin/server", "args": ["--port", "8080"],
+      "delay_ms": 2000, "restart": "on-failure", "max_restarts": 3 }
+  ]
+}
+```
+
+The commands `autostart add | remove | enable | disable` change the list and write the personal file. `man autostart` describes all fields (in Polish).
+
+| File | Role |
+|---|---|
+| `app.xro` | one entry: fields, defaults, validation |
+| `settings.xro` | reading and writing the file |
+| `process.xro` | starting a process, redirecting output, waiting |
+| `supervisor.xro` | delays, restarts and their limit |
+| `commands.xro` | user commands |
+
+Once every program is running, `autostart` sleeps in `waitpid` and uses no CPU. When the shell exits, `login` ends autostart and all its child processes.
+
+Limitations: a changed file applies from the next login, and a program that detaches itself from its parent survives logout. Checked in QEMU: start, logs, a missing program, termination at logout; on Linux also delays, environment variables and the restart limit.
 
 # Users and security
 
@@ -255,22 +299,33 @@ The system has no setuid files. Changing identity goes through `authd`: a progra
 
 Hardware capabilities (`CAP_*`) are separate from users: only a process started by the kernel as a module has them, regardless of its uid.
 
-# Graphics and windows
+# Graphics
 
 ```text
-  application ──wire──▶ loom ──vgpu──▶ framebuffer / intel-gen7/gen12 (gpu-accel) ──▶ screen
-   (Surface in shm)      composition,    displayd: modes, EDID, outputs
-                         decorations, glass
+terminal (ttyd) ----------------+
+                                +--> vgpu --> framebuffer or gpu-accel --> screen
+xore program --> workshop-gate -+
+
+displayd: modes, EDID, outputs
 ```
 
-- **`vgpu`** provides the framebuffer (`CAP_FB`), and a GPU driver can accelerate copying (`gpu-accel`).
-- **`loom`** is the compositor: it keeps window surfaces in shared memory, draws decorations, shadows, background blur and transparency, and routes input.
-- **The desktop environment** (e.g. Aurora, generated by KosixOS Studio on top of `sys-studio` and `sys-shell`) is an ordinary client with the shell role: it draws the wallpaper, panel and dock, and applies the rules from `windows.conf` through `WM_DECORATION`/`WM_OPACITY`. The principle: the compositor only draws, the desktop decides how things look.
-- Applications use `sys-app`, `eframe`, `libkosix` or `wire` directly (see the [Application Developer Manual](applications.md)).
+- **`vgpu`** owns the framebuffer (`CAP_FB`) and shows the image of the client bound to the visible console. A GPU driver can accelerate copying (`gpu-accel`).
+- **[workshop-gate](workshop-gate.md)** is the shared layer over `vgpu` for xore programs.
+
+The new graphical environment is developed in separate repositories, attached as submodules. For now they contain only the structure:
+
+| Submodule | Role |
+|---|---|
+| `userspace/vise` | graphics language and library |
+| `userspace/diamond` | compositor: decides how windows behave but does not draw them |
+| `userspace/titanus-de` | desktop environment: look and layout |
+| `userspace/xore-apps` | applications |
+
+The previous graphics (the `loom` compositor, the Aurora desktop, applications) is in `userspace/archiwe`.
 
 # Input
 
-Drivers (`ps2d`, `i2chidd`, USB HID in the kernel) turn device signals into `INPUT_KEY`, `INPUT_REL`, `INPUT_ABS`, `INPUT_BTN` and `INPUT_GESTURE` events in the kernel. The queue is read by `loom` (graphics mode, virtual terminal 7) and `ttyd` (text terminals 1–6). The compositor translates HID codes into characters according to the keyboard layout (Polish with AltGr), handles key repeat and sends `EV_KEY`/`EV_POINTER` to the focused window.
+Drivers (`ps2d`, `i2chidd`, USB HID in the kernel) turn device signals into `INPUT_KEY`, `INPUT_REL`, `INPUT_ABS`, `INPUT_BTN` and `INPUT_GESTURE` events in the kernel. The queue of the visible console is read by the program that bound it: `ttyd` today, and a compositor on console 7 once graphics is enabled.
 
 # Networking
 
@@ -288,11 +343,14 @@ Drivers (`ps2d`, `i2chidd`, USB HID in the kernel) turn device signals into `INP
 |---|---|
 | `kernel/` | the kernel: `src/` (C, Zig, assembly), `include/` (headers, system call numbers) |
 | `userspace/` | Rust `no_std` workspace: `rt`, daemons, drivers, libraries, applications |
-| `userspace/std/` | Rust std workspace: `egui`, `eframe`, std programs |
-| `userspace/c/` | `libkosix`, games and tests in C |
-| `ports/` | port recipes (musl, toolchain, vim, nvim, tcc, Rust, Java…) |
-| `desktops/` | desktop projects for KosixOS Studio |
-| `tools/` | host tools: `studio` (KosixOS Studio), `docs` (this documentation) |
+| `userspace/std/` | Rust std workspace |
+| `userspace/xore/` | system programs and libraries in xore |
+| `userspace/vise`, `workshop-gate`, `titanus-de`, `diamond`, `xore-apps` | submodules of the new graphics and applications |
+| `userspace/archiwe/` | the old desktop and applications, not in the image |
+| `Xore-L/` | submodule: the xore language and compiler |
+| `userspace/c/` | tests in C and C++ |
+| `ports/` | port recipes (musl, toolchain, vim, nvim, Rust, LLVM, xore), old ones in `ports/archiwe` |
+| `tools/` | host tools: `docs` (this documentation) |
 | `boot/` | building the disk image and ISO |
 | `rootfs/` | files copied into the image |
 | `docs/` | manuals (Markdown, PDF) and the documentation theme |

@@ -1,0 +1,83 @@
+// Napisy bez `std`: adres bajtów, napis z pamięci, porównania, liczby.
+
+use import kboot::mem;
+use import kboot::heap;
+
+extern fn xore_text_address(text : str) -> usize;
+extern fn xore_pointer_text(pointer : usize) -> str;
+
+public fn address(text : str) -> usize = xore_text_address(text);
+
+// Napis zakończony zerem pod adresem.
+public fn at(pointer : usize) -> str = xore_pointer_text(pointer);
+
+// Napis z `length` bajtów pod adresem (bajt za nimi musi być zerem albo kopiujemy).
+public fn from_memory(pointer : usize, length : usize) -> str {
+    let copy : usize = c_string_space(length);
+    mem::copy(copy, pointer, length);
+    at(copy)[0..length]
+}
+
+// Kopia napisu jako napis C (bajty + zero) w nowej pamięci; wynik: adres.
+public fn to_c(text : str) -> usize {
+    let copy : usize = c_string_space(text.len());
+    mem::copy(copy, address(text), text.len());
+    copy
+}
+
+fn c_string_space(length : usize) -> usize = heap::allocate(length + 1);
+
+public fn lower(byte : u8) -> u8 = if byte >= 'A' as u8 and byte <= 'Z' as u8 { byte + 32 } else { byte };
+
+public fn equal_ignore_case(left : str, right : str) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    for i in 0..left.len() {
+        if lower(left[i]) != lower(right[i]) {
+            return false;
+        }
+    }
+    true
+}
+
+public fn starts_with(text : str, prefix : str) -> bool = text.len() >= prefix.len() and text[0..prefix.len()] == prefix;
+
+public fn is_space(byte : u8) -> bool = byte == ' ' as u8 or byte == '\t' as u8 or byte == '\r' as u8 or byte == '\n' as u8;
+
+public fn trim(text : str) -> str {
+    let mut start : usize = 0;
+    let mut end : usize = text.len();
+    while start < end and is_space(text[start]) {
+        start += 1;
+    }
+    while end > start and is_space(text[end - 1]) {
+        end -= 1;
+    }
+    text[start..end]
+}
+
+public fn find(text : str, byte : u8) -> usize? {
+    for i in 0..text.len() {
+        if text[i] == byte {
+            return some(i);
+        }
+    }
+    none
+}
+
+public fn parse_number(text : str) -> u64? {
+    let value : str = trim(text);
+    if value.len() == 0 {
+        return none;
+    }
+    let mut result : u64 = 0;
+    for i in 0..value.len() {
+        let c : u8 = value[i];
+        if c < '0' as u8 or c > '9' as u8 {
+            return none;
+        }
+        result = result * 10 + (c - '0' as u8) as u64;
+    }
+    some(result)
+}

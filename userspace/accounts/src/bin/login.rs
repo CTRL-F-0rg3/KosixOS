@@ -3,7 +3,7 @@
 
 extern crate alloc;
 
-use accounts::session::{prompt, run, secret};
+use accounts::session::{Background, prompt, run, secret};
 
 rt::entry!(main);
 
@@ -34,7 +34,10 @@ fn main() {
             return;
         }
         rt::out!("\nWitaj, {}!\n", user.display_name());
-        let code = run(&[&user.shell], &user.env());
+        let env = user.env();
+        let background = Background::start(&user, &env);
+        let code = run(&[&user.shell], &env);
+        background.stop();
         rt::sys::exit(code as usize);
     }
 }

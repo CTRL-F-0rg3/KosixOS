@@ -1,0 +1,289 @@
+// json::reader — z tekstu na `Value`.
+
+use import json::value;
+use import json::value::{Member, Value};
+
+const MAX_DEPTH : usize = 64;
+
+struct Reader {
+    text     : str,
+    position : usize,
+    line     : usize,
+    depth    : usize,
+}
+
+public fn parse(text : str, mut error : str) -> Value? {
+    let mut r : Reader = Reader { text, position: 0, line: 1, depth: 0 };
+    skip_whitespace(r);
+    let result : Value = parse_value(r, error) ?? { return none; };
+    skip_whitespace(r);
+    if r.position < r.text.len() {
+        error = f"{r.line}: niepotrzebny {describe(r)} po końcu dokumentu";
+        return none;
+    }
+    some(result)
+}
+
+fn parse_value(mut r : Reader, mut error : str) -> Value? {
+    let byte : u8 = peek(r);
+    if byte == '{' as u8 or byte == '[' as u8 {
+        if r.depth == MAX_DEPTH {
+            error = f"{r.line}: za dużo zagnieżdżeń";
+            return none;
+        }
+        advance(r);
+        r.depth += 1;
+        let nested : Value? = if byte == '{' as u8 { parse_object(r, error) } else { parse_list(r, error) };
+        r.depth -= 1;
+        return nested;
+    }
+    if byte == '"' as u8 {
+        advance(r);
+        let text : str = parse_text(r, error) ?? { return none; };
+        return some(Value::Text(text));
+    }
+    if accept(r, "true") {
+        return some(Value::Boolean(true));
+    }
+    if accept(r, "false") {
+        return some(Value::Boolean(false));
+    }
+    if accept(r, "null") {
+        return some(Value::Null);
+    }
+    if byte == '-' as u8 or is_digit(byte) {
+        return parse_number(r, error);
+    }
+    error = f"{r.line}: tu powinna być wartość, a jest {describe(r)}";
+    none
+}
+
+fn parse_object(mut r : Reader, mut error : str) -> Value? {
+    let mut members : [Member] = [];
+    skip_whitespace(r);
+    if accept(r, "}") {
+        return some(Value::Object(members));
+    }
+    while true {
+        skip_whitespace(r);
+        if not accept(r, "\"") {
+            error = f"{r.line}: tu powinien być klucz w cudzysłowie, a jest {describe(r)}";
+            return none;
+        }
+        let key : str = parse_text(r, error) ?? { return none; };
+        skip_whitespace(r);
+        if not accept(r, ":") {
+            error = f"{r.line}: brakuje `:` po kluczu `{key}`";
+            return none;
+        }
+        skip_whitespace(r);
+        let item : Value = parse_value(r, error) ?? { return none; };
+        members.push(Member { key, value: item });
+        skip_whitespace(r);
+        if accept(r, ",") {
+            continue;
+        }
+        if accept(r, "}") {
+            break;
+        }
+        error = f"{r.line}: tu powinno być `,` albo `\}`, a jest {describe(r)}";
+        return none;
+    }
+    some(Value::Object(members))
+}
+
+fn parse_list(mut r : Reader, mut error : str) -> Value? {
+    let mut values : [Value] = [];
+    skip_whitespace(r);
+    if accept(r, "]") {
+        return some(Value::List(values));
+    }
+    while true {
+        skip_whitespace(r);
+        let item : Value = parse_value(r, error) ?? { return none; };
+        values.push(item);
+        skip_whitespace(r);
+        if accept(r, ",") {
+            continue;
+        }
+        if accept(r, "]") {
+            break;
+        }
+        error = f"{r.line}: tu powinno być `,` albo `]`, a jest {describe(r)}";
+        return none;
+    }
+    some(Value::List(values))
+}
+
+// Napis po otwierającym cudzysłowie; fragmenty bez `\` są brane w całości.
+fn parse_text(mut r : Reader, mut error : str) -> str? {
+    let mut text : str = "";
+    let mut start : usize = r.position;
+    while true {
+        if r.position >= r.text.len() or peek(r) == '\n' as u8 {
+            error = f"{r.line}: niezamknięty napis";
+            return none;
+        }
+        let byte : u8 = advance(r);
+        if byte == '"' as u8 {
+            return some(join(text, r.text[start..r.position - 1]));
+        }
+        if byte == '\\' as u8 {
+            text = join(text, r.text[start..r.position - 1]);
+            let escaped : str = parse_escape(r, error) ?? { return none; };
+            text = join(text, escaped);
+            start = r.position;
+        }
+    }
+    none
+}
+
+fn parse_escape(mut r : Reader, mut error : str) -> str? {
+    let byte : u8 = advance(r);
+    if byte == 'u' as u8 {
+        return parse_unicode(r, error);
+    }
+    if byte == '"' as u8 or byte == '\\' as u8 or byte == '/' as u8 {
+        return some(r.text[r.position - 1..r.position]);
+    }
+    if byte == 'n' as u8 {
+        return some("\n");
+    }
+    if byte == 't' as u8 {
+        return some("\t");
+    }
+    if byte == 'r' as u8 {
+        return some("\r");
+    }
+    if byte == 'b' as u8 {
+        return some("\u{8}");
+    }
+    if byte == 'f' as u8 {
+        return some("\u{C}");
+    }
+    error = f"{r.line}: nieznana sekwencja po `\\`";
+    none
+}
+
+// `\uXXXX`, także para zastępcza `\uD83D\uDE00`.
+fn parse_unicode(mut r : Reader, mut error : str) -> str? {
+    let first : u32 = parse_hex(r) ?? {
+        error = f"{r.line}: po `\\u` muszą być cztery cyfry szesnastkowe";
+        return none;
+    };
+    let mut code : u32 = first;
+    if first >= 0xD800 and first < 0xE000 {
+        let second : u32 = if first < 0xDC00 and accept(r, "\\u") { parse_hex(r) ?? 0 } else { 0 };
+        if second < 0xDC00 or second >= 0xE000 {
+            error = f"{r.line}: niepełna para `\\u`";
+            return none;
+        }
+        code = 0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00);
+    }
+    some(f"{code as char}")
+}
+
+fn parse_hex(mut r : Reader) -> u32? {
+    let mut code : u32 = 0;
+    for _ in 0..4 {
+        let byte : u8 = advance(r);
+        let digit : u8 = if is_digit(byte) { byte - '0' as u8 }
+            elif byte >= 'a' as u8 and byte <= 'f' as u8 { byte - 'a' as u8 + 10 }
+            elif byte >= 'A' as u8 and byte <= 'F' as u8 { byte - 'A' as u8 + 10 }
+            else { return none; };
+        code = code * 16 + digit as u32;
+    }
+    some(code)
+}
+
+fn parse_number(mut r : Reader, mut error : str) -> Value? {
+    let start : usize = r.position;
+    let negative : bool = accept(r, "-");
+    let mut whole : i64 = 0;
+    let mut float : f64 = 0.0;
+    if not is_digit(peek(r)) {
+        error = f"{r.line}: po `-` musi być cyfra";
+        return none;
+    }
+    while is_digit(peek(r)) {
+        let digit : i64 = (advance(r) - '0' as u8) as i64;
+        if whole > 922337203685477579 {
+            error = f"{r.line}: za duża liczba `{r.text[start..r.position]}`";
+            return none;
+        }
+        whole = whole * 10 + digit;
+        float = float * 10.0 + digit as f64;
+    }
+    let mut is_float : bool = false;
+    if accept(r, ".") {
+        is_float = true;
+        let mut scale : f64 = 0.1;
+        if not is_digit(peek(r)) {
+            error = f"{r.line}: po `.` musi być cyfra";
+            return none;
+        }
+        while is_digit(peek(r)) {
+            float += (advance(r) - '0' as u8) as f64 * scale;
+            scale = scale / 10.0;
+        }
+    }
+    if peek(r) == 'e' as u8 or peek(r) == 'E' as u8 {
+        error = f"{r.line}: zapis wykładniczy nie jest obsługiwany";
+        return none;
+    }
+    if is_float {
+        return some(Value::Float(if negative { 0.0 - float } else { float }));
+    }
+    some(Value::Integer(if negative { 0 - whole } else { whole }))
+}
+
+fn join(a : str, b : str) -> str {
+    if a.len() == 0 {
+        return b;
+    }
+    if b.len() == 0 {
+        return a;
+    }
+    f"{a}{b}"
+}
+
+fn peek(r : Reader) -> u8 = if r.position < r.text.len() { r.text[r.position] } else { 0 };
+
+fn advance(mut r : Reader) -> u8 {
+    let byte : u8 = peek(r);
+    if byte == '\n' as u8 {
+        r.line += 1;
+    }
+    if r.position < r.text.len() {
+        r.position += 1;
+    }
+    byte
+}
+
+fn accept(mut r : Reader, word : str) -> bool {
+    if r.position + word.len() > r.text.len() or r.text[r.position..r.position + word.len()] != word {
+        return false;
+    }
+    r.position += word.len();
+    true
+}
+
+fn skip_whitespace(mut r : Reader) -> unit {
+    while is_space(peek(r)) {
+        advance(r);
+    }
+}
+
+fn is_space(byte : u8) -> bool = byte == ' ' as u8 or byte == '\t' as u8 or byte == '\n' as u8 or byte == '\r' as u8;
+
+fn is_digit(byte : u8) -> bool = byte >= '0' as u8 and byte <= '9' as u8;
+
+fn describe(r : Reader) -> str {
+    if r.position >= r.text.len() {
+        return "koniec pliku";
+    }
+    if peek(r) == '\n' as u8 {
+        return "koniec linii";
+    }
+    f"`{peek(r) as char}`"
+}

@@ -106,7 +106,7 @@ rt = { path = "../rt" }
     module_string: caps=dev
 ```
 
-5. Opcjonalnie: dopisz klasę urządzenia w aplikacji `driver-manager` (`userspace/apps/driver-manager`), aby Menedżer sterowników pokazywał, który demon je obsługuje.
+5. Opcjonalnie: dopisz klasę urządzenia w aplikacji `driver-manager` (`userspace/archiwe/apps/driver-manager`), aby Menedżer sterowników pokazywał, który demon je obsługuje.
 
 Moduły startują w kolejności z `limine.conf`. Demon, który potrzebuje innego (np. systemu plików), powinien poczekać na jego schemat, a nie zakładać kolejność.
 

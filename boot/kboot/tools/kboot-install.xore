@@ -1,0 +1,192 @@
+// kboot-install — instaluje kboot dla BIOS-u na dysku (albo w obrazie dysku).
+//
+//   kboot-install dysk.img kboot-mbr.bin kboot-bios.sys
+//
+// Etap 2 z rdzeniem (kboot-bios.sys) trafia na partycję „BIOS boot” dysku GPT, a na dysku
+// MBR — w przerwę między sektorem 0 a pierwszą partycją. W sektorze 0 zmienia się tylko
+// pierwsze 440 bajtów (kod MBR z adresem etapu 2); tablica partycji zostaje.
+
+use import std::env;
+use import std::io;
+
+extern fn fopen(path : str, mode : str) -> usize;
+extern fn fseek(file : usize, offset : i64, origin : i32) -> i32;
+extern fn ftell(file : usize) -> i64;
+extern fn fread(buffer : usize, size : usize, count : usize, file : usize) -> usize;
+extern fn fwrite(buffer : usize, size : usize, count : usize, file : usize) -> usize;
+extern fn fflush(file : usize) -> i32;
+extern fn fclose(file : usize) -> i32;
+extern fn calloc(count : usize, size : usize) -> usize;
+extern fn exit(code : i32) -> unit;
+
+const SECTOR : u64 = 512;
+const MBR_CODE : u64 = 440;
+const STAGE_LBA_OFFSET : u64 = 0x1A0;
+const STAGE_SECTORS_OFFSET : u64 = 0x1A8;
+// Typ partycji BIOS boot: 21686148-6449-6E6F-744E-656564454649 (w zapisie z dysku).
+const BIOS_BOOT_TYPE : [u8; 16] = [0x48, 0x61, 0x68, 0x21, 0x49, 0x64, 0x6F, 0x6E, 0x74, 0x4E, 0x65, 0x65, 0x64, 0x45, 0x46, 0x49];
+
+struct Buffer {
+    public address : u64,
+    public size : u64,
+}
+
+struct Place {
+    public lba : u64,
+    public sectors : u64,
+}
+
+fn fail_with(message : str) -> unit {
+    io::write_str("kboot-install: ");
+    io::write_str(message);
+    io::write_str("\n");
+    exit(1);
+}
+
+fn byte(buffer : Buffer, offset : u64) -> u64 {
+    unsafe {
+        let p : *u8 = (buffer.address + offset) as *u8;
+        p[0] as u64
+    }
+}
+
+fn set_byte(buffer : Buffer, offset : u64, value : u64) -> unit {
+    unsafe {
+        let p : *u8 = (buffer.address + offset) as *u8;
+        p[0] = value as u8;
+    }
+}
+
+fn read32(buffer : Buffer, offset : u64) -> u64 {
+    let mut value : u64 = 0;
+    for i in 0..4 as u64 {
+        value |= byte(buffer, offset + i) << (8 * i);
+    }
+    value
+}
+
+fn read64(buffer : Buffer, offset : u64) -> u64 = read32(buffer, offset) | (read32(buffer, offset + 4) << 32);
+
+fn write_number(buffer : Buffer, offset : u64, value : u64, bytes : u64) -> unit {
+    for i in 0..bytes {
+        set_byte(buffer, offset + i, (value >> (8 * i)) & 0xFF);
+    }
+}
+
+fn new_buffer(size : u64) -> Buffer = Buffer { address: calloc(size as usize, 1) as u64, size: size };
+
+fn load(path : str) -> Buffer {
+    let file : usize = fopen(path, "rb");
+    if file == 0 {
+        fail_with("nie można otworzyć pliku");
+    }
+    fseek(file, 0, 2);
+    let size : u64 = ftell(file) as u64;
+    fseek(file, 0, 0);
+    let buffer : Buffer = new_buffer(size + SECTOR);
+    if fread(buffer.address as usize, 1, size as usize, file) != size as usize {
+        fail_with("nie można wczytać pliku");
+    }
+    fclose(file);
+    Buffer { address: buffer.address, size: size }
+}
+
+fn read_sectors(disk : usize, lba : u64, count : u64) -> Buffer {
+    let buffer : Buffer = new_buffer(count * SECTOR);
+    fseek(disk, (lba * SECTOR) as i64, 0);
+    if fread(buffer.address as usize, 1, (count * SECTOR) as usize, disk) != (count * SECTOR) as usize {
+        fail_with("nie można odczytać dysku");
+    }
+    buffer
+}
+
+fn write_at(disk : usize, offset : u64, buffer : Buffer, size : u64) -> unit {
+    fseek(disk, offset as i64, 0);
+    if fwrite(buffer.address as usize, 1, size as usize, disk) != size as usize {
+        fail_with("nie można zapisać dysku");
+    }
+}
+
+// Partycja BIOS boot z tablicy GPT; `none`, gdy dysk nie ma GPT.
+fn gpt_place(disk : usize) -> Place? {
+    let header : Buffer = read_sectors(disk, 1, 1);
+    if read64(header, 0) != 0x5452415020494645 {
+        return none;
+    }
+    let entries_lba : u64 = read64(header, 72);
+    let count : u64 = read32(header, 80);
+    let entry_size : u64 = read32(header, 84);
+    let table : Buffer = read_sectors(disk, entries_lba, (count * entry_size + SECTOR - 1) / SECTOR);
+    for i in 0..count {
+        let entry : u64 = i * entry_size;
+        let mut matches : bool = true;
+        for k in 0..16 as u64 {
+            if byte(table, entry + k) != BIOS_BOOT_TYPE[k as usize] as u64 {
+                matches = false;
+            }
+        }
+        if matches {
+            let first : u64 = read64(table, entry + 32);
+            let last : u64 = read64(table, entry + 40);
+            return some(Place { lba: first, sectors: last - first + 1 });
+        }
+    }
+    fail_with("dysk GPT nie ma partycji „BIOS boot” (typ 21686148-6449-6E6F-744E-656564454649)");
+    none
+}
+
+// Na dysku MBR: sektory od 1 do początku pierwszej partycji.
+fn mbr_place(mbr : Buffer) -> Place {
+    let mut first : u64 = 0xFFFFFFFF;
+    for i in 0..4 as u64 {
+        let entry : u64 = 446 + i * 16;
+        let start : u64 = read32(mbr, entry + 8);
+        if byte(mbr, entry + 4) != 0 and start != 0 and start < first {
+            first = start;
+        }
+    }
+    if first == 0xFFFFFFFF {
+        first = 2048;
+    }
+    Place { lba: 1, sectors: first - 1 }
+}
+
+fn main() -> unit {
+    if env::arg_count() != 4 {
+        fail_with("użycie: kboot-install dysk.img kboot-mbr.bin kboot-bios.sys");
+    }
+    let disk : usize = fopen(env::arg(1), "r+b");
+    if disk == 0 {
+        fail_with("nie można otworzyć dysku do zapisu");
+    }
+    let code : Buffer = load(env::arg(2));
+    let stage : Buffer = load(env::arg(3));
+    if code.size < MBR_CODE {
+        fail_with("kboot-mbr.bin jest za krótki");
+    }
+    let stage_sectors : u64 = (stage.size + SECTOR - 1) / SECTOR;
+
+    let mbr : Buffer = read_sectors(disk, 0, 1);
+    let place : Place = gpt_place(disk) ?? mbr_place(mbr);
+    if place.sectors < stage_sectors {
+        fail_with("za mało miejsca na etap 2 (potrzeba więcej sektorów przed partycjami)");
+    }
+
+    write_at(disk, place.lba * SECTOR, stage, stage_sectors * SECTOR);
+    for i in 0..MBR_CODE {
+        set_byte(mbr, i, byte(code, i));
+    }
+    write_number(mbr, STAGE_LBA_OFFSET, place.lba, 8);
+    write_number(mbr, STAGE_SECTORS_OFFSET, stage_sectors, 2);
+    set_byte(mbr, 510, 0x55);
+    set_byte(mbr, 511, 0xAA);
+    write_at(disk, 0, mbr, SECTOR);
+    fflush(disk);
+    fclose(disk);
+
+    io::write_str("kboot: etap 2 w sektorach ");
+    io::write_uint(place.lba);
+    io::write_str("..");
+    io::write_uint(place.lba + stage_sectors - 1);
+    io::write_str("\n");
+}
